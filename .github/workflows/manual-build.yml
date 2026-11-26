@@ -27,3 +27,26 @@ jobs:
             target/release/examples/render.exe
           retention-days: 3
           if-no-files-found: error
+
+  tandemsec:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            bin: target/release/tandemsec.exe
+          - os: ubuntu-latest
+            bin: target/release/tandemsec
+          - os: macos-latest
+            bin: target/release/tandemsec
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p tandemsec
+      - uses: actions/upload-artifact@v4
+        with:
+          name: tandemsec-${{ matrix.os }}
+          path: ${{ matrix.bin }}
+          retention-days: 3
+          if-no-files-found: error
