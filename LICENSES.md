@@ -1,0 +1,40 @@
+# 第三方许可证记录
+
+按 `AGENTS.md` 要求，新依赖在此登记名称、版本、许可与用途。许可信息取自 crates.io 包内 `Cargo.toml` 的 `license` 字段（2026-11-26 核对，以 `Cargo.lock` 锁定版本为准）。
+
+## 直接依赖
+
+| 依赖 | 版本 | 许可 | 使用方 | 用途 |
+|---|---|---|---|---|
+| quick-xml | 0.42.0 | MIT | tandem-docx | 解析与写出 DOCX 中的 XML 部件 |
+| zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
+| thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
+| serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | tandem-docx、tandem-proxy | 渲染数据与流量记录的 JSON 序列化 |
+| hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
+| hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy | 代理到上游服务器的 TLS 连接 |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |
+| tokio | 1.54.1 | MIT | tandem-proxy | 异步运行时 |
+| http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy | 在转发时复制请求/响应体 |
+
+开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
+
+## 需要留意的传递依赖
+
+均属宽松许可，但不在 MIT / Apache-2.0 之列，对外分发时需要随附许可文本或署名：
+
+| 依赖 | 许可 | 来源 | 说明 |
+|---|---|---|---|
+| webpki-roots 0.26 / 1.0 | CDLA-Permissive-2.0 | hudsucker、本项目 | 数据许可；分发时随附协议文本 |
+| aws-lc-rs / aws-lc-sys | ISC、Apache-2.0、MIT、BSD-3-Clause 组合 | rustls 默认加密后端 | 含 C 代码，构建时编译 |
+| ring | Apache-2.0 AND ISC | rcgen 默认特性（经 hudsucker 打开） | 与 aws-lc-rs 同时编译，见下方待办 |
+| rustls-webpki、untrusted | ISC | rustls | |
+| hyper-tungstenite | BSD-2-Clause | hudsucker（WebSocket） | |
+| subtle | BSD-3-Clause | 加密库 | |
+| zlib-rs | Zlib | zip（deflate） | |
+| unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 | 过程宏 | 只在编译期使用 |
+| memchr | Unlicense OR MIT | 多处 | 按 MIT 使用 |
+
+## 待办
+
+- hudsucker 0.25 强制打开 rcgen 的默认特性，导致 ring 与 aws-lc-rs 两套加密后端同时编译。产品化前评估是否统一为一套（影响构建时间与体积，不影响许可）。
+- 正式发布前用 `cargo deny` 或等价工具对全依赖树做一次许可审查，生成随附的第三方声明文件。
