@@ -422,7 +422,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 任务：
 
-- [ ] 建立 Cargo workspace、格式检查、clippy、测试与三平台 CI。
+- [x] 建立 Cargo workspace、格式检查、clippy、测试与三平台 CI。
 - [ ] hudsucker 代理原型：Windows 上生成并安装根证书，浏览器经代理访问 HTTPS 与 HTTP/2 站点并记录请求响应。（已完成：CA 生成与持久化、Chrome 以 SPKI 白名单信任 CA 后经代理访问 HTTPS 与 HTTP/2 并记录；未完成：安装进 Windows 证书库，需单独批准。）
 - [x] DOCX 模板原型：处理包含占位符、按表格行循环的漏洞表、条件段落、嵌入截图的模板。
 - [x] 数据模型 schema 初稿（含 §9.2 通用字段、§9.3 位置字段）：见 ADR 0001。

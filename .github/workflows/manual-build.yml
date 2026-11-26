@@ -1,0 +1,29 @@
+name: Manual build
+
+# Builds binaries for hands-on checks on a real machine; development builds run only in CI.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  windows-examples:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --locked -p tandem-proxy --example record
+      - run: cargo build --release --locked -p tandem-docx --example render
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-examples
+          path: |
+            target/release/examples/record.exe
+            target/release/examples/render.exe
+          retention-days: 3
+          if-no-files-found: error
