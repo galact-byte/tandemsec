@@ -9,6 +9,7 @@ mod har;
 mod model;
 mod project;
 mod rules;
+mod storage;
 mod target;
 mod tools;
 mod traffic;
@@ -26,6 +27,7 @@ pub use model::{
 };
 pub use project::Project;
 pub use rules::{Decision, Denial, ScopeSnapshot};
+pub use storage::StorageUsage;
 pub use target::Target;
 pub use tools::{ToolFormat, ToolImport};
 pub use workspace::Workspace;

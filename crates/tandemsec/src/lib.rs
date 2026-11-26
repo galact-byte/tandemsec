@@ -29,6 +29,9 @@ pub type Result<T, E = Error> = std::result::Result<T, E>;
 /// kept in part and marked.
 pub const MAX_BODY_BYTES: usize = 1 << 20;
 
+/// Default per-project storage warning threshold; see ADR 0004.
+pub const STORAGE_WARN_MIB: u64 = 1024;
+
 #[derive(Parser)]
 #[command(
     name = "tandemsec",
@@ -159,6 +162,14 @@ enum ProjectCmd {
         scenario: Scenario,
     },
     List,
+    /// Disk space used by a project
+    Usage {
+        #[command(flatten)]
+        sel: Sel,
+        /// Warn when the project uses more than this many MiB
+        #[arg(long, value_name = "MIB", default_value_t = STORAGE_WARN_MIB)]
+        warn_above_mib: u64,
+    },
 }
 
 #[derive(Subcommand)]
@@ -455,8 +466,54 @@ fn project_cmd(data: &Path, cmd: ProjectCmd, out: &mut dyn Write) -> Result<()> 
                 )?;
             }
         }
+        ProjectCmd::Usage {
+            sel,
+            warn_above_mib,
+        } => {
+            let usage = open(data, &sel.project)?.storage_usage()?;
+            writeln!(out, "database   {}", human_size(usage.database))?;
+            writeln!(
+                out,
+                "bodies     {} ({} files)",
+                human_size(usage.bodies),
+                usage.body_files
+            )?;
+            writeln!(out, "audit log  {}", human_size(usage.audit_log))?;
+            writeln!(
+                out,
+                "total      {} (warning threshold {warn_above_mib} MiB)",
+                human_size(usage.total())
+            )?;
+            if let Some(warning) = storage_warning(usage.total(), warn_above_mib) {
+                writeln!(out, "{warning}")?;
+            }
+        }
     }
     Ok(())
+}
+
+fn storage_warning(total: u64, limit_mib: u64) -> Option<String> {
+    (total > limit_mib.saturating_mul(1 << 20)).then(|| {
+        format!(
+            "warning: project uses {}, above {limit_mib} MiB; consider exporting what you need and starting a new project",
+            human_size(total)
+        )
+    })
+}
+
+/// Size in binary units with one decimal, e.g. `1.5 KiB`.
+pub fn human_size(bytes: u64) -> String {
+    const UNITS: [&str; 4] = ["KiB", "MiB", "GiB", "TiB"];
+    if bytes < 1024 {
+        return format!("{bytes} B");
+    }
+    let mut value = bytes as f64 / 1024.0;
+    let mut unit = 0;
+    while value >= 1024.0 && unit + 1 < UNITS.len() {
+        value /= 1024.0;
+        unit += 1;
+    }
+    format!("{value:.1} {}", UNITS[unit])
 }
 
 fn rule_cmd(data: &Path, cmd: RuleCmd, out: &mut dyn Write) -> Result<()> {
@@ -993,6 +1050,7 @@ fn proxy(
     out: &mut dyn Write,
 ) -> Result<()> {
     let project = open(data, &sel.project)?;
+    let used = project.storage_usage()?.total();
     let ca = LocalCa::load_or_create(&data.join("ca"))?;
     let cert = ca.cert_path();
     let listener = TcpListener::bind(("127.0.0.1", port))?;
@@ -1012,6 +1070,9 @@ fn proxy(
         .await?;
         writeln!(out, "listening on {}", proxy.addr())?;
         writeln!(out, "CA certificate: {}", cert.display())?;
+        if let Some(warning) = storage_warning(used, STORAGE_WARN_MIB) {
+            writeln!(out, "{warning}")?;
+        }
         match seconds {
             Some(s) => {
                 out.flush()?;

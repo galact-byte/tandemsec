@@ -1,0 +1,118 @@
+# tandemsec
+
+单人、本地运行的手工安全测试工作台：按授权范围抓包和重放，导入扫描工具结果，把原始结果整理成经人工确认的漏洞，最后填进自己的 Word 报告模板。所有数据只存在本机，不联网同步，不需要 API Key。
+
+当前是 M1「人工工作台」阶段的开发版本（`tandemsec` 为暂定名）。AI 协作、外发网关和 Web 界面还没有实现，计划见 [PLAN.md](PLAN.md)。
+
+## 下载
+
+仓库没有正式发布版。可执行文件由 GitHub Actions 的 **Manual build** 工作流手动构建：在 Actions 页面运行该工作流，完成后在运行详情的 Artifacts 中下载对应平台的包。
+
+| Artifact | 内容 |
+|---|---|
+| `tandemsec-windows-latest` | `tandemsec.exe` |
+| `tandemsec-ubuntu-latest` | `tandemsec`（Linux） |
+| `tandemsec-macos-latest` | `tandemsec`（macOS） |
+
+Artifact 保留 3 天。程序是单个可执行文件，无需安装运行时。Linux 和 macOS 版本只经过 CI 编译与自动化测试，证书安装、真实抓包和终端显示效果未实机验证。
+
+## 数据存放位置
+
+默认在程序同目录下的 `tandemsec-data` 文件夹；也可以用环境变量 `TANDEMSEC_DATA` 或每条命令的 `--data <目录>` 指定。每个项目一个子目录（`projects/<项目编号>/`），里面是项目数据库、流量正文和审计日志；代理用的根证书在 `ca/`。
+
+## 快速上手
+
+不带参数运行 `tandemsec` 会打开终端界面，可以浏览项目、流量、原始结果和漏洞。下面用命令行走一遍完整流程，`-p` 后面写项目名或项目编号。
+
+**1. 建项目，写授权范围**
+
+```sh
+tandemsec project new demo
+tandemsec rule add -p demo allow domain example.com
+tandemsec rule add -p demo deny url_prefix https://example.com/admin
+tandemsec asset add -p demo domain example.com
+```
+
+规则格式是 `<allow|deny> <host|domain|url_prefix|cidr|repository> <目标>`，默认同时授权 `passive`、`active_scan`、`exploit` 三类操作，可用 `--ops passive,active_scan` 收窄。没有命中 allow 的目标一律视为范围外，deny 优先于 allow；`domain` 规则包含其所有子域。
+
+**2. 抓包**
+
+```sh
+tandemsec ca                    # 显示根证书位置和信任方法
+tandemsec proxy -p demo         # 在 127.0.0.1:8899 启动代理，Ctrl+C 停止
+```
+
+把浏览器代理设为 `127.0.0.1:8899`。拦截 HTTPS 需要先信任根证书，Windows 上按 `ca` 输出的命令导入当前用户的受信任根（`certutil -user -addstore Root ...`），用完可按提示删除。
+
+范围外的请求默认照常转发但标记为范围外；加 `--block` 改为直接返回 403。图片、字体、音视频等静态资源只记录元数据，不保存正文。
+
+```sh
+tandemsec history -p demo --url login --in-scope
+tandemsec show -p demo <流量编号>
+tandemsec replay -p demo <流量编号>     # 需要 active_scan 授权
+```
+
+也可以导入浏览器或其他工具导出的 HAR：`tandemsec import -p demo har traffic.har`。
+
+**3. 导入工具结果**
+
+```sh
+tandemsec import -p demo nuclei nuclei.jsonl
+tandemsec import -p demo httpx httpx.jsonl
+tandemsec import -p demo nmap scan.xml          # nmap -oX 输出
+tandemsec import -p demo dddd-next result.json
+```
+
+导入的内容先成为「原始结果」（observation），不会直接进报告。
+
+**4. 整理漏洞**
+
+```sh
+tandemsec obs list -p demo
+tandemsec obs add -p demo --title "q 参数反射型 XSS" --vuln-class xss \
+  --url https://example.com/search --param q --severity medium \
+  --exchange <流量编号> --screenshot poc.png
+tandemsec obs promote -p demo --reason "已手工复现" <原始结果编号>
+tandemsec finding set -p demo <漏洞编号> remediation "对输出做 HTML 编码"
+tandemsec finding status -p demo --reason "复测确认" <漏洞编号> confirmed
+```
+
+只有人能把原始结果提升为漏洞（finding）。用 `finding set` 改过的字段会被锁定，之后的工具导入不会覆盖。
+
+**5. 出报告**
+
+```sh
+tandemsec report -p demo --template 模板.docx --out 报告.docx
+```
+
+在自己的 Word 模板里写占位符即可，写法和可用字段见 [docs/report-template.md](docs/report-template.md)。报告收录状态为 `confirmed`、`fixed`、`pending_retest` 的漏洞，按严重度排序。
+
+**6. 检查项目**
+
+```sh
+tandemsec audit -p demo           # 校验审计日志是否被改动
+tandemsec project usage -p demo   # 查看数据库、流量正文、审计日志占用
+```
+
+项目超过 1024 MiB 时，`project usage` 和启动代理时会给出提醒（只提醒，不阻止写入）；阈值的依据见 [ADR 0004](docs/adr/0004-storage-usage.md)。
+
+## 从源码构建
+
+需要 Rust 1.89 或更高版本。
+
+```sh
+cargo build --release -p tandemsec
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+| 目录 | 内容 |
+|---|---|
+| `crates/tandemsec` | 命令行与终端界面 |
+| `crates/tandem-project` | 项目数据、授权判定、流量与工具结果导入、审计日志 |
+| `crates/tandem-proxy` | 录制用 HTTPS 代理与重放 |
+| `crates/tandem-report` / `crates/tandem-docx` | 报告数据与 DOCX 模板渲染 |
+| `docs/adr` | 架构决策记录 |
+
+第三方依赖及许可见 [LICENSES.md](LICENSES.md)。

@@ -35,6 +35,8 @@ jobs:
         include:
           - os: windows-latest
             bin: target/release/tandemsec.exe
+            # Link the C runtime statically so the exe runs without the VC++ redistributable.
+            rustflags: -C target-feature=+crt-static
           - os: ubuntu-latest
             bin: target/release/tandemsec
           - os: macos-latest
@@ -44,6 +46,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release --locked -p tandemsec
+        env:
+          RUSTFLAGS: ${{ matrix.rustflags }}
       - uses: actions/upload-artifact@v4
         with:
           name: tandemsec-${{ matrix.os }}

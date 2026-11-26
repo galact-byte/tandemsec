@@ -377,3 +377,40 @@ fn proxy_runs_for_the_given_time_and_reports_its_address() {
     let ca = data.ok(&["ca"]);
     assert!(ca.contains("tandemsec-ca.cer"), "{ca}");
 }
+
+#[test]
+fn project_usage_reports_sizes_and_warns_above_the_threshold() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    let har = data.write("traffic.har", HAR.as_bytes());
+    data.ok(&["import", "-p", "t", "har", &har]);
+
+    let usage = data.project().storage_usage().unwrap();
+    assert!(usage.body_files > 0 && usage.database > 0, "{usage:?}");
+    let out = data.ok(&["project", "usage", "-p", "t"]);
+    for needle in ["database", "bodies", "audit log", "total"] {
+        assert!(out.contains(needle), "missing {needle} in {out}");
+    }
+    assert!(
+        out.contains(&format!("({} files)", usage.body_files)),
+        "{out}"
+    );
+    assert!(
+        out.contains("1024 MiB") && !out.contains("warning:"),
+        "{out}"
+    );
+
+    let warned = data.ok(&["project", "usage", "-p", "t", "--warn-above-mib", "0"]);
+    let line = warned.lines().find(|l| l.starts_with("warning:")).unwrap();
+    assert!(!line.contains("  "), "stray spacing in {line:?}");
+    assert!(line.contains("above 0 MiB"), "{line}");
+}
+
+#[test]
+fn sizes_are_shown_in_binary_units() {
+    assert_eq!(tandemsec::human_size(0), "0 B");
+    assert_eq!(tandemsec::human_size(1023), "1023 B");
+    assert_eq!(tandemsec::human_size(1536), "1.5 KiB");
+    assert_eq!(tandemsec::human_size(19 * 1024 * 1024 + 1), "19.0 MiB");
+    assert_eq!(tandemsec::human_size(3 << 30), "3.0 GiB");
+}
