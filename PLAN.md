@@ -441,7 +441,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 - 项目、授权规则、资产管理；项目隔离。（数据层与授权判定已完成：`crates/tandem-project`，判定语义见 ADR 0002；操作界面随 TUI 提供。）
 - 流量代理第一版：HTTPS 拦截与证书、历史记录、搜索过滤、按授权范围标记与拦截、重放、HAR 导入。（HTTPS 拦截、历史写入项目库、搜索过滤、范围标记与拦截、重放、HAR 导入已完成：`crates/tandem-proxy` 写入 `tandem-project` 的 `http_exchange`；重放按 `active_scan` 授权单独判定，HAR 1.2 导入按被动流量判定并整份校验后单事务写入。）
 - 工具适配器：dddd-next、httpx、nuclei、nmap。
-- Observation → Finding 分层流程、去重、证据管理、人工锁定。
+- Observation → Finding 分层流程、去重、证据管理、人工锁定。（数据层已完成：`crates/tandem-project` 的 `findings` 模块；只有人能把 Observation 提升为 Finding，之后同键 Observation 自动挂到已有 Finding 下作为新证据；工具与 AI 只能把 Finding 推到待复核，人的修改锁定字段；当前只实现黑盒 HTTP 位置，代码位置随 M3。）
 - 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。
 - 审计日志（哈希链）。
 - TUI 客户端。
