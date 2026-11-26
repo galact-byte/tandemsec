@@ -10,6 +10,7 @@ use sha2::{Digest, Sha256};
 use crate::error::{Error, Result, invalid};
 use crate::model::{BodyRef, Exchange, ExchangeFilter, NewBody, NewExchange, Recorded};
 use crate::project::{Project, new_id, now_ms};
+use crate::rules::ScopeSnapshot;
 use crate::target::Target;
 
 const BLOBS_DIR: &str = "blobs";
@@ -36,86 +37,41 @@ impl Project {
     /// at `started_at` for the source's operation. Response bodies of static media are not kept
     /// (PLAN §9.6); everything recorded is untrusted target content.
     pub fn record_exchange(&mut self, new: NewExchange) -> Result<Recorded> {
-        self.ensure_active()?;
-        if new.method.trim().is_empty() {
-            return Err(invalid("method", &new.method, "empty"));
-        }
-        let in_scope = match Target::url(&new.url) {
-            Ok(target) => Some(
-                self.check_scope(&target, new.source.scope_operation(), new.started_at)?
-                    .is_allowed(),
-            ),
-            Err(_) => None,
-        };
+        let mut recorded = self.record_exchanges(std::slice::from_ref(&new))?;
+        Ok(recorded.remove(0))
+    }
 
-        let request_type = content_type(&new.request_headers);
-        let response_type = new.response_headers.as_deref().and_then(content_type);
-        let request = new
-            .request_body
-            .as_ref()
-            .map(|b| prepare_body(b, request_type, true));
-        let skip_response = response_type.is_some_and(is_static_media);
-        let response = new
-            .response_body
-            .as_ref()
-            .map(|b| prepare_body(b, response_type, !skip_response));
+    /// [`Project::record_exchange`] for a batch in one transaction: either
+    /// every row lands or none does. Blob files may outlive a failed batch;
+    /// they are content-addressed and unreferenced, so they are harmless.
+    pub(crate) fn record_exchanges(&mut self, list: &[NewExchange]) -> Result<Vec<Recorded>> {
+        self.ensure_active()?;
+        // One rule snapshot for the batch: a large HAR should not reread the rules per entry.
+        let scope = self.scope_snapshot()?;
+        let staged = list
+            .iter()
+            .map(|new| stage_exchange(&scope, new))
+            .collect::<Result<Vec<_>>>()?;
 
         let dir = self.blobs_dir();
-        for body in request.iter().chain(response.iter()) {
+        for body in staged.iter().flat_map(Staged::bodies) {
             if let Some((sha, bytes)) = &body.blob {
                 write_blob(&dir, sha, bytes)?;
             }
         }
 
-        let id = new_id();
         let now = now_ms();
         let tx = self.conn.transaction()?;
-        for body in request.iter().chain(response.iter()) {
-            if let Some((sha, bytes)) = &body.blob {
-                tx.execute(
-                    "INSERT INTO blob (sha256, size, media_type, created_at)
-                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sha256) DO NOTHING",
-                    (sha, len_i64(bytes.len()), body.media_type, now),
-                )?;
-            }
+        let mut recorded = Vec::with_capacity(staged.len());
+        for item in &staged {
+            insert_exchange(&tx, item, now)?;
+            recorded.push(Recorded {
+                id: item.id.clone(),
+                in_scope: item.in_scope,
+            });
         }
-        let sha_of = |b: &Option<PreparedBody<'_>>| {
-            b.as_ref()
-                .and_then(|b| b.blob.as_ref().map(|(s, _)| s.clone()))
-        };
-        tx.execute(
-            "INSERT INTO http_exchange
-               (id, source, started_at, duration_ms, client_addr, method, url, http_version,
-                request_headers, request_body_sha256, request_body_size, status,
-                response_headers, response_body_sha256, response_body_size, error, in_scope,
-                origin, origin_detail, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
-                     ?17, ?18, ?19, ?20, ?20)",
-            rusqlite::params![
-                &id,
-                new.source.as_str(),
-                new.started_at,
-                new.duration_ms,
-                &new.client_addr,
-                &new.method,
-                &new.url,
-                &new.http_version,
-                headers_to_json(&new.request_headers),
-                sha_of(&request),
-                request.as_ref().map(|b| b.size),
-                new.status,
-                new.response_headers.as_deref().map(headers_to_json),
-                sha_of(&response),
-                response.as_ref().map(|b| b.size),
-                &new.error,
-                in_scope,
-                new.origin.as_str(),
-                &new.origin_detail,
-                now,
-            ],
-        )?;
         tx.commit()?;
-        Ok(Recorded { id, in_scope })
+        Ok(recorded)
     }
 
     pub fn exchange(&self, id: &str) -> Result<Exchange> {
@@ -217,6 +173,101 @@ impl Project {
     fn blobs_dir(&self) -> PathBuf {
         self.path().with_file_name(BLOBS_DIR)
     }
+}
+
+fn stage_exchange<'a>(scope: &ScopeSnapshot, new: &'a NewExchange) -> Result<Staged<'a>> {
+    if new.method.trim().is_empty() {
+        return Err(invalid("method", &new.method, "empty"));
+    }
+    let in_scope = match Target::url(&new.url) {
+        Ok(target) => Some(
+            scope
+                .check(&target, new.source.scope_operation(), new.started_at)?
+                .is_allowed(),
+        ),
+        Err(_) => None,
+    };
+
+    let request_type = content_type(&new.request_headers);
+    let response_type = new.response_headers.as_deref().and_then(content_type);
+    let skip_response = response_type.is_some_and(is_static_media);
+    Ok(Staged {
+        new,
+        id: new_id(),
+        in_scope,
+        request: new
+            .request_body
+            .as_ref()
+            .map(|b| prepare_body(b, request_type, true)),
+        response: new
+            .response_body
+            .as_ref()
+            .map(|b| prepare_body(b, response_type, !skip_response)),
+    })
+}
+
+/// One exchange checked and prepared, waiting for its row.
+struct Staged<'a> {
+    new: &'a NewExchange,
+    id: String,
+    in_scope: Option<bool>,
+    request: Option<PreparedBody<'a>>,
+    response: Option<PreparedBody<'a>>,
+}
+
+impl<'a> Staged<'a> {
+    fn bodies(&self) -> impl Iterator<Item = &PreparedBody<'a>> {
+        self.request.iter().chain(self.response.iter())
+    }
+}
+
+fn insert_exchange(tx: &rusqlite::Transaction<'_>, item: &Staged<'_>, now: i64) -> Result<()> {
+    for body in item.bodies() {
+        if let Some((sha, bytes)) = &body.blob {
+            tx.execute(
+                "INSERT INTO blob (sha256, size, media_type, created_at)
+                 VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sha256) DO NOTHING",
+                (sha, len_i64(bytes.len()), body.media_type, now),
+            )?;
+        }
+    }
+    let sha_of = |b: &Option<PreparedBody<'_>>| {
+        b.as_ref()
+            .and_then(|b| b.blob.as_ref().map(|(s, _)| s.clone()))
+    };
+    let new = item.new;
+    tx.execute(
+        "INSERT INTO http_exchange
+           (id, source, started_at, duration_ms, client_addr, method, url, http_version,
+            request_headers, request_body_sha256, request_body_size, status,
+            response_headers, response_body_sha256, response_body_size, error, in_scope,
+            origin, origin_detail, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                 ?17, ?18, ?19, ?20, ?20)",
+        rusqlite::params![
+            &item.id,
+            new.source.as_str(),
+            new.started_at,
+            new.duration_ms,
+            &new.client_addr,
+            &new.method,
+            &new.url,
+            &new.http_version,
+            headers_to_json(&new.request_headers),
+            sha_of(&item.request),
+            item.request.as_ref().map(|b| b.size),
+            new.status,
+            new.response_headers.as_deref().map(headers_to_json),
+            sha_of(&item.response),
+            item.response.as_ref().map(|b| b.size),
+            &new.error,
+            item.in_scope,
+            new.origin.as_str(),
+            &new.origin_detail,
+            now,
+        ],
+    )?;
+    Ok(())
 }
 
 fn prepare_body<'a>(

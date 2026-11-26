@@ -19,6 +19,8 @@
 | uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
 | url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储 |
+| time（仅 std、parsing） | 0.3.45 | MIT OR Apache-2.0 | tandem-project | 解析 HAR 中的 RFC 3339 时间戳 |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 

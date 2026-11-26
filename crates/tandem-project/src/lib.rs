@@ -3,6 +3,7 @@
 //! (ADR 0002).
 
 mod error;
+mod har;
 mod model;
 mod project;
 mod rules;

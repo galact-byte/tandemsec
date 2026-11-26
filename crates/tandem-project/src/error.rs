@@ -50,6 +50,10 @@ pub enum Error {
     /// A stored blob no longer matches its content hash.
     #[error("blob {sha256} does not match its hash")]
     BlobCorrupt { sha256: String },
+
+    /// A HAR document that cannot be imported; nothing was stored.
+    #[error("invalid HAR: {0}")]
+    InvalidHar(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
