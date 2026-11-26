@@ -6,7 +6,7 @@
 
 | 依赖 | 版本 | 许可 | 使用方 | 用途 |
 |---|---|---|---|---|
-| quick-xml | 0.42.0 | MIT | tandem-docx | 解析与写出 DOCX 中的 XML 部件 |
+| quick-xml | 0.42.0 | MIT | tandem-docx、tandem-project | 解析与写出 DOCX 中的 XML 部件；解析 nmap XML 结果 |
 | zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
 | serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project | 渲染数据与流量头部的 JSON 序列化 |
