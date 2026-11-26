@@ -4,7 +4,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction};
+use serde_json::json;
 use uuid::Uuid;
+
+use crate::audit::{self, Event};
 
 use crate::error::{Error, Result};
 use crate::model::{
@@ -228,7 +231,8 @@ impl Project {
             created_at: now,
             updated_at: now,
         };
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO authorization_rule
                (id, effect, target_kind, target, operations, window_start, window_end,
                 rate_limit_rps, origin, status, created_at, updated_at)
@@ -247,6 +251,29 @@ impl Project {
                 rule.updated_at,
             ),
         )?;
+        audit::append(
+            &tx,
+            Event {
+                name: "rule.added",
+                actor: Some(Actor::Human),
+                data: json!({
+                    "rule_id": rule.id,
+                    "effect": rule.effect.as_str(),
+                    "target_kind": rule.target_kind.as_str(),
+                    "target": rule.target,
+                    // Always a JSON array; written as one rather than as a string.
+                    "operations": serde_json::from_str::<serde_json::Value>(
+                        &operations_to_json(&rule.operations),
+                    )
+                    .unwrap_or_default(),
+                    "window_start": rule.window_start,
+                    "window_end": rule.window_end,
+                    "rate_limit_rps": rule.rate_limit_rps,
+                }),
+            },
+            now,
+        )?;
+        tx.commit()?;
         Ok(rule)
     }
 
@@ -533,7 +560,22 @@ pub(crate) fn record_change(
             now,
         ),
     )?;
-    Ok(())
+    audit::append(
+        tx,
+        Event {
+            name: "state.changed",
+            actor: Some(actor),
+            data: json!({
+                "object_type": object_type,
+                "object_id": object_id,
+                "field": field,
+                "old": old,
+                "new": new,
+                "reason": reason,
+            }),
+        },
+        now,
+    )
 }
 
 /// Inserts an asset unless one with the same kind and normalized value exists.

@@ -10,16 +10,18 @@
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
 use rusqlite::Connection;
-use serde_json::Value;
+use serde_json::{Value, json};
 
+use crate::audit::{self, Event as AuditEvent};
 use crate::error::{Error, Result};
 use crate::findings::insert_observation;
 use crate::model::{
     Actor, AssetKind, Confidence, EvidenceKind, HttpLocation, NewAsset, NewEvidence,
     NewObservation, ObservationAdded, Severity,
 };
-use crate::project::{Project, upsert_asset};
+use crate::project::{Project, now_ms, upsert_asset};
 use crate::target::{host_text, parse_web_url};
+use crate::traffic::sha256_hex;
 
 /// Structured scanner output that [`Project::import_tool_output`] understands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -121,6 +123,22 @@ impl Project {
             };
             out.observations.push(insert_observation(&tx, &dir, &new)?);
         }
+        // The output itself stays out of the log; its evidence copies are in the
+        // blob store, and the hash ties this entry to them.
+        let event = AuditEvent {
+            name: "tool.imported",
+            actor: None,
+            data: json!({
+                "tool": format.name(),
+                "origin_detail": origin_detail,
+                "bytes": output.len(),
+                "sha256": sha256_hex(output),
+                "observations": out.observations.len(),
+                "assets_created": out.assets_created,
+                "skipped": out.skipped,
+            }),
+        };
+        audit::append(&tx, event, now_ms())?;
         tx.commit()?;
         Ok(out)
     }

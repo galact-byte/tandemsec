@@ -2,6 +2,7 @@
 //! project (ADR 0001), plus the scope decision every outgoing action must pass
 //! (ADR 0002).
 
+mod audit;
 mod error;
 mod findings;
 mod har;
@@ -13,6 +14,7 @@ mod tools;
 mod traffic;
 mod workspace;
 
+pub use audit::AuditStatus;
 pub use error::{Error, Result};
 pub use model::{
     Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence, Evidence,

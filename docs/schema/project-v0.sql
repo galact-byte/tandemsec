@@ -61,6 +61,18 @@ CREATE TABLE state_change (
 
 CREATE INDEX state_change_object ON state_change (object_type, object_id, changed_at);
 
+-- 审计日志 audit.jsonl 的锚点（PLAN §8.4、ADR 0003）：最后一条已提交记录的序号、
+-- 哈希与文件长度。与被审计的写操作同事务更新，日志尾部被截掉时可据此发现。
+CREATE TABLE audit_anchor (
+    id        INTEGER PRIMARY KEY CHECK (id = 1),
+    seq       INTEGER NOT NULL CHECK (seq >= 0),
+    hash      TEXT NOT NULL CHECK (length(hash) = 64),
+    file_len  INTEGER NOT NULL CHECK (file_len >= 0)
+) STRICT;
+
+INSERT INTO audit_anchor (id, seq, hash, file_len)
+VALUES (1, 0, '0000000000000000000000000000000000000000000000000000000000000000', 0);
+
 -- 人工调整过的字段加锁，工具与 AI 后续写入时跳过（PLAN §6.7）。
 CREATE TABLE field_lock (
     object_type  TEXT NOT NULL,

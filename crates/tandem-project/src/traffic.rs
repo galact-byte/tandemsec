@@ -5,10 +5,14 @@ use std::path::{Path, PathBuf};
 
 use rusqlite::types::Value;
 use rusqlite::{Row, params_from_iter};
+use serde_json::json;
 use sha2::{Digest, Sha256};
 
+use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
-use crate::model::{BodyRef, Exchange, ExchangeFilter, NewBody, NewExchange, Recorded};
+use crate::model::{
+    BodyRef, Exchange, ExchangeFilter, ExchangeSource, NewBody, NewExchange, Recorded,
+};
 use crate::project::{Project, new_id, now_ms};
 use crate::rules::ScopeSnapshot;
 use crate::target::Target;
@@ -37,14 +41,22 @@ impl Project {
     /// at `started_at` for the source's operation. Response bodies of static media are not kept
     /// (PLAN §9.6); everything recorded is untrusted target content.
     pub fn record_exchange(&mut self, new: NewExchange) -> Result<Recorded> {
-        let mut recorded = self.record_exchanges(std::slice::from_ref(&new))?;
+        let mut recorded = self.record_exchanges(std::slice::from_ref(&new), None)?;
         Ok(recorded.remove(0))
     }
 
     /// [`Project::record_exchange`] for a batch in one transaction: either
     /// every row lands or none does. Blob files may outlive a failed batch;
     /// they are content-addressed and unreferenced, so they are harmless.
-    pub(crate) fn record_exchanges(&mut self, list: &[NewExchange]) -> Result<Vec<Recorded>> {
+    ///
+    /// Replays are audited one by one with their scope decision; `batch` is an
+    /// extra audit event for the whole call (a HAR import). Proxied traffic is
+    /// not audited: it is passive and would swamp the log.
+    pub(crate) fn record_exchanges(
+        &mut self,
+        list: &[NewExchange],
+        batch: Option<Event>,
+    ) -> Result<Vec<Recorded>> {
         self.ensure_active()?;
         // One rule snapshot for the batch: a large HAR should not reread the rules per entry.
         let scope = self.scope_snapshot()?;
@@ -65,10 +77,16 @@ impl Project {
         let mut recorded = Vec::with_capacity(staged.len());
         for item in &staged {
             insert_exchange(&tx, item, now)?;
+            if item.new.source == ExchangeSource::Replay {
+                audit::append(&tx, replay_event(item), now)?;
+            }
             recorded.push(Recorded {
                 id: item.id.clone(),
                 in_scope: item.in_scope,
             });
+        }
+        if let Some(event) = batch {
+            audit::append(&tx, event, now)?;
         }
         tx.commit()?;
         Ok(recorded)
@@ -172,6 +190,24 @@ impl Project {
 
     pub(crate) fn blobs_dir(&self) -> PathBuf {
         self.path().with_file_name(BLOBS_DIR)
+    }
+}
+
+/// A replay is an active request the operator sent; its scope decision is
+/// what the audit needs, not its bodies.
+fn replay_event(item: &Staged<'_>) -> Event {
+    Event {
+        name: "replay.recorded",
+        actor: Some(item.new.origin),
+        data: json!({
+            "exchange_id": item.id,
+            "method": item.new.method,
+            "url": item.new.url,
+            "operation": item.new.source.scope_operation().as_str(),
+            "in_scope": item.in_scope,
+            "status": item.new.status,
+            "error": item.new.error,
+        }),
     }
 }
 

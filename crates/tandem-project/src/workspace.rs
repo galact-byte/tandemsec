@@ -4,8 +4,10 @@
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
+use serde_json::json;
 use uuid::Uuid;
 
+use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::model::{AutonomyLevel, NewProject, ProjectInfo, ProjectStatus};
 use crate::project::{DB_FILE, Project, SCHEMA_SQL, now_ms};
@@ -122,6 +124,21 @@ fn build_database(dir: &Path, info: &ProjectInfo) -> Result<()> {
                 info.created_at,
                 info.updated_at,
             ),
+        )?;
+        audit::append(
+            &tx,
+            Event {
+                name: "project.created",
+                actor: Some(crate::model::Actor::Human),
+                data: json!({
+                    "project_id": info.id,
+                    "name": info.name,
+                    "scenario": info.scenario.as_str(),
+                    "autonomy_level": info.autonomy_level.as_str(),
+                    "outbound_level": info.outbound_level.as_str(),
+                }),
+            },
+            info.created_at,
         )?;
         tx.commit()?;
     }

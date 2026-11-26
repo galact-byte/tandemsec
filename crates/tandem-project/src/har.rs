@@ -5,13 +5,15 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
-use serde_json::Value;
+use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
+use crate::audit::Event;
 use crate::error::{Error, Result};
 use crate::model::{Actor, ExchangeSource, NewBody, NewExchange, Recorded};
 use crate::project::Project;
+use crate::traffic::sha256_hex;
 
 impl Project {
     /// Imports every entry of a HAR document as [`ExchangeSource::HarImport`]
@@ -35,7 +37,17 @@ impl Project {
                     .map_err(|reason| bad(format!("entry {i}: {reason}")))
             })
             .collect::<Result<Vec<_>>>()?;
-        self.record_exchanges(&exchanges)
+        let event = Event {
+            name: "har.imported",
+            actor: None,
+            data: json!({
+                "entries": exchanges.len(),
+                "bytes": har.len(),
+                "sha256": sha256_hex(har),
+                "creator": detail,
+            }),
+        };
+        self.record_exchanges(&exchanges, Some(event))
     }
 }
 

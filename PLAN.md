@@ -443,7 +443,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 - 工具适配器：dddd-next、httpx、nuclei、nmap。（导入已完成：`crates/tandem-project` 的 `tools` 模块读取 nuclei JSONL/JSON 导出、httpx JSONL、nmap `-oX` XML、dddd-next JSON 报告，字段按各工具源码中的编码结构核对；每条结果整份校验后在单事务内写成工具 Observation，原始记录作为证据保存，任一条无效则整批不写入。尚未实现由本工具启动外部扫描进程。）
 - Observation → Finding 分层流程、去重、证据管理、人工锁定。（数据层已完成：`crates/tandem-project` 的 `findings` 模块；只有人能把 Observation 提升为 Finding，之后同键 Observation 自动挂到已有 Finding 下作为新证据；工具与 AI 只能把 Finding 推到待复核，人的修改锁定字段；当前只实现黑盒 HTTP 位置，代码位置随 M3。）
 - 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。（数据与渲染已完成：`crates/tandem-report` 把项目里人工确认过的 Finding 及其证据整理成固定字段交给 `tandem-docx` 渲染，字段说明见 `docs/report-template.md`；截图按 PNG/JPEG 嵌入，HTTP 证据输出请求与响应原文，过长或二进制内容截断标注；模板引用不存在的字段时报错。生成报告的命令随 tandemsec 二进制提供。）
-- 审计日志（哈希链）。
+- 审计日志（哈希链）（已完成：`crates/tandem-project` 的 `audit` 模块在项目目录写只追加的 `audit.jsonl`，每条记录带上一条的哈希，库内 `audit_anchor` 与被审计的写操作同事务记录最后一条的序号、哈希与文件长度，能发现修改、删除、调换和截尾；已接入新建项目、新增规则、所有状态与字段变更、重放、HAR 与工具结果导入，只记元数据与内容哈希；格式与取舍见 ADR 0003）。
 - TUI 客户端。
 - 测量真实抓包的存储占用，确定容量阈值（ADR）。
 
