@@ -15,6 +15,9 @@
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |
 | tokio | 1.54.1 | MIT | tandem-proxy | 异步运行时 |
 | http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy | 在转发时复制请求/响应体 |
+| rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
+| uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
+| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 
@@ -33,6 +36,8 @@
 | zlib-rs | Zlib | zip（deflate） | |
 | unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 | 过程宏 | 只在编译期使用 |
 | memchr | Unlicense OR MIT | 多处 | 按 MIT 使用 |
+| SQLite | 公有领域 | libsqlite3-sys（bundled） | 无需署名 |
+| icu_* / zerovec / yoke / zerofrom / tinystr / litemap / writeable / zerotrie / potential_utf | Unicode-3.0 | url → idna（国际化域名） | 分发时随附 Unicode 许可文本 |
 
 ## 待办
 

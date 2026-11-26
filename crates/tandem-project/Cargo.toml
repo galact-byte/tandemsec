@@ -1,0 +1,18 @@
+[package]
+name = "tandem-project"
+description = "Per-project storage, assets, authorization rules and scope decisions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+uuid.workspace = true
+url.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

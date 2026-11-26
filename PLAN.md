@@ -438,7 +438,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 目标：不依赖 AI 的可用工作台。
 
-- 项目、授权规则、资产管理；项目隔离。
+- 项目、授权规则、资产管理；项目隔离。（数据层与授权判定已完成：`crates/tandem-project`，判定语义见 ADR 0002；操作界面随 TUI 提供。）
 - 流量代理第一版：HTTPS 拦截与证书、历史记录、搜索过滤、按授权范围标记与拦截、重放、HAR 导入。
 - 工具适配器：dddd-next、httpx、nuclei、nmap。
 - Observation → Finding 分层流程、去重、证据管理、人工锁定。

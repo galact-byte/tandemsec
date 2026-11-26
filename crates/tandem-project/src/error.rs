@@ -1,0 +1,59 @@
+use std::path::PathBuf;
+
+/// Errors returned by project storage and scope checks.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    #[error("database error: {0}")]
+    Db(#[from] rusqlite::Error),
+
+    #[error("I/O error at {path}: {source}")]
+    Io {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    #[error("invalid {field}: {value:?} ({reason})")]
+    InvalidValue {
+        field: &'static str,
+        value: String,
+        reason: &'static str,
+    },
+
+    /// Project ids double as directory names, so anything but a canonical UUID is rejected.
+    #[error("invalid project id: {0:?}")]
+    InvalidProjectId(String),
+
+    #[error("project not found: {0}")]
+    ProjectNotFound(String),
+
+    #[error("{path} holds project {found}, expected {expected}")]
+    ProjectMismatch {
+        path: PathBuf,
+        expected: String,
+        found: String,
+    },
+
+    #[error("unsupported project schema version {0:?}")]
+    UnsupportedSchema(String),
+
+    /// PLAN §5.3: raising the outbound level needs an explicit, recorded human confirmation.
+    #[error("raising the outbound level requires a confirmation reason")]
+    ConfirmationRequired,
+
+    #[error("project is archived; reactivate it before making changes")]
+    Archived,
+
+    #[error("{kind} not found: {id}")]
+    NotFound { kind: &'static str, id: String },
+}
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+pub(crate) fn invalid(field: &'static str, value: &str, reason: &'static str) -> Error {
+    Error::InvalidValue {
+        field,
+        value: value.to_owned(),
+        reason,
+    }
+}
