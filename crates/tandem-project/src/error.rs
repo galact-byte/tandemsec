@@ -51,6 +51,13 @@ pub enum Error {
     #[error("blob {sha256} does not match its hash")]
     BlobCorrupt { sha256: String },
 
+    /// PLAN §10.2: tools and AI may only move a finding to pending review.
+    #[error("{actor} may not {action}")]
+    NotPermitted {
+        actor: crate::model::Actor,
+        action: &'static str,
+    },
+
     /// A HAR document that cannot be imported; nothing was stored.
     #[error("invalid HAR: {0}")]
     InvalidHar(String),

@@ -170,7 +170,7 @@ impl Project {
         Ok(bytes)
     }
 
-    fn blobs_dir(&self) -> PathBuf {
+    pub(crate) fn blobs_dir(&self) -> PathBuf {
         self.path().with_file_name(BLOBS_DIR)
     }
 }
@@ -285,7 +285,7 @@ fn prepare_body<'a>(
     }
 }
 
-fn len_i64(len: usize) -> i64 {
+pub(crate) fn len_i64(len: usize) -> i64 {
     i64::try_from(len).unwrap_or(i64::MAX)
 }
 
@@ -320,7 +320,7 @@ fn headers_from_json(text: &str) -> Result<Vec<(String, String)>> {
     serde_json::from_str(text).map_err(|_| invalid("stored headers", text, "not a header list"))
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
+pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write;
     Sha256::digest(bytes)
         .iter()
@@ -341,7 +341,7 @@ fn blob_path(dir: &Path, sha256: &str) -> PathBuf {
 /// Writes through a temporary name and renames, so a crash never leaves a
 /// partial file under a hash name. An existing file is left alone; damage is
 /// caught when it is read.
-fn write_blob(dir: &Path, sha256: &str, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_blob(dir: &Path, sha256: &str, bytes: &[u8]) -> Result<()> {
     let path = blob_path(dir, sha256);
     if path.is_file() {
         return Ok(());

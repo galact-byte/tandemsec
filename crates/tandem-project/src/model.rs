@@ -404,3 +404,169 @@ pub struct ExchangeFilter {
     pub limit: Option<u32>,
     pub offset: u32,
 }
+
+str_enum! {
+    Severity: "severity" {
+        Info => "info",
+        Low => "low",
+        Medium => "medium",
+        High => "high",
+        Critical => "critical",
+    }
+}
+
+str_enum! {
+    Confidence: "confidence" {
+        Low => "low",
+        Medium => "medium",
+        High => "high",
+    }
+}
+
+str_enum! {
+    ObservationStatus: "observation status" {
+        New => "new",
+        /// Attached to a finding.
+        Merged => "merged",
+        Dismissed => "dismissed",
+    }
+}
+
+str_enum! {
+    /// PLAN §10.2.
+    FindingStatus: "finding status" {
+        Triage => "triage",
+        PendingReview => "pending_review",
+        Confirmed => "confirmed",
+        FalsePositive => "false_positive",
+        NotApplicable => "not_applicable",
+        InsufficientEvidence => "insufficient_evidence",
+        Fixed => "fixed",
+        PendingRetest => "pending_retest",
+    }
+}
+
+str_enum! {
+    EvidenceKind: "evidence kind" {
+        HttpExchange => "http_exchange",
+        Screenshot => "screenshot",
+        CodeSnippet => "code_snippet",
+        ToolOutput => "tool_output",
+        File => "file",
+    }
+}
+
+/// Where a black-box observation or finding sits (PLAN §9.3). The query string
+/// and fragment are not part of the location; `parameter` names the input.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpLocation {
+    pub url: String,
+    pub method: Option<String>,
+    pub parameter: Option<String>,
+    pub http_exchange_id: Option<String>,
+}
+
+/// Raw evidence attached to an observation; kept apart from the analysis (PLAN §9.5).
+#[derive(Debug, Clone)]
+pub enum NewEvidence {
+    Exchange {
+        http_exchange_id: String,
+        caption: Option<String>,
+    },
+    /// Stored as a content-addressed blob. `kind` must not be `HttpExchange`.
+    Content {
+        kind: EvidenceKind,
+        bytes: Vec<u8>,
+        media_type: Option<String>,
+        caption: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone)]
+pub struct NewObservation {
+    pub title: String,
+    pub asset_id: Option<String>,
+    /// `CWE-<n>` (any case) or an internal class. Needed to become a finding.
+    pub vuln_class: Option<String>,
+    pub location: Option<HttpLocation>,
+    pub severity: Option<Severity>,
+    pub confidence: Option<Confidence>,
+    pub detail: Option<String>,
+    pub evidence: Vec<NewEvidence>,
+    pub origin: Actor,
+    pub origin_detail: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservationAdded {
+    pub id: String,
+    /// The finding it joined because one with the same dedup key exists (PLAN §9.4).
+    pub finding_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Observation {
+    pub id: String,
+    pub title: String,
+    pub asset_id: Option<String>,
+    pub vuln_class: Option<String>,
+    pub location: Option<HttpLocation>,
+    pub severity: Option<Severity>,
+    pub confidence: Option<Confidence>,
+    pub detail: Option<String>,
+    pub status: ObservationStatus,
+    pub finding_id: Option<String>,
+    pub origin: Actor,
+    pub trusted: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub id: String,
+    pub asset_id: Option<String>,
+    pub vuln_class: String,
+    pub location: Option<HttpLocation>,
+    pub dedup_key: String,
+    pub title: String,
+    pub severity: Severity,
+    pub description: Option<String>,
+    pub remediation: Option<String>,
+    pub status: FindingStatus,
+    pub origin: Actor,
+    pub trusted: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Evidence {
+    pub id: String,
+    pub kind: EvidenceKind,
+    pub http_exchange_id: Option<String>,
+    pub blob_sha256: Option<String>,
+    pub caption: Option<String>,
+    pub origin: Actor,
+    pub created_at: i64,
+}
+
+/// Finding fields a person or tool may edit; human edits lock the field (PLAN §6.7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FindingField {
+    Title,
+    Severity,
+    Description,
+    Remediation,
+}
+
+impl FindingField {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Severity => "severity",
+            Self::Description => "description",
+            Self::Remediation => "remediation",
+        }
+    }
+}

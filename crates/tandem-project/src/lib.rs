@@ -3,6 +3,7 @@
 //! (ADR 0002).
 
 mod error;
+mod findings;
 mod har;
 mod model;
 mod project;
@@ -13,10 +14,12 @@ mod workspace;
 
 pub use error::{Error, Result};
 pub use model::{
-    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Exchange,
-    ExchangeFilter, ExchangeSource, FieldWrite, NewAsset, NewBody, NewExchange, NewProject,
-    NewRule, Operation, Operations, OutboundLevel, ProjectInfo, ProjectStatus, Recorded, Rule,
-    RuleEffect, RuleStatus, Scenario, StateChange, TargetKind,
+    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence, Evidence,
+    EvidenceKind, Exchange, ExchangeFilter, ExchangeSource, FieldWrite, Finding, FindingField,
+    FindingStatus, HttpLocation, NewAsset, NewBody, NewEvidence, NewExchange, NewObservation,
+    NewProject, NewRule, Observation, ObservationAdded, ObservationStatus, Operation, Operations,
+    OutboundLevel, ProjectInfo, ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario,
+    Severity, StateChange, TargetKind,
 };
 pub use project::Project;
 pub use rules::{Decision, Denial, ScopeSnapshot};

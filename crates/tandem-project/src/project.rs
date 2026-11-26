@@ -488,7 +488,12 @@ impl Project {
         Ok(FieldWrite::Applied)
     }
 
-    fn is_locked(&self, object_type: &str, object_id: &str, field: &str) -> Result<bool> {
+    pub(crate) fn is_locked(
+        &self,
+        object_type: &str,
+        object_id: &str,
+        field: &str,
+    ) -> Result<bool> {
         Ok(self
             .conn
             .query_row(
@@ -537,7 +542,7 @@ impl Project {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn record_change(
+pub(crate) fn record_change(
     tx: &Transaction<'_>,
     object_type: &str,
     object_id: &str,
