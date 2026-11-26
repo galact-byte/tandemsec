@@ -1507,6 +1507,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "tandem-report"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "tandem-docx",
+ "tandem-project",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "thiserror"
 version = "2.0.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"

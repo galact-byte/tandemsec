@@ -9,7 +9,7 @@
 | quick-xml | 0.42.0 | MIT | tandem-docx、tandem-project | 解析与写出 DOCX 中的 XML 部件；解析 nmap XML 结果 |
 | zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
-| serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project | 渲染数据与流量头部的 JSON 序列化 |
+| serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project、tandem-report | 渲染数据、报告数据与流量头部的 JSON 序列化 |
 | hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy | 代理到上游服务器的 TLS 连接 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |

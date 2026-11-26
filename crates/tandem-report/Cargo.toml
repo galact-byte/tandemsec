@@ -1,0 +1,20 @@
+[package]
+name = "tandem-report"
+description = "Fills a Word report template with a project's reportable findings"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+tandem-docx = { path = "../tandem-docx" }
+tandem-project = { path = "../tandem-project" }
+
+[dev-dependencies]
+zip.workspace = true
+
+[lints]
+workspace = true

@@ -101,7 +101,7 @@ impl Images {
         self.0.insert(key.into(), image);
     }
 
-    pub(crate) fn get(&self, key: &str) -> Option<&Image> {
+    pub fn get(&self, key: &str) -> Option<&Image> {
         self.0.get(key)
     }
 }
