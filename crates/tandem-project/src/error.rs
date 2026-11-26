@@ -61,6 +61,10 @@ pub enum Error {
     /// A HAR document that cannot be imported; nothing was stored.
     #[error("invalid HAR: {0}")]
     InvalidHar(String),
+
+    /// Scanner output that cannot be imported; nothing was stored.
+    #[error("invalid {tool} output: {reason}")]
+    InvalidToolOutput { tool: &'static str, reason: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

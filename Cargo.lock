@@ -1478,6 +1478,7 @@ name = "tandem-project"
 version = "0.0.0"
 dependencies = [
  "base64",
+ "quick-xml",
  "rusqlite",
  "serde_json",
  "sha2",
