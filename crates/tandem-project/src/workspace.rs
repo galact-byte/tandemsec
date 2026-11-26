@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::model::{AutonomyLevel, NewProject, ProjectInfo, ProjectStatus};
-use crate::project::{DB_FILE, Project, SCHEMA_SQL, now_ms};
+use crate::project::{DB_FILE, MIGRATIONS, Project, SCHEMA_SQL, now_ms};
 
 const PROJECTS_DIR: &str = "projects";
 /// The database is built under this name and renamed when complete, so a crash
@@ -111,6 +111,9 @@ fn build_database(dir: &Path, info: &ProjectInfo) -> Result<()> {
         let mut conn = Connection::open(&partial)?;
         let tx = conn.transaction()?;
         tx.execute_batch(SCHEMA_SQL)?;
+        for sql in MIGRATIONS {
+            tx.execute_batch(sql)?;
+        }
         tx.execute(
             "INSERT INTO project (id, name, scenario, autonomy_level, outbound_level, status, created_at, updated_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",

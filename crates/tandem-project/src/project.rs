@@ -21,7 +21,9 @@ use crate::target::{Target, host_text, parse_domain, parse_repository, parse_web
 
 pub(crate) const DB_FILE: &str = "project.db";
 pub(crate) const SCHEMA_SQL: &str = include_str!("../../../docs/schema/project-v0.sql");
-const SCHEMA_VERSION: &str = "0";
+/// Applied in order after `SCHEMA_SQL`; entry `i` takes version `i` to `i + 1`.
+pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../../../docs/schema/project-v1.sql")];
+const SCHEMA_VERSION: &str = "1";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()
@@ -52,7 +54,7 @@ impl std::fmt::Debug for Project {
 impl Project {
     pub(crate) fn open(path: PathBuf, expected_id: &str) -> Result<Self> {
         // No CREATE flag: opening must never conjure an empty database.
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             &path,
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
@@ -68,7 +70,7 @@ impl Project {
             .optional()?;
         let version = version.unwrap_or_default();
         if version != SCHEMA_VERSION {
-            return Err(Error::UnsupportedSchema(version));
+            migrate(&mut conn, &version)?;
         }
 
         let found: String = conn.query_row("SELECT id FROM project", [], |row| row.get(0))?;
@@ -530,6 +532,22 @@ impl Project {
         }
         Ok(changes)
     }
+}
+
+/// Brings an older database up to `SCHEMA_VERSION` in one transaction;
+/// unknown and newer versions are refused untouched.
+fn migrate(conn: &mut Connection, version: &str) -> Result<()> {
+    let from = version
+        .parse::<usize>()
+        .ok()
+        .filter(|v| *v < MIGRATIONS.len())
+        .ok_or_else(|| Error::UnsupportedSchema(version.to_owned()))?;
+    let tx = conn.transaction()?;
+    for sql in &MIGRATIONS[from..] {
+        tx.execute_batch(sql)?;
+    }
+    tx.commit()?;
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]

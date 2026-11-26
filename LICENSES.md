@@ -17,7 +17,8 @@
 | http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy | 在转发时复制请求/响应体 |
 | rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
 | uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
-| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机 |
+| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机；校验外发服务端点 |
+| regex（启用默认特性） | 1.13.2 | MIT OR Apache-2.0 | tandem-project | 外发网关脱敏：识别密钥、邮箱、IP 与主机名 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
 | time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |

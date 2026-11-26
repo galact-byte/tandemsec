@@ -570,3 +570,44 @@ impl FindingField {
         }
     }
 }
+
+str_enum! {
+    /// Where an outbound service runs. `Local` endpoints are loopback only, so
+    /// their content never leaves the machine.
+    ServiceLocality: "service locality" {
+        Local => "local",
+        External => "external",
+    }
+}
+
+str_enum! {
+    ServiceStatus: "service status" {
+        Active => "active",
+        Disabled => "disabled",
+    }
+}
+
+str_enum! {
+    /// Outcome of one outbound request (schema `outbound_record.decision`).
+    OutboundDecision: "outbound decision" {
+        Allowed => "allowed",
+        Denied => "denied",
+        Approved => "approved",
+        Rejected => "rejected",
+    }
+}
+
+str_enum! {
+    DecidedBy: "decided by" {
+        Policy => "policy",
+        Human => "human",
+    }
+}
+
+str_enum! {
+    MessageRole: "message role" {
+        System => "system",
+        User => "user",
+        Assistant => "assistant",
+    }
+}

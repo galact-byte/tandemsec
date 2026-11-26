@@ -7,8 +7,10 @@ mod error;
 mod findings;
 mod har;
 mod model;
+mod outbound;
 mod project;
 mod purge;
+mod redact;
 mod rules;
 mod storage;
 mod target;
@@ -19,12 +21,17 @@ mod workspace;
 pub use audit::AuditStatus;
 pub use error::{Error, Result};
 pub use model::{
-    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence, Evidence,
-    EvidenceKind, Exchange, ExchangeFilter, ExchangeSource, FieldWrite, Finding, FindingField,
-    FindingStatus, HttpLocation, NewAsset, NewBody, NewEvidence, NewExchange, NewObservation,
-    NewProject, NewRule, Observation, ObservationAdded, ObservationStatus, Operation, Operations,
-    OutboundLevel, ProjectInfo, ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario,
-    Severity, StateChange, TargetKind,
+    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence,
+    DecidedBy, Evidence, EvidenceKind, Exchange, ExchangeFilter, ExchangeSource, FieldWrite,
+    Finding, FindingField, FindingStatus, HttpLocation, MessageRole, NewAsset, NewBody,
+    NewEvidence, NewExchange, NewObservation, NewProject, NewRule, Observation, ObservationAdded,
+    ObservationStatus, Operation, Operations, OutboundDecision, OutboundLevel, ProjectInfo,
+    ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario, ServiceLocality,
+    ServiceStatus, Severity, StateChange, TargetKind,
+};
+pub use outbound::{
+    Approval, NewService, OutboundLimits, OutboundMessage, OutboundPreview, OutboundRecord,
+    OutboundRequest, OutboundService, Release, Sendable, Verdict,
 };
 pub use project::Project;
 pub use purge::BodyPurge;

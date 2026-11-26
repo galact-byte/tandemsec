@@ -41,6 +41,14 @@ pub enum Error {
     #[error("raising the outbound level requires a confirmation reason")]
     ConfirmationRequired,
 
+    /// PLAN §5.2: in a controlled project, external requests wait for a human.
+    #[error("this outbound request needs a human approval")]
+    ApprovalRequired,
+
+    /// The policy or the mapping changed between preview and release; preview again.
+    #[error("the outbound preview is out of date; preview the request again")]
+    PreviewStale,
+
     #[error("project is archived; reactivate it before making changes")]
     Archived,
 
