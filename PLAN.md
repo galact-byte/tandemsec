@@ -448,6 +448,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 - 测量真实抓包的存储占用，确定容量阈值（ADR）。（已完成：见 ADR 0004；17 次重型网站页面访问录下 1706 条流量、约 18.3 MiB，正文约占 70%；每个项目默认提醒阈值 1024 MiB，`tandemsec project usage` 显示数据库、正文、审计日志占用，代理启动时超过阈值会提醒。）
 
 验收：无需 API Key 即可完成一个靶场项目从建项目、抓包、导入工具结果、整理发现到输出报告的全流程。
+（2026-11-27 Windows 实机通过：main 0168ad4 的 manual-build 产物，本地 HTTPS 靶站（自签证书）。建项目并加授权规则 → 代理开启、CA 导入当前用户信任库后 Chrome 新配置无证书例外参数抓到 HTTPS 流量，范围内外分别标记 → 导入 httpx、nuclei、nmap 结果 → 两条 Observation 提升并确认为 Finding，追加流量与截图证据，重新导入 nuclei 时同键结果挂到已有 Finding、不新建 Finding → 用 Word 模板输出 DOCX，Word 打开并导出 PDF，文字、请求响应与截图正确 → 审计日志校验完整 → 归档后清除流量正文，报告证据仍在。终端界面在 conhost 实机截图核对流量列表（范围内外标记）、Finding 列表与详情页，中文标题对齐正常。验收后已删除 CA 与靶场文件。Linux、macOS 仍只有 CI 结果。）
 
 ### M2：Copilot 与外发网关
 
