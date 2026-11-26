@@ -44,6 +44,10 @@ pub enum Error {
     #[error("project is archived; reactivate it before making changes")]
     Archived,
 
+    /// PLAN §9.6: traffic bodies are purged only once the engagement is over.
+    #[error("archive the project before purging traffic bodies")]
+    NotArchived,
+
     #[error("{kind} not found: {id}")]
     NotFound { kind: &'static str, id: String },
 

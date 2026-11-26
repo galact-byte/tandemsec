@@ -8,6 +8,7 @@ mod findings;
 mod har;
 mod model;
 mod project;
+mod purge;
 mod rules;
 mod storage;
 mod target;
@@ -26,6 +27,7 @@ pub use model::{
     Severity, StateChange, TargetKind,
 };
 pub use project::Project;
+pub use purge::BodyPurge;
 pub use rules::{Decision, Denial, ScopeSnapshot};
 pub use storage::StorageUsage;
 pub use target::Target;

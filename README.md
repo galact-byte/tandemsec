@@ -96,6 +96,15 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 
 项目超过 1024 MiB 时，`project usage` 和启动代理时会给出提醒（只提醒，不阻止写入）；阈值的依据见 [ADR 0004](docs/adr/0004-storage-usage.md)。
 
+**7. 项目结束后释放空间**
+
+```sh
+tandemsec project archive -p demo --reason "测试结束"          # 归档后项目只读
+tandemsec project purge-bodies -p demo --reason "报告已交付"   # 删除流量正文
+```
+
+清除只对已归档项目生效。请求与响应的方法、URL、头和状态码保留；被 `confirmed`、`fixed`、`pending_retest` 漏洞引用的流量正文也保留，其余正文删除后无法恢复，需要完整流量时请先备份项目目录。需要继续写入时用 `project reactivate` 恢复。
+
 ## 从源码构建
 
 需要 Rust 1.89 或更高版本。

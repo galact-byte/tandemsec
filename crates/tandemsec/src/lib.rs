@@ -170,6 +170,28 @@ enum ProjectCmd {
         #[arg(long, value_name = "MIB", default_value_t = STORAGE_WARN_MIB)]
         warn_above_mib: u64,
     },
+    /// Make a project read-only once the engagement is over
+    Archive {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Make an archived project writable again
+    Reactivate {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Delete stored request/response bodies of an archived project, keeping
+    /// history metadata and the evidence of reported findings
+    PurgeBodies {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        reason: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -487,6 +509,24 @@ fn project_cmd(data: &Path, cmd: ProjectCmd, out: &mut dyn Write) -> Result<()> 
             if let Some(warning) = storage_warning(usage.total(), warn_above_mib) {
                 writeln!(out, "{warning}")?;
             }
+        }
+        ProjectCmd::Archive { sel, reason } => {
+            open(data, &sel.project)?.archive(&reason)?;
+            writeln!(out, "archived {}", sel.project)?;
+        }
+        ProjectCmd::Reactivate { sel, reason } => {
+            open(data, &sel.project)?.reactivate(&reason)?;
+            writeln!(out, "reactivated {}", sel.project)?;
+        }
+        ProjectCmd::PurgeBodies { sel, reason } => {
+            let purge = open(data, &sel.project)?.purge_traffic_bodies(&reason)?;
+            writeln!(
+                out,
+                "removed {} bodies ({}) from {} exchanges",
+                purge.blobs,
+                human_size(purge.bytes),
+                purge.exchanges
+            )?;
         }
     }
     Ok(())

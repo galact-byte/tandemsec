@@ -414,3 +414,39 @@ fn sizes_are_shown_in_binary_units() {
     assert_eq!(tandemsec::human_size(19 * 1024 * 1024 + 1), "19.0 MiB");
     assert_eq!(tandemsec::human_size(3 << 30), "3.0 GiB");
 }
+
+#[test]
+fn archived_projects_can_have_their_traffic_bodies_purged() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    let har = data.write("traffic.har", HAR.as_bytes());
+    data.ok(&["import", "-p", "t", "har", &har]);
+    let before = data.project().storage_usage().unwrap();
+    assert!(before.body_files > 0);
+
+    let err = data
+        .run(&["project", "purge-bodies", "-p", "t", "--reason", "done"])
+        .unwrap_err();
+    assert!(err.contains("archive the project"), "{err}");
+
+    data.ok(&["project", "archive", "-p", "t", "--reason", "closed"]);
+    assert!(data.ok(&["project", "list"]).contains("archived"));
+    let out = data.ok(&[
+        "project",
+        "purge-bodies",
+        "-p",
+        "t",
+        "--reason",
+        "report sent",
+    ]);
+    assert!(
+        out.contains(&format!("removed {} bodies", before.body_files)),
+        "{out}"
+    );
+    assert_eq!(data.project().storage_usage().unwrap().body_files, 0);
+    // History metadata survives the purge.
+    assert!(data.ok(&["history", "-p", "t"]).contains("example"));
+
+    data.ok(&["project", "reactivate", "-p", "t", "--reason", "retest"]);
+    assert!(data.ok(&["project", "list"]).contains("active"));
+}

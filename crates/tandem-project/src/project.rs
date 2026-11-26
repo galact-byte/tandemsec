@@ -125,7 +125,7 @@ impl Project {
         })
     }
 
-    fn status(&self) -> Result<ProjectStatus> {
+    pub(crate) fn status(&self) -> Result<ProjectStatus> {
         let s: String = self
             .conn
             .query_row("SELECT status FROM project", [], |row| row.get(0))?;
