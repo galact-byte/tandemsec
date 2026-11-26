@@ -449,13 +449,13 @@ fn parse_nmap(text: &str) -> Parse<Parsed> {
             Event::End(end) => {
                 depth = depth.saturating_sub(1);
                 match end.name().0 {
-                    b"port" => {
+                    "port" => {
                         if let (Some((from, mut p)), Some(h)) = (port.take(), host.as_mut()) {
                             p.raw = slice(text, from, position(&reader));
                             h.ports.push(p);
                         }
                     }
-                    b"host" => {
+                    "host" => {
                         if let Some(h) = host.take() {
                             finish_host(h, &mut parsed)?;
                         }
@@ -469,23 +469,20 @@ fn parse_nmap(text: &str) -> Parse<Parsed> {
         };
         let name = el.name().0;
         if !seen_root {
-            if name != b"nmaprun" {
-                return Err(format!(
-                    "root element is <{}>, not <nmaprun>",
-                    String::from_utf8_lossy(name)
-                ));
+            if name != "nmaprun" {
+                return Err(format!("root element is <{name}>, not <nmaprun>"));
             }
             seen_root = true;
             parsed.origin_detail = attr(el, "version")?.map(|v| format!("nmap {v}"));
         } else {
             match name {
-                b"host" if depth == 1 => host = Some(NmapHost::default()),
-                b"status" => {
+                "host" if depth == 1 => host = Some(NmapHost::default()),
+                "status" => {
                     if let Some(h) = host.as_mut() {
                         h.up = attr(el, "state")?.as_deref() == Some("up");
                     }
                 }
-                b"address" => {
+                "address" => {
                     if let Some(h) = host.as_mut()
                         && matches!(attr(el, "addrtype")?.as_deref(), Some("ipv4" | "ipv6"))
                     {
@@ -493,14 +490,14 @@ fn parse_nmap(text: &str) -> Parse<Parsed> {
                     }
                 }
                 // PTR names come from reverse DNS, not from the scope the user scanned.
-                b"hostname" => {
+                "hostname" => {
                     if let Some(h) = host.as_mut()
                         && attr(el, "type")?.as_deref() == Some("user")
                     {
                         h.names.extend(attr(el, "name")?);
                     }
                 }
-                b"port" => {
+                "port" => {
                     if let Some(h) = host.as_mut() {
                         let p = NmapPort {
                             protocol: attr(el, "protocol")?.unwrap_or_default(),
@@ -517,12 +514,12 @@ fn parse_nmap(text: &str) -> Parse<Parsed> {
                         }
                     }
                 }
-                b"state" => {
+                "state" => {
                     if let Some((_, p)) = port.as_mut() {
                         p.state = attr(el, "state")?.unwrap_or_default();
                     }
                 }
-                b"service" => {
+                "service" => {
                     if let Some((_, p)) = port.as_mut() {
                         p.service = attr(el, "name")?.unwrap_or_default();
                         p.tunnel = attr(el, "tunnel")?.unwrap_or_default();
@@ -558,7 +555,7 @@ fn slice(text: &str, from: usize, to: usize) -> String {
 fn attr(el: &BytesStart<'_>, key: &str) -> Parse<Option<String>> {
     for a in el.attributes() {
         let a = a.map_err(|e| format!("bad attribute: {e}"))?;
-        if a.key.0 == key.as_bytes() {
+        if a.key.0 == key {
             let value = a
                 .normalized_value(XmlVersion::Implicit1_0)
                 .map_err(|e| format!("bad attribute {key}: {e}"))?;
