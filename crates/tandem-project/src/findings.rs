@@ -164,7 +164,7 @@ impl Project {
                     finding
                 }
             };
-            let evidence = observation_evidence(&tx, obs_id)?;
+            let evidence = observation_evidence_ids(&tx, obs_id)?;
             attach_evidence(&tx, &finding, &evidence, now)?;
             tx.execute(
                 "UPDATE observation SET status = ?1, finding_id = ?2, updated_at = ?3
@@ -271,15 +271,24 @@ impl Project {
         let mut rows = stmt.query([finding_id])?;
         let mut list = Vec::new();
         while let Some(row) = rows.next()? {
-            list.push(Evidence {
-                id: row.get(0)?,
-                kind: row.get::<_, String>(1)?.parse()?,
-                http_exchange_id: row.get(2)?,
-                blob_sha256: row.get(3)?,
-                caption: row.get(4)?,
-                origin: row.get::<_, String>(5)?.parse()?,
-                created_at: row.get(6)?,
-            });
+            list.push(read_evidence(row)?);
+        }
+        Ok(list)
+    }
+
+    /// Evidence attached to an observation, oldest first.
+    pub fn observation_evidence(&self, observation_id: &str) -> Result<Vec<Evidence>> {
+        ensure_exists(&self.conn, "observation", "observation", observation_id)?;
+        let mut stmt = self.conn.prepare(
+            "SELECT e.id, e.kind, e.http_exchange_id, e.blob_sha256, e.caption, e.origin,
+                    e.created_at
+             FROM observation_evidence oe JOIN evidence e ON e.id = oe.evidence_id
+             WHERE oe.observation_id = ?1 ORDER BY e.rowid",
+        )?;
+        let mut rows = stmt.query([observation_id])?;
+        let mut list = Vec::new();
+        while let Some(row) = rows.next()? {
+            list.push(read_evidence(row)?);
         }
         Ok(list)
     }
@@ -668,7 +677,19 @@ fn finding_by_key(conn: &Connection, key: &str) -> Result<Option<String>> {
         .optional()?)
 }
 
-fn observation_evidence(conn: &Connection, observation_id: &str) -> Result<Vec<String>> {
+fn read_evidence(row: &rusqlite::Row<'_>) -> Result<Evidence> {
+    Ok(Evidence {
+        id: row.get(0)?,
+        kind: row.get::<_, String>(1)?.parse()?,
+        http_exchange_id: row.get(2)?,
+        blob_sha256: row.get(3)?,
+        caption: row.get(4)?,
+        origin: row.get::<_, String>(5)?.parse()?,
+        created_at: row.get(6)?,
+    })
+}
+
+fn observation_evidence_ids(conn: &Connection, observation_id: &str) -> Result<Vec<String>> {
     let mut stmt = conn.prepare(
         "SELECT oe.evidence_id FROM observation_evidence oe
          JOIN evidence e ON e.id = oe.evidence_id
