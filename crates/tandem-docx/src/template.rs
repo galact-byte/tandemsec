@@ -460,10 +460,10 @@ fn render_segments(ctx: &mut Ctx<'_>, segs: Vec<Seg>, scope: &[&Value]) -> Vec<N
 
 fn render_paragraph(ctx: &mut Ctx<'_>, mut p: Element, scope: &[&Value]) -> Element {
     let text = para_text(&p);
-    if let Ok(pieces) = parse_tags(text.trim()) {
-        if let [Piece::Tag(Tag::Image(path), _)] = pieces.as_slice() {
-            return image_paragraph(ctx, p, path, scope);
-        }
+    if let Ok(pieces) = parse_tags(text.trim())
+        && let [Piece::Tag(Tag::Image(path), _)] = pieces.as_slice()
+    {
+        return image_paragraph(ctx, p, path, scope);
     }
     render_runs(ctx, &mut p, scope);
     p
@@ -885,11 +885,11 @@ fn finalize_into(el: &mut Element, ctx: &mut Ctx<'_>, para_ids: &mut HashSet<Str
         el.set_attr("id", &ctx.next_docpr_id.to_string());
         ctx.next_docpr_id += 1;
     }
-    if let Some(id) = el.attr("w14:paraId") {
-        if !para_ids.insert(id.to_owned()) {
-            el.attrs
-                .retain(|(k, _)| k != "w14:paraId" && k != "w14:textId");
-        }
+    if let Some(id) = el.attr("w14:paraId")
+        && !para_ids.insert(id.to_owned())
+    {
+        el.attrs
+            .retain(|(k, _)| k != "w14:paraId" && k != "w14:textId");
     }
     for child in el.child_elements_mut() {
         finalize_into(child, ctx, para_ids);
