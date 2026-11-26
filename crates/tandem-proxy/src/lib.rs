@@ -1,19 +1,27 @@
-//! Intercepting HTTP(S) proxy prototype (M0): local CA, HTTP/1.1 + HTTP/2
-//! interception, and on-disk exchange records.
+//! Intercepting HTTP(S) proxy: local CA, HTTP/1.1 + HTTP/2 interception, and
+//! exchange history stored in the project database with its scope mark.
 
 mod ca;
 mod record;
 mod recorder;
 mod upstream;
 
-use std::{net::SocketAddr, path::PathBuf, time::Duration};
+use std::{
+    net::SocketAddr,
+    path::PathBuf,
+    sync::{Arc, PoisonError, RwLock},
+    time::Duration,
+};
 
 use hudsucker::{Proxy, certificate_authority::RcgenAuthority, rustls::crypto::aws_lc_rs};
+use tandem_project::{Project, ScopeSnapshot};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 pub use ca::LocalCa;
-pub use record::{BodyRecord, ExchangeRecord, read_records};
 pub use upstream::UpstreamTls;
+
+/// Prefix of the error stored for (and the body returned to) blocked requests.
+pub const BLOCKED_PREFIX: &str = recorder::BLOCKED_PREFIX;
 
 const LEAF_CACHE_SIZE: u64 = 1_000;
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -30,18 +38,26 @@ pub enum ProxyError {
     Tls(#[from] hudsucker::rustls::Error),
     #[error("proxy error: {0}")]
     Proxy(#[from] hudsucker::Error),
-    #[error("record line {line}: {source}")]
-    Record {
-        line: usize,
-        source: serde_json::Error,
-    },
+    #[error("project error: {0}")]
+    Project(#[from] tandem_project::Error),
+}
+
+/// What happens to requests outside the project's passive scope.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutOfScope {
+    /// Forward and record; the history marks the exchange as out of scope.
+    Mark,
+    /// Answer 403 without contacting the target; the attempt is still recorded.
+    Block,
 }
 
 pub struct ProxyConfig {
     /// Already-bound listener, so callers control the address (127.0.0.1 only).
     pub listener: std::net::TcpListener,
-    pub data_dir: PathBuf,
+    /// Receives every exchange; must not be archived.
+    pub project: Project,
     pub ca: LocalCa,
+    pub out_of_scope: OutOfScope,
     pub upstream_tls: UpstreamTls,
     /// Per-body storage cap; traffic beyond it still flows to the client.
     pub max_body_bytes: usize,
@@ -52,15 +68,13 @@ pub struct ProxyHandle {
     stop: Option<oneshot::Sender<()>>,
     proxy: JoinHandle<Result<(), hudsucker::Error>>,
     writer: JoinHandle<()>,
+    scope: Arc<RwLock<ScopeSnapshot>>,
 }
 
 pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
-    std::fs::create_dir_all(&config.data_dir)?;
-    let first_id = read_records(&config.data_dir)?
-        .iter()
-        .map(|r| r.id + 1)
-        .max()
-        .unwrap_or(1);
+    // Fails for archived projects, so nothing starts that could not be stored.
+    config.project.ensure_active()?;
+    let scope = Arc::new(RwLock::new(config.project.scope_snapshot()?));
 
     config.listener.set_nonblocking(true)?;
     let listener = TcpListener::from_std(config.listener)?;
@@ -71,15 +85,20 @@ pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
     let connector = upstream::connector(config.upstream_tls, provider)?;
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    let data_dir = config.data_dir.clone();
-    let writer = tokio::task::spawn_blocking(move || record::write_loop(rx, data_dir));
+    let project = config.project;
+    let writer = tokio::task::spawn_blocking(move || record::write_loop(rx, project));
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let proxy = Proxy::builder()
         .with_listener(listener)
         .with_ca(authority)
         .with_http_connector(connector)
-        .with_http_handler(recorder::Recorder::new(first_id, config.max_body_bytes, tx))
+        .with_http_handler(recorder::Recorder::new(
+            config.max_body_bytes,
+            Arc::clone(&scope),
+            config.out_of_scope,
+            tx,
+        ))
         .with_graceful_shutdown(async move {
             let _ = stop_rx.await;
         })
@@ -90,6 +109,7 @@ pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
         stop: Some(stop_tx),
         proxy: tokio::spawn(proxy.start()),
         writer,
+        scope,
     })
 }
 
@@ -98,8 +118,15 @@ impl ProxyHandle {
         self.addr
     }
 
+    /// Applies changed rules to blocking. Take the snapshot from the same
+    /// project after the change; the stored scope mark is always judged by
+    /// the database at write time and needs no refresh.
+    pub fn set_scope(&self, snapshot: ScopeSnapshot) {
+        *self.scope.write().unwrap_or_else(PoisonError::into_inner) = snapshot;
+    }
+
     /// Stops accepting, lets open connections finish (bounded), then waits
-    /// until every finished exchange has been written to disk.
+    /// until every finished exchange has been written to the project.
     pub async fn shutdown(mut self) {
         if let Some(stop) = self.stop.take() {
             let _ = stop.send(());

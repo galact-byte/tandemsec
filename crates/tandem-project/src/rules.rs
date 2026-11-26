@@ -199,6 +199,25 @@ fn applies(rule: &Rule, op: Operation, now_ms: i64) -> bool {
         && rule.operations.contains(op)
 }
 
+/// The rules and status of a project at one moment, detached from the
+/// database so it can be shared across threads (e.g. by the proxy, which
+/// checks every request). Take a new snapshot after changing rules.
+#[derive(Debug, Clone)]
+pub struct ScopeSnapshot {
+    pub(crate) rules: Vec<Rule>,
+    pub(crate) archived: bool,
+}
+
+impl ScopeSnapshot {
+    /// Same decision as `Project::check_scope` at the time of the snapshot.
+    pub fn check(&self, target: &Target, op: Operation, now_ms: i64) -> Result<Decision> {
+        if self.archived {
+            return Ok(Decision::Deny(Denial::ProjectArchived));
+        }
+        decide(&self.rules, target, op, now_ms)
+    }
+}
+
 pub(crate) fn decide(
     rules: &[Rule],
     target: &Target,

@@ -1,0 +1,356 @@
+//! HTTP history: exchanges in `http_exchange`, bodies in the content-addressed
+//! `blobs/` directory next to the database (ADR 0001, decision 4).
+
+use std::path::{Path, PathBuf};
+
+use rusqlite::types::Value;
+use rusqlite::{Row, params_from_iter};
+use sha2::{Digest, Sha256};
+
+use crate::error::{Error, Result, invalid};
+use crate::model::{BodyRef, Exchange, ExchangeFilter, NewBody, NewExchange, Operation, Recorded};
+use crate::project::{Project, new_id, now_ms};
+use crate::target::Target;
+
+const BLOBS_DIR: &str = "blobs";
+
+const SELECT_EXCHANGE: &str = "
+    SELECT e.id, e.source, e.started_at, e.duration_ms, e.client_addr, e.method, e.url,
+           e.http_version, e.request_headers, e.request_body_sha256, e.request_body_size,
+           rb.size, e.status, e.response_headers, e.response_body_sha256,
+           e.response_body_size, sb.size, e.error, e.in_scope, e.origin, e.origin_detail,
+           e.created_at
+    FROM http_exchange e
+    LEFT JOIN blob rb ON rb.sha256 = e.request_body_sha256
+    LEFT JOIN blob sb ON sb.sha256 = e.response_body_sha256";
+
+/// A body after the storage policy: what goes into the row and, if any, the blob.
+struct PreparedBody<'a> {
+    size: i64,
+    blob: Option<(String, &'a [u8])>,
+    media_type: Option<&'a str>,
+}
+
+impl Project {
+    /// Stores one exchange and its bodies, marking it with the passive-scope
+    /// decision at `started_at`. Response bodies of static media are not kept
+    /// (PLAN §9.6); everything recorded is untrusted target content.
+    pub fn record_exchange(&mut self, new: NewExchange) -> Result<Recorded> {
+        self.ensure_active()?;
+        if new.method.trim().is_empty() {
+            return Err(invalid("method", &new.method, "empty"));
+        }
+        let in_scope = match Target::url(&new.url) {
+            Ok(target) => Some(
+                self.check_scope(&target, Operation::Passive, new.started_at)?
+                    .is_allowed(),
+            ),
+            Err(_) => None,
+        };
+
+        let request_type = content_type(&new.request_headers);
+        let response_type = new.response_headers.as_deref().and_then(content_type);
+        let request = new
+            .request_body
+            .as_ref()
+            .map(|b| prepare_body(b, request_type, true));
+        let skip_response = response_type.is_some_and(is_static_media);
+        let response = new
+            .response_body
+            .as_ref()
+            .map(|b| prepare_body(b, response_type, !skip_response));
+
+        let dir = self.blobs_dir();
+        for body in request.iter().chain(response.iter()) {
+            if let Some((sha, bytes)) = &body.blob {
+                write_blob(&dir, sha, bytes)?;
+            }
+        }
+
+        let id = new_id();
+        let now = now_ms();
+        let tx = self.conn.transaction()?;
+        for body in request.iter().chain(response.iter()) {
+            if let Some((sha, bytes)) = &body.blob {
+                tx.execute(
+                    "INSERT INTO blob (sha256, size, media_type, created_at)
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sha256) DO NOTHING",
+                    (sha, len_i64(bytes.len()), body.media_type, now),
+                )?;
+            }
+        }
+        let sha_of = |b: &Option<PreparedBody<'_>>| {
+            b.as_ref()
+                .and_then(|b| b.blob.as_ref().map(|(s, _)| s.clone()))
+        };
+        tx.execute(
+            "INSERT INTO http_exchange
+               (id, source, started_at, duration_ms, client_addr, method, url, http_version,
+                request_headers, request_body_sha256, request_body_size, status,
+                response_headers, response_body_sha256, response_body_size, error, in_scope,
+                origin, origin_detail, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17, ?18, ?19, ?20, ?20)",
+            rusqlite::params![
+                &id,
+                new.source.as_str(),
+                new.started_at,
+                new.duration_ms,
+                &new.client_addr,
+                &new.method,
+                &new.url,
+                &new.http_version,
+                headers_to_json(&new.request_headers),
+                sha_of(&request),
+                request.as_ref().map(|b| b.size),
+                new.status,
+                new.response_headers.as_deref().map(headers_to_json),
+                sha_of(&response),
+                response.as_ref().map(|b| b.size),
+                &new.error,
+                in_scope,
+                new.origin.as_str(),
+                &new.origin_detail,
+                now,
+            ],
+        )?;
+        tx.commit()?;
+        Ok(Recorded { id, in_scope })
+    }
+
+    pub fn exchange(&self, id: &str) -> Result<Exchange> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{SELECT_EXCHANGE} WHERE e.id = ?1"))?;
+        let mut rows = stmt.query([id])?;
+        match rows.next()? {
+            Some(row) => read_exchange(row),
+            None => Err(Error::NotFound {
+                kind: "exchange",
+                id: id.to_owned(),
+            }),
+        }
+    }
+
+    /// History matching `filter`, oldest first.
+    pub fn exchanges(&self, filter: &ExchangeFilter) -> Result<Vec<Exchange>> {
+        let mut clauses = Vec::new();
+        let mut params = Vec::new();
+        let mut add = |clause: &str, value: Value| {
+            params.push(value);
+            clauses.push(clause.replace('?', &format!("?{}", params.len())));
+        };
+        if let Some(text) = &filter.url_contains {
+            add(
+                "instr(lower(e.url), lower(?)) > 0",
+                Value::Text(text.clone()),
+            );
+        }
+        if let Some(method) = &filter.method {
+            add("upper(e.method) = upper(?)", Value::Text(method.clone()));
+        }
+        if let Some(min) = filter.status_min {
+            add("e.status >= ?", Value::Integer(min.into()));
+        }
+        if let Some(max) = filter.status_max {
+            add("e.status <= ?", Value::Integer(max.into()));
+        }
+        if let Some(in_scope) = filter.in_scope {
+            add("e.in_scope = ?", Value::Integer(in_scope.into()));
+        }
+        if let Some(source) = filter.source {
+            add("e.source = ?", Value::Text(source.as_str().to_owned()));
+        }
+        if let Some(from) = filter.started_from {
+            add("e.started_at >= ?", Value::Integer(from));
+        }
+        if let Some(before) = filter.started_before {
+            add("e.started_at < ?", Value::Integer(before));
+        }
+        let where_sql = if clauses.is_empty() {
+            String::new()
+        } else {
+            format!(" WHERE {}", clauses.join(" AND "))
+        };
+        let limit = filter.limit.map_or(-1, i64::from);
+        let sql = format!(
+            "{SELECT_EXCHANGE}{where_sql} ORDER BY e.started_at, e.rowid LIMIT {limit} OFFSET {}",
+            filter.offset
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let mut rows = stmt.query(params_from_iter(params))?;
+        let mut out = Vec::new();
+        while let Some(row) = rows.next()? {
+            out.push(read_exchange(row)?);
+        }
+        Ok(out)
+    }
+
+    /// Reads a stored body and checks it still matches its hash.
+    pub fn read_blob(&self, sha256: &str) -> Result<Vec<u8>> {
+        if !is_sha256_hex(sha256) {
+            return Err(invalid(
+                "blob hash",
+                sha256,
+                "not a lowercase SHA-256 hex digest",
+            ));
+        }
+        let path = blob_path(&self.blobs_dir(), sha256);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Error::NotFound {
+                    kind: "blob",
+                    id: sha256.to_owned(),
+                });
+            }
+            Err(source) => return Err(Error::Io { path, source }),
+        };
+        if sha256_hex(&bytes) != sha256 {
+            return Err(Error::BlobCorrupt {
+                sha256: sha256.to_owned(),
+            });
+        }
+        Ok(bytes)
+    }
+
+    fn blobs_dir(&self) -> PathBuf {
+        self.path().with_file_name(BLOBS_DIR)
+    }
+}
+
+fn prepare_body<'a>(
+    body: &'a NewBody,
+    media_type: Option<&'a str>,
+    keep: bool,
+) -> PreparedBody<'a> {
+    let size = body.original_size.max(body.bytes.len() as u64);
+    let blob =
+        (keep && !body.bytes.is_empty()).then(|| (sha256_hex(&body.bytes), body.bytes.as_slice()));
+    PreparedBody {
+        size: i64::try_from(size).unwrap_or(i64::MAX),
+        blob,
+        media_type,
+    }
+}
+
+fn len_i64(len: usize) -> i64 {
+    i64::try_from(len).unwrap_or(i64::MAX)
+}
+
+fn content_type(headers: &[(String, String)]) -> Option<&str> {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .map(|(_, value)| value.as_str())
+}
+
+/// Images, fonts, audio and video carry little test value and most of the
+/// bytes. SVG is kept: it is markup and can carry script.
+fn is_static_media(content_type: &str) -> bool {
+    let essence = content_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let Some((top, sub)) = essence.split_once('/') else {
+        return false;
+    };
+    matches!(top, "image" | "font" | "audio" | "video") && !sub.starts_with("svg")
+}
+
+fn headers_to_json(headers: &[(String, String)]) -> String {
+    // Serializing strings into a JSON array cannot fail.
+    serde_json::to_string(headers).unwrap_or_else(|_| "[]".to_owned())
+}
+
+fn headers_from_json(text: &str) -> Result<Vec<(String, String)>> {
+    serde_json::from_str(text).map_err(|_| invalid("stored headers", text, "not a header list"))
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::with_capacity(64), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+}
+
+fn is_sha256_hex(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+fn blob_path(dir: &Path, sha256: &str) -> PathBuf {
+    dir.join(&sha256[..2]).join(sha256)
+}
+
+/// Writes through a temporary name and renames, so a crash never leaves a
+/// partial file under a hash name. An existing file is left alone; damage is
+/// caught when it is read.
+fn write_blob(dir: &Path, sha256: &str, bytes: &[u8]) -> Result<()> {
+    let path = blob_path(dir, sha256);
+    if path.is_file() {
+        return Ok(());
+    }
+    let io = |path: &Path| {
+        let path = path.to_owned();
+        move |source| Error::Io { path, source }
+    };
+    let parent = path.parent().unwrap_or(dir);
+    std::fs::create_dir_all(parent).map_err(io(parent))?;
+    let tmp = parent.join(format!("{sha256}.{}.tmp", new_id()));
+    std::fs::write(&tmp, bytes).map_err(io(&tmp))?;
+    if let Err(source) = std::fs::rename(&tmp, &path) {
+        let _ = std::fs::remove_file(&tmp);
+        // Another writer may have stored the same content first.
+        if !path.is_file() {
+            return Err(Error::Io { path, source });
+        }
+    }
+    Ok(())
+}
+
+fn body_ref(sha256: Option<String>, size: Option<i64>, stored: Option<i64>) -> Option<BodyRef> {
+    let to_u64 = |v: i64| u64::try_from(v).unwrap_or(0);
+    size.map(|size| BodyRef {
+        sha256,
+        size: to_u64(size),
+        stored: stored.map(to_u64),
+    })
+}
+
+fn read_exchange(row: &Row<'_>) -> Result<Exchange> {
+    let status: Option<i64> = row.get(12)?;
+    let status = status
+        .map(|s| {
+            u16::try_from(s).map_err(|_| invalid("stored status", &s.to_string(), "out of range"))
+        })
+        .transpose()?;
+    let response_headers: Option<String> = row.get(13)?;
+    Ok(Exchange {
+        id: row.get(0)?,
+        source: row.get::<_, String>(1)?.parse()?,
+        started_at: row.get(2)?,
+        duration_ms: row.get(3)?,
+        client_addr: row.get(4)?,
+        method: row.get(5)?,
+        url: row.get(6)?,
+        http_version: row.get(7)?,
+        request_headers: headers_from_json(&row.get::<_, String>(8)?)?,
+        request_body: body_ref(row.get(9)?, row.get(10)?, row.get(11)?),
+        status,
+        response_headers: response_headers
+            .as_deref()
+            .map(headers_from_json)
+            .transpose()?,
+        response_body: body_ref(row.get(14)?, row.get(15)?, row.get(16)?),
+        error: row.get(17)?,
+        in_scope: row.get(18)?,
+        origin: row.get::<_, String>(19)?.parse()?,
+        origin_detail: row.get(20)?,
+        created_at: row.get(21)?,
+    })
+}

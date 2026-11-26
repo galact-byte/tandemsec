@@ -9,7 +9,7 @@
 | quick-xml | 0.42.0 | MIT | tandem-docx | 解析与写出 DOCX 中的 XML 部件 |
 | zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
-| serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | tandem-docx、tandem-proxy | 渲染数据与流量记录的 JSON 序列化 |
+| serde / serde_json | 1.0.229 / 1.0.154 | MIT OR Apache-2.0 | tandem-docx（两者）、tandem-project（仅 serde_json） | 渲染数据与流量头部的 JSON 序列化 |
 | hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy | 代理到上游服务器的 TLS 连接 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |
@@ -18,6 +18,7 @@
 | rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
 | uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
 | url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机 |
+| sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 

@@ -293,3 +293,101 @@ pub struct StateChange {
     pub reason: Option<String>,
     pub changed_at: i64,
 }
+
+str_enum! {
+    /// How an HTTP exchange entered the project.
+    ExchangeSource: "exchange source" {
+        Proxy => "proxy",
+        Replay => "replay",
+        Tool => "tool",
+        HarImport => "har_import",
+    }
+}
+
+/// A message body as captured. `bytes` may be only the beginning of the body
+/// when the capture was cut off; `original_size` is the full length.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewBody {
+    pub bytes: Vec<u8>,
+    pub original_size: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewExchange {
+    pub source: ExchangeSource,
+    /// Milliseconds since the Unix epoch; also the time the scope is judged at.
+    pub started_at: i64,
+    pub duration_ms: Option<i64>,
+    pub client_addr: Option<String>,
+    pub method: String,
+    pub url: String,
+    pub http_version: String,
+    /// In wire order, duplicates kept.
+    pub request_headers: Vec<(String, String)>,
+    pub request_body: Option<NewBody>,
+    /// `None` when no response arrived.
+    pub status: Option<u16>,
+    pub response_headers: Option<Vec<(String, String)>>,
+    pub response_body: Option<NewBody>,
+    pub error: Option<String>,
+    pub origin: Actor,
+    pub origin_detail: Option<String>,
+}
+
+/// Returned by `Project::record_exchange`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Recorded {
+    pub id: String,
+    /// Passive-scope decision at `started_at`; `None` when the URL cannot be judged.
+    pub in_scope: Option<bool>,
+}
+
+/// A stored body. `sha256` is `None` when nothing was kept (empty body or
+/// static media, PLAN §9.6); `stored` is how many bytes the blob holds.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BodyRef {
+    pub sha256: Option<String>,
+    pub size: u64,
+    pub stored: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Exchange {
+    pub id: String,
+    pub source: ExchangeSource,
+    pub started_at: i64,
+    pub duration_ms: Option<i64>,
+    pub client_addr: Option<String>,
+    pub method: String,
+    pub url: String,
+    pub http_version: String,
+    pub request_headers: Vec<(String, String)>,
+    pub request_body: Option<BodyRef>,
+    pub status: Option<u16>,
+    pub response_headers: Option<Vec<(String, String)>>,
+    pub response_body: Option<BodyRef>,
+    pub error: Option<String>,
+    pub in_scope: Option<bool>,
+    pub origin: Actor,
+    pub origin_detail: Option<String>,
+    pub created_at: i64,
+}
+
+/// History search. Empty fields do not filter. Results are oldest first.
+#[derive(Debug, Clone, Default)]
+pub struct ExchangeFilter {
+    /// Case-insensitive (ASCII) substring of the URL; taken literally.
+    pub url_contains: Option<String>,
+    /// Case-insensitive method name.
+    pub method: Option<String>,
+    pub status_min: Option<u16>,
+    pub status_max: Option<u16>,
+    pub in_scope: Option<bool>,
+    pub source: Option<ExchangeSource>,
+    /// Inclusive lower bound on `started_at`.
+    pub started_from: Option<i64>,
+    /// Exclusive upper bound on `started_at`.
+    pub started_before: Option<i64>,
+    pub limit: Option<u32>,
+    pub offset: u32,
+}

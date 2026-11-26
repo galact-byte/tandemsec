@@ -46,6 +46,10 @@ pub enum Error {
 
     #[error("{kind} not found: {id}")]
     NotFound { kind: &'static str, id: String },
+
+    /// A stored blob no longer matches its content hash.
+    #[error("blob {sha256} does not match its hash")]
+    BlobCorrupt { sha256: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

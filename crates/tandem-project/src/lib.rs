@@ -7,15 +7,17 @@ mod model;
 mod project;
 mod rules;
 mod target;
+mod traffic;
 mod workspace;
 
 pub use error::{Error, Result};
 pub use model::{
-    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, FieldWrite, NewAsset,
-    NewProject, NewRule, Operation, Operations, OutboundLevel, ProjectInfo, ProjectStatus, Rule,
+    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Exchange,
+    ExchangeFilter, ExchangeSource, FieldWrite, NewAsset, NewBody, NewExchange, NewProject,
+    NewRule, Operation, Operations, OutboundLevel, ProjectInfo, ProjectStatus, Recorded, Rule,
     RuleEffect, RuleStatus, Scenario, StateChange, TargetKind,
 };
 pub use project::Project;
-pub use rules::{Decision, Denial};
+pub use rules::{Decision, Denial, ScopeSnapshot};
 pub use target::Target;
 pub use workspace::Workspace;

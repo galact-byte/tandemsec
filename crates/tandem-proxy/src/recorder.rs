@@ -4,10 +4,7 @@
 use std::{
     error::Error as _,
     pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::{Arc, Mutex, PoisonError, RwLock},
     task::{Context, Poll},
     time::{Instant, SystemTime, UNIX_EPOCH},
 };
@@ -17,12 +14,18 @@ use http_body::{Body as HttpBody, Frame, SizeHint};
 use http_body_util::BodyExt;
 use hudsucker::{
     Body, HttpContext, HttpHandler, RequestOrResponse,
-    hyper::{HeaderMap, Method, Request, Response, StatusCode},
+    hyper::{HeaderMap, Method, Request, Response, StatusCode, header},
     hyper_util::client::legacy::Error as ClientError,
 };
+use tandem_project::{Decision, Operation, ScopeSnapshot, Target};
 use tokio::sync::mpsc::UnboundedSender;
 
-use crate::record::{BodyRecord, ExchangeRecord, Finished};
+use crate::{
+    OutOfScope,
+    record::{CapturedBody, Finished},
+};
+
+pub(crate) const BLOCKED_PREFIX: &str = "blocked by tandem-proxy";
 
 #[derive(Clone)]
 pub(crate) struct Recorder {
@@ -31,20 +34,46 @@ pub(crate) struct Recorder {
 }
 
 struct Shared {
-    next_id: AtomicU64,
     max_body_bytes: usize,
+    scope: Arc<RwLock<ScopeSnapshot>>,
+    out_of_scope: OutOfScope,
     tx: UnboundedSender<Finished>,
 }
 
 impl Recorder {
-    pub(crate) fn new(first_id: u64, max_body_bytes: usize, tx: UnboundedSender<Finished>) -> Self {
+    pub(crate) fn new(
+        max_body_bytes: usize,
+        scope: Arc<RwLock<ScopeSnapshot>>,
+        out_of_scope: OutOfScope,
+        tx: UnboundedSender<Finished>,
+    ) -> Self {
         Self {
             shared: Arc::new(Shared {
-                next_id: AtomicU64::new(first_id),
                 max_body_bytes,
+                scope,
+                out_of_scope,
                 tx,
             }),
             current: None,
+        }
+    }
+
+    /// Passive-scope decision for a request URL; `None` means allowed.
+    /// Unparseable URLs and failed checks count as denied (ADR 0002).
+    fn denial(&self, url: &str, now_ms: i64) -> Option<String> {
+        let target = match Target::url(url) {
+            Ok(t) => t,
+            Err(e) => return Some(format!("target not checkable: {e}")),
+        };
+        let scope = self
+            .shared
+            .scope
+            .read()
+            .unwrap_or_else(PoisonError::into_inner);
+        match scope.check(&target, Operation::Passive, now_ms) {
+            Ok(Decision::Allow { .. }) => None,
+            Ok(Decision::Deny(reason)) => Some(format!("{reason:?}")),
+            Err(e) => Some(format!("scope check failed: {e}")),
         }
     }
 }
@@ -56,22 +85,30 @@ impl HttpHandler for Recorder {
         if req.method() == Method::CONNECT {
             return req.into();
         }
-        let record = ExchangeRecord {
-            id: self.shared.next_id.fetch_add(1, Ordering::Relaxed),
+        let record = Finished {
             started_at_ms: unix_ms(),
             client_addr: ctx.client_addr.to_string(),
             method: req.method().to_string(),
             url: req.uri().to_string(),
             http_version: format!("{:?}", req.version()),
             request_headers: headers(req.headers()),
-            ..ExchangeRecord::default()
+            ..Finished::default()
         };
+        if self.shared.out_of_scope == OutOfScope::Block
+            && let Some(reason) = self.denial(&record.url, record.started_at_ms)
+        {
+            // Not forwarded: the request body is never read, so only headers are kept.
+            let _ = self.shared.tx.send(Finished {
+                error: Some(format!(
+                    "{BLOCKED_PREFIX}: outside authorized scope ({reason})"
+                )),
+                ..record
+            });
+            return blocked_response().into();
+        }
         let exchange = Arc::new(Exchange {
             started: Instant::now(),
-            state: Mutex::new(State {
-                record,
-                ..State::default()
-            }),
+            state: Mutex::new(State { record }),
             tx: self.shared.tx.clone(),
         });
         self.current = Some(Arc::clone(&exchange));
@@ -87,7 +124,7 @@ impl HttpHandler for Recorder {
         {
             let mut state = exchange.lock();
             state.record.status = Some(res.status().as_u16());
-            state.record.response_headers = headers(res.headers());
+            state.record.response_headers = Some(headers(res.headers()));
         }
         let limit = self.shared.max_body_bytes;
         res.map(|body| Tee::new(body, Side::Response, exchange, limit).into_body())
@@ -114,9 +151,7 @@ struct Exchange {
 
 #[derive(Default)]
 struct State {
-    record: ExchangeRecord,
-    request_bytes: Vec<u8>,
-    response_bytes: Vec<u8>,
+    record: Finished,
 }
 
 impl Exchange {
@@ -129,13 +164,9 @@ impl Drop for Exchange {
     fn drop(&mut self) {
         let state = std::mem::take(self.state.get_mut().unwrap_or_else(PoisonError::into_inner));
         let mut record = state.record;
-        record.duration_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        record.duration_ms = i64::try_from(self.started.elapsed().as_millis()).unwrap_or(i64::MAX);
         // Send fails only after shutdown dropped the writer; nothing to store then.
-        let _ = self.tx.send(Finished {
-            record,
-            request_bytes: state.request_bytes,
-            response_bytes: state.response_bytes,
-        });
+        let _ = self.tx.send(record);
     }
 }
 
@@ -176,23 +207,15 @@ impl Tee {
         if std::mem::replace(&mut self.finished, true) {
             return;
         }
-        let body = BodyRecord {
+        let body = Some(CapturedBody {
+            bytes: std::mem::take(&mut self.captured),
             size: self.size,
-            stored: self.captured.len() as u64,
             complete,
-            file: None,
-        };
-        let bytes = std::mem::take(&mut self.captured);
+        });
         let mut state = self.exchange.lock();
         match self.side {
-            Side::Request => {
-                state.record.request_body = Some(body);
-                state.request_bytes = bytes;
-            }
-            Side::Response => {
-                state.record.response_body = Some(body);
-                state.response_bytes = bytes;
-            }
+            Side::Request => state.record.request_body = body,
+            Side::Response => state.record.response_body = body,
         }
     }
 }
@@ -243,15 +266,26 @@ impl Drop for Tee {
     }
 }
 
-fn headers(map: &HeaderMap) -> Vec<[String; 2]> {
+fn headers(map: &HeaderMap) -> Vec<(String, String)> {
     map.iter()
         .map(|(k, v)| {
-            [
+            (
                 k.as_str().to_owned(),
                 String::from_utf8_lossy(v.as_bytes()).into_owned(),
-            ]
+            )
         })
         .collect()
+}
+
+fn blocked_response() -> Response<Body> {
+    Response::builder()
+        .status(StatusCode::FORBIDDEN)
+        .header(header::CONTENT_TYPE, "text/plain; charset=utf-8")
+        .body(Body::from(format!(
+            "{BLOCKED_PREFIX}: target is outside the project's authorized scope
+"
+        )))
+        .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
 fn error_chain(err: &ClientError) -> String {
@@ -265,8 +299,8 @@ fn error_chain(err: &ClientError) -> String {
     text
 }
 
-fn unix_ms() -> u64 {
+fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }

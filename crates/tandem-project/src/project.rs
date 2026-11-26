@@ -12,7 +12,7 @@ use crate::model::{
     Operation, OutboundLevel, ProjectInfo, ProjectStatus, Rule, RuleStatus, StateChange,
 };
 use crate::rules::{
-    Decision, Denial, decide, normalize_rule, operations_from_json, operations_to_json,
+    Decision, ScopeSnapshot, normalize_rule, operations_from_json, operations_to_json,
 };
 use crate::target::{Target, host_text, parse_domain, parse_repository, parse_web_url};
 
@@ -27,12 +27,12 @@ pub(crate) fn now_ms() -> i64 {
     i64::try_from(elapsed.as_millis()).unwrap_or(i64::MAX)
 }
 
-fn new_id() -> String {
+pub(crate) fn new_id() -> String {
     Uuid::now_v7().hyphenated().to_string()
 }
 
 pub struct Project {
-    conn: Connection,
+    pub(crate) conn: Connection,
     id: String,
     path: PathBuf,
 }
@@ -129,7 +129,8 @@ impl Project {
         s.parse()
     }
 
-    fn ensure_active(&self) -> Result<()> {
+    /// `Err(Error::Archived)` once the project is archived (read-only).
+    pub fn ensure_active(&self) -> Result<()> {
         match self.status()? {
             ProjectStatus::Active => Ok(()),
             ProjectStatus::Archived => Err(Error::Archived),
@@ -340,10 +341,14 @@ impl Project {
     /// Decides whether `op` against `target` is authorized at `now_ms`
     /// (milliseconds since the Unix epoch). See ADR 0002.
     pub fn check_scope(&self, target: &Target, op: Operation, now_ms: i64) -> Result<Decision> {
-        if self.status()? == ProjectStatus::Archived {
-            return Ok(Decision::Deny(Denial::ProjectArchived));
-        }
-        decide(&self.rules()?, target, op, now_ms)
+        self.scope_snapshot()?.check(target, op, now_ms)
+    }
+
+    pub fn scope_snapshot(&self) -> Result<ScopeSnapshot> {
+        Ok(ScopeSnapshot {
+            rules: self.rules()?,
+            archived: self.status()? == ProjectStatus::Archived,
+        })
     }
 
     /// Adds an asset, or returns the existing one with the same kind and

@@ -15,9 +15,8 @@ http-body.workspace = true
 http-body-util.workspace = true
 bytes.workspace = true
 tokio.workspace = true
-serde.workspace = true
-serde_json.workspace = true
 thiserror.workspace = true
+tandem-project = { path = "../tandem-project" }
 
 [dev-dependencies]
 hyper = { version = "1", features = ["client", "server", "http1", "http2"] }

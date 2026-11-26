@@ -2,7 +2,10 @@ use std::{
     convert::Infallible,
     net::SocketAddr,
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 
@@ -18,7 +21,13 @@ use hudsucker::{
 };
 use hyper::{Request, Response, body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
-use tandem_proxy::{ExchangeRecord, LocalCa, ProxyConfig, ProxyHandle, UpstreamTls, read_records};
+use tandem_project::{
+    Exchange, ExchangeFilter, ExchangeSource, NewProject, NewRule, Project, RuleEffect, Scenario,
+    TargetKind, Workspace,
+};
+use tandem_proxy::{
+    BLOCKED_PREFIX, LocalCa, OutOfScope, ProxyConfig, ProxyError, ProxyHandle, UpstreamTls,
+};
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
@@ -61,15 +70,7 @@ where
 }
 
 async fn plain_upstream() -> SocketAddr {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    tokio::spawn(async move {
-        loop {
-            let (stream, _) = listener.accept().await.unwrap();
-            tokio::spawn(serve(stream));
-        }
-    });
-    addr
+    counting_upstream().await.0
 }
 
 /// HTTPS upstream with a self-signed certificate no public root trusts.
@@ -107,29 +108,101 @@ async fn tls_upstream() -> SocketAddr {
     addr
 }
 
-async fn start_proxy(dir: &Path, upstream_tls: UpstreamTls, max_body_bytes: usize) -> ProxyHandle {
+/// Creates a project under `dir/ws` that allows `allow_hosts` for all operations.
+fn new_project(dir: &Path, allow_hosts: &[&str]) -> Project {
+    let ws = Workspace::open(dir.join("ws")).unwrap();
+    let mut project = ws
+        .create_project(&NewProject {
+            name: "proxy test".into(),
+            scenario: Scenario::Pentest,
+            outbound_level: None,
+        })
+        .unwrap();
+    for host in allow_hosts {
+        project
+            .add_rule(NewRule::new(RuleEffect::Allow, TargetKind::Host, *host))
+            .unwrap();
+    }
+    project
+}
+
+/// A second handle on the same project, for assertions while the proxy owns the first.
+fn reopen(dir: &Path, project: &Project) -> Project {
+    Workspace::open(dir.join("ws"))
+        .unwrap()
+        .open_project(project.id())
+        .unwrap()
+}
+
+async fn try_start(
+    dir: &Path,
+    project: Project,
+    upstream_tls: UpstreamTls,
+    max_body_bytes: usize,
+    out_of_scope: OutOfScope,
+) -> Result<ProxyHandle, ProxyError> {
     let ca = LocalCa::load_or_create(&dir.join("ca")).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     tandem_proxy::start(ProxyConfig {
         listener,
-        data_dir: dir.join("traffic"),
+        project,
         ca,
+        out_of_scope,
         upstream_tls,
         max_body_bytes,
     })
     .await
-    .unwrap()
 }
 
-async fn wait_records(dir: &Path, n: usize) -> Vec<ExchangeRecord> {
+/// Starts a marking proxy on a fresh project without rules.
+async fn start_proxy(
+    dir: &Path,
+    upstream_tls: UpstreamTls,
+    max_body_bytes: usize,
+) -> (ProxyHandle, Project) {
+    let project = new_project(dir, &[]);
+    let reader = reopen(dir, &project);
+    let proxy = try_start(dir, project, upstream_tls, max_body_bytes, OutOfScope::Mark)
+        .await
+        .unwrap();
+    (proxy, reader)
+}
+
+async fn wait_exchanges(reader: &Project, n: usize) -> Vec<Exchange> {
     for _ in 0..100 {
-        let records = read_records(dir).unwrap_or_default();
-        if records.len() >= n {
-            return records;
+        let found = reader.exchanges(&ExchangeFilter::default()).unwrap();
+        if found.len() >= n {
+            return found;
         }
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("expected {n} records in {}", dir.display());
+    panic!("expected {n} exchanges in project {}", reader.id());
+}
+
+fn http_get(target: &str) -> String {
+    let host = target
+        .split_once("://")
+        .map_or(target, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap();
+    format!("GET {target} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n")
+}
+
+/// Plain upstream that counts accepted connections.
+async fn counting_upstream() -> (SocketAddr, Arc<AtomicUsize>) {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let counter = Arc::clone(&accepted);
+    tokio::spawn(async move {
+        loop {
+            let (stream, _) = listener.accept().await.unwrap();
+            counter.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(serve(stream));
+        }
+    });
+    (addr, accepted)
 }
 
 async fn raw_http(proxy: SocketAddr, request: String) -> String {
@@ -209,7 +282,7 @@ fn ca_refuses_to_overwrite_half_present_files() {
 async fn records_plain_http_exchange() {
     let dir = temp_dir("plain");
     let upstream = plain_upstream().await;
-    let proxy = start_proxy(&dir, UpstreamTls::Verify, 1 << 20).await;
+    let (proxy, reader) = start_proxy(&dir, UpstreamTls::Verify, 1 << 20).await;
 
     let response = raw_http(
         proxy.addr(),
@@ -220,27 +293,37 @@ async fn records_plain_http_exchange() {
     .await;
     assert!(response.ends_with("hello 4"), "{response}");
 
-    let traffic = dir.join("traffic");
-    let records = wait_records(&traffic, 1).await;
+    let records = wait_exchanges(&reader, 1).await;
     let r = &records[0];
+    assert_eq!(r.source, ExchangeSource::Proxy);
+    assert_eq!(r.origin_detail.as_deref(), Some("tandem-proxy"));
     assert_eq!(r.method, "POST");
     assert_eq!(r.url, format!("http://{upstream}/echo?x=1"));
     assert_eq!(r.http_version, "HTTP/1.1");
     assert_eq!(r.status, Some(200));
     assert!(
         r.response_headers
+            .as_ref()
+            .unwrap()
             .iter()
-            .any(|[k, v]| k == "x-upstream" && v == "yes")
+            .any(|(k, v)| k == "x-upstream" && v == "yes")
     );
+    assert!(r.error.is_none());
+    // No rule authorizes the upstream: recorded and forwarded, marked out of scope.
+    assert_eq!(r.in_scope, Some(false));
     let req_body = r.request_body.as_ref().unwrap();
-    assert_eq!((req_body.size, req_body.complete), (4, true));
+    assert_eq!((req_body.size, req_body.stored), (4, Some(4)));
     assert_eq!(
-        std::fs::read(traffic.join(req_body.file.as_ref().unwrap())).unwrap(),
+        reader
+            .read_blob(req_body.sha256.as_deref().unwrap())
+            .unwrap(),
         b"ping"
     );
     let res_body = r.response_body.as_ref().unwrap();
     assert_eq!(
-        std::fs::read(traffic.join(res_body.file.as_ref().unwrap())).unwrap(),
+        reader
+            .read_blob(res_body.sha256.as_deref().unwrap())
+            .unwrap(),
         b"hello 4"
     );
     proxy.shutdown().await;
@@ -250,7 +333,7 @@ async fn records_plain_http_exchange() {
 async fn body_beyond_limit_is_truncated_in_storage_only() {
     let dir = temp_dir("limit");
     let upstream = plain_upstream().await;
-    let proxy = start_proxy(&dir, UpstreamTls::Verify, 10).await;
+    let (proxy, reader) = start_proxy(&dir, UpstreamTls::Verify, 10).await;
 
     let response = raw_http(
         proxy.addr(),
@@ -264,12 +347,13 @@ async fn body_beyond_limit_is_truncated_in_storage_only() {
         "client gets the full body"
     );
 
-    let traffic = dir.join("traffic");
-    let records = wait_records(&traffic, 1).await;
+    let records = wait_exchanges(&reader, 1).await;
+    assert!(records[0].error.is_none(), "the stream itself completed");
     let body = records[0].response_body.as_ref().unwrap();
-    assert_eq!((body.size, body.stored, body.complete), (100, 10, true));
+    assert_eq!((body.size, body.stored), (100, Some(10)));
     assert_eq!(
-        std::fs::read(traffic.join(body.file.as_ref().unwrap()))
+        reader
+            .read_blob(body.sha256.as_deref().unwrap())
             .unwrap()
             .len(),
         10
@@ -281,7 +365,7 @@ async fn body_beyond_limit_is_truncated_in_storage_only() {
 async fn intercepts_https_over_http2() {
     let dir = temp_dir("h2");
     let upstream = tls_upstream().await;
-    let proxy = start_proxy(&dir, UpstreamTls::AcceptInvalid, 1 << 20).await;
+    let (proxy, reader) = start_proxy(&dir, UpstreamTls::AcceptInvalid, 1 << 20).await;
     let ca = LocalCa::load_or_create(&dir.join("ca")).unwrap();
 
     let mut sender = h2_through_proxy(proxy.addr(), upstream, &ca).await;
@@ -294,7 +378,7 @@ async fn intercepts_https_over_http2() {
     let body = res.into_body().collect().await.unwrap().to_bytes();
     assert_eq!(&body[..], b"hello 0");
 
-    let records = wait_records(&dir.join("traffic"), 1).await;
+    let records = wait_exchanges(&reader, 1).await;
     let r = &records[0];
     assert_eq!(r.url, url);
     assert_eq!(r.http_version, "HTTP/2.0");
@@ -308,7 +392,7 @@ async fn intercepts_https_over_http2() {
 async fn verify_mode_rejects_untrusted_upstream_and_records_error() {
     let dir = temp_dir("verify");
     let upstream = tls_upstream().await;
-    let proxy = start_proxy(&dir, UpstreamTls::Verify, 1 << 20).await;
+    let (proxy, reader) = start_proxy(&dir, UpstreamTls::Verify, 1 << 20).await;
     let ca = LocalCa::load_or_create(&dir.join("ca")).unwrap();
 
     let mut sender = h2_through_proxy(proxy.addr(), upstream, &ca).await;
@@ -319,10 +403,156 @@ async fn verify_mode_rejects_untrusted_upstream_and_records_error() {
         .unwrap();
     assert_eq!(res.status(), 502);
 
-    let records = wait_records(&dir.join("traffic"), 1).await;
+    let records = wait_exchanges(&reader, 1).await;
     assert_eq!(records[0].status, None);
     assert!(records[0].error.is_some());
     // Open h2 streams keep the tunnel (and its handler clone) alive.
     drop((res, sender));
     proxy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn marks_exchanges_by_project_scope() {
+    let dir = temp_dir("mark");
+    let upstream = plain_upstream().await;
+    let project = new_project(&dir, &["127.0.0.1"]);
+    let reader = reopen(&dir, &project);
+    let proxy = try_start(
+        &dir,
+        project,
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Mark,
+    )
+    .await
+    .unwrap();
+
+    let inside = format!("http://127.0.0.1:{}/a", upstream.port());
+    let outside = format!("http://localhost:{}/b", upstream.port());
+    for target in [&inside, &outside] {
+        let response = raw_http(proxy.addr(), http_get(target)).await;
+        assert!(
+            response.ends_with("hello 0"),
+            "mark mode forwards: {response}"
+        );
+    }
+
+    let records = wait_exchanges(&reader, 2).await;
+    let mark = |url: &str| records.iter().find(|r| r.url == url).unwrap().in_scope;
+    assert_eq!(mark(&inside), Some(true));
+    assert_eq!(mark(&outside), Some(false));
+
+    let out_of_scope = reader
+        .exchanges(&ExchangeFilter {
+            in_scope: Some(false),
+            ..ExchangeFilter::default()
+        })
+        .unwrap();
+    assert_eq!(out_of_scope.len(), 1);
+    assert_eq!(out_of_scope[0].url, outside);
+    proxy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn block_mode_refuses_out_of_scope_without_contacting_target() {
+    let dir = temp_dir("block");
+    let (upstream, accepted) = counting_upstream().await;
+    let project = new_project(&dir, &["127.0.0.1"]);
+    let reader = reopen(&dir, &project);
+    let proxy = try_start(
+        &dir,
+        project,
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Block,
+    )
+    .await
+    .unwrap();
+
+    let outside = format!("http://localhost:{}/secret", upstream.port());
+    let response = raw_http(proxy.addr(), http_get(&outside)).await;
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    assert!(response.contains(BLOCKED_PREFIX), "{response}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 0, "target never contacted");
+
+    let inside = format!("http://127.0.0.1:{}/ok", upstream.port());
+    let response = raw_http(proxy.addr(), http_get(&inside)).await;
+    assert!(response.ends_with("hello 0"), "{response}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+
+    let records = wait_exchanges(&reader, 2).await;
+    let blocked = records.iter().find(|r| r.url == outside).unwrap();
+    assert_eq!(blocked.in_scope, Some(false));
+    assert_eq!(blocked.status, None);
+    assert!(blocked.response_body.is_none());
+    assert!(
+        blocked
+            .error
+            .as_deref()
+            .is_some_and(|e| e.starts_with(BLOCKED_PREFIX))
+    );
+    let passed = records.iter().find(|r| r.url == inside).unwrap();
+    assert_eq!((passed.in_scope, passed.status), (Some(true), Some(200)));
+    proxy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn rule_changes_reach_a_running_proxy() {
+    let dir = temp_dir("rescope");
+    let upstream = plain_upstream().await;
+    let project = new_project(&dir, &[]);
+    let mut editor = reopen(&dir, &project);
+    let proxy = try_start(
+        &dir,
+        project,
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Block,
+    )
+    .await
+    .unwrap();
+    let target = format!("http://127.0.0.1:{}/", upstream.port());
+
+    let response = raw_http(proxy.addr(), http_get(&target)).await;
+    assert!(
+        response.starts_with("HTTP/1.1 403"),
+        "default deny: {response}"
+    );
+    // The mark is judged when the exchange is written; let that happen first.
+    wait_exchanges(&editor, 1).await;
+
+    editor
+        .add_rule(NewRule::new(
+            RuleEffect::Allow,
+            TargetKind::Host,
+            "127.0.0.1",
+        ))
+        .unwrap();
+    proxy.set_scope(editor.scope_snapshot().unwrap());
+    let response = raw_http(proxy.addr(), http_get(&target)).await;
+    assert!(response.ends_with("hello 0"), "{response}");
+
+    let records = wait_exchanges(&editor, 2).await;
+    let marks: Vec<_> = records.iter().map(|r| r.in_scope).collect();
+    assert_eq!(marks, [Some(false), Some(true)]);
+    proxy.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn archived_project_cannot_start_a_proxy() {
+    let dir = temp_dir("archived");
+    let mut project = new_project(&dir, &[]);
+    project.archive("done").unwrap();
+    let result = try_start(
+        &dir,
+        project,
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Mark,
+    )
+    .await;
+    assert!(matches!(
+        result,
+        Err(ProxyError::Project(tandem_project::Error::Archived))
+    ));
 }
