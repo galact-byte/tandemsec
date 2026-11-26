@@ -304,6 +304,18 @@ str_enum! {
     }
 }
 
+impl ExchangeSource {
+    /// The grant the recorded scope mark is judged against (ADR 0002): traffic
+    /// a person produced or imported is passive, traffic the program sent
+    /// (replay, tools) is an active scan.
+    pub fn scope_operation(self) -> Operation {
+        match self {
+            Self::Proxy | Self::HarImport => Operation::Passive,
+            Self::Replay | Self::Tool => Operation::ActiveScan,
+        }
+    }
+}
+
 /// A message body as captured. `bytes` may be only the beginning of the body
 /// when the capture was cut off; `original_size` is the full length.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -338,7 +350,8 @@ pub struct NewExchange {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Recorded {
     pub id: String,
-    /// Passive-scope decision at `started_at`; `None` when the URL cannot be judged.
+    /// Scope decision at `started_at` for [`ExchangeSource::scope_operation`];
+    /// `None` when the URL cannot be judged.
     pub in_scope: Option<bool>,
 }
 

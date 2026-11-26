@@ -266,7 +266,7 @@ impl Drop for Tee {
     }
 }
 
-fn headers(map: &HeaderMap) -> Vec<(String, String)> {
+pub(crate) fn headers(map: &HeaderMap) -> Vec<(String, String)> {
     map.iter()
         .map(|(k, v)| {
             (
@@ -288,7 +288,7 @@ fn blocked_response() -> Response<Body> {
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-fn error_chain(err: &ClientError) -> String {
+pub(crate) fn error_chain(err: &dyn std::error::Error) -> String {
     let mut text = err.to_string();
     let mut source = err.source();
     while let Some(e) = source {
@@ -299,7 +299,7 @@ fn error_chain(err: &ClientError) -> String {
     text
 }
 
-fn unix_ms() -> i64 {
+pub(crate) fn unix_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))

@@ -8,7 +8,7 @@ use rusqlite::{Row, params_from_iter};
 use sha2::{Digest, Sha256};
 
 use crate::error::{Error, Result, invalid};
-use crate::model::{BodyRef, Exchange, ExchangeFilter, NewBody, NewExchange, Operation, Recorded};
+use crate::model::{BodyRef, Exchange, ExchangeFilter, NewBody, NewExchange, Recorded};
 use crate::project::{Project, new_id, now_ms};
 use crate::target::Target;
 
@@ -32,8 +32,8 @@ struct PreparedBody<'a> {
 }
 
 impl Project {
-    /// Stores one exchange and its bodies, marking it with the passive-scope
-    /// decision at `started_at`. Response bodies of static media are not kept
+    /// Stores one exchange and its bodies, marking it with the scope decision
+    /// at `started_at` for the source's operation. Response bodies of static media are not kept
     /// (PLAN §9.6); everything recorded is untrusted target content.
     pub fn record_exchange(&mut self, new: NewExchange) -> Result<Recorded> {
         self.ensure_active()?;
@@ -42,7 +42,7 @@ impl Project {
         }
         let in_scope = match Target::url(&new.url) {
             Ok(target) => Some(
-                self.check_scope(&target, Operation::Passive, new.started_at)?
+                self.check_scope(&target, new.source.scope_operation(), new.started_at)?
                     .is_allowed(),
             ),
             Err(_) => None,

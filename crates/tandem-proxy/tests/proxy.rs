@@ -22,11 +22,12 @@ use hudsucker::{
 use hyper::{Request, Response, body::Incoming, service::service_fn};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tandem_project::{
-    Exchange, ExchangeFilter, ExchangeSource, NewProject, NewRule, Project, RuleEffect, Scenario,
-    TargetKind, Workspace,
+    Actor, Exchange, ExchangeFilter, ExchangeSource, NewBody, NewExchange, NewProject, NewRule,
+    Operation, Operations, Project, RuleEffect, Scenario, TargetKind, Workspace,
 };
 use tandem_proxy::{
-    BLOCKED_PREFIX, LocalCa, OutOfScope, ProxyConfig, ProxyError, ProxyHandle, UpstreamTls,
+    BLOCKED_PREFIX, LocalCa, OutOfScope, ProxyConfig, ProxyError, ProxyHandle, ReplayOptions,
+    ReplayRequest, UpstreamTls, replay,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -555,4 +556,145 @@ async fn archived_project_cannot_start_a_proxy() {
         result,
         Err(ProxyError::Project(tandem_project::Error::Archived))
     ));
+}
+
+fn replay_options() -> ReplayOptions {
+    ReplayOptions {
+        upstream_tls: UpstreamTls::AcceptInvalid,
+        max_body_bytes: 1024,
+        timeout: Duration::from_secs(10),
+        origin: Actor::Human,
+    }
+}
+
+fn history_entry(project: &mut Project, url: &str, body: &[u8], original_size: u64) -> String {
+    project
+        .record_exchange(NewExchange {
+            source: ExchangeSource::Proxy,
+            started_at: 1_700_000_000_000,
+            duration_ms: Some(5),
+            client_addr: Some("127.0.0.1:50000".into()),
+            method: "POST".into(),
+            url: url.into(),
+            http_version: "HTTP/1.1".into(),
+            request_headers: vec![
+                ("host".into(), "ignored.example".into()),
+                ("content-length".into(), original_size.to_string()),
+                ("connection".into(), "keep-alive".into()),
+                ("x-test".into(), "kept".into()),
+            ],
+            request_body: Some(NewBody {
+                bytes: body.to_vec(),
+                original_size,
+            }),
+            status: Some(200),
+            response_headers: Some(Vec::new()),
+            response_body: None,
+            error: None,
+            origin: Actor::Human,
+            origin_detail: None,
+        })
+        .unwrap()
+        .id
+}
+
+fn scan_project(dir: &Path, operations: Operations) -> Project {
+    let mut project = new_project(dir, &[]);
+    let mut rule = NewRule::new(RuleEffect::Allow, TargetKind::Host, "127.0.0.1");
+    rule.operations = operations;
+    project.add_rule(rule).unwrap();
+    project
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replays_an_edited_request_and_records_it() {
+    let dir = temp_dir("replay-edit");
+    let upstream = plain_upstream().await;
+    let mut project = scan_project(&dir, Operations::All);
+    let url = format!("http://{upstream}/echo");
+    let original = history_entry(&mut project, &url, b"abc", 3);
+
+    let mut request = ReplayRequest::from_history(&project, &original).unwrap();
+    assert_eq!(request.body, b"abc");
+    request.body = b"abcdefgh".to_vec();
+    let replayed = replay(&mut project, request, &replay_options())
+        .await
+        .unwrap();
+    assert_eq!(replayed.status, Some(200), "{:?}", replayed.error);
+
+    let stored = project.exchange(&replayed.exchange_id).unwrap();
+    assert_eq!(stored.source, ExchangeSource::Replay);
+    assert_eq!(stored.in_scope, Some(true));
+    assert_eq!(stored.method, "POST");
+    assert!(
+        stored
+            .request_headers
+            .contains(&("x-test".into(), "kept".into()))
+    );
+    assert!(
+        !stored
+            .request_headers
+            .iter()
+            .any(|(n, _)| ["host", "connection", "content-length"].contains(&n.as_str())),
+        "{:?}",
+        stored.request_headers
+    );
+    let response = stored.response_body.unwrap();
+    let body = project
+        .read_blob(response.sha256.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(body, b"hello 8");
+    assert_eq!(
+        project.exchanges(&ExchangeFilter::default()).unwrap().len(),
+        2
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_needs_the_active_scan_grant_and_never_reaches_a_denied_target() {
+    let dir = temp_dir("replay-deny");
+    let (upstream, accepted) = counting_upstream().await;
+    let mut project = scan_project(&dir, Operations::Only(vec![Operation::Passive]));
+    let url = format!("http://{upstream}/echo");
+    let original = history_entry(&mut project, &url, b"abc", 3);
+    assert_eq!(project.exchange(&original).unwrap().in_scope, Some(true));
+
+    let request = ReplayRequest::from_history(&project, &original).unwrap();
+    let err = replay(&mut project, request, &replay_options())
+        .await
+        .unwrap_err();
+    let ProxyError::Denied { exchange_id, .. } = err else {
+        panic!("expected Denied, got {err:?}");
+    };
+    assert_eq!(accepted.load(Ordering::SeqCst), 0);
+    let stored = project.exchange(&exchange_id).unwrap();
+    assert_eq!(stored.source, ExchangeSource::Replay);
+    assert_eq!(stored.in_scope, Some(false));
+    assert_eq!(stored.status, None);
+    assert!(stored.error.unwrap().starts_with(BLOCKED_PREFIX));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn replay_refuses_a_partly_stored_body_and_records_unreachable_targets() {
+    let dir = temp_dir("replay-partial");
+    let mut project = scan_project(&dir, Operations::All);
+    let unused = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed = unused.local_addr().unwrap();
+    drop(unused);
+    let url = format!("http://{closed}/echo");
+
+    let partial = history_entry(&mut project, &url, b"abc", 10);
+    let err = ReplayRequest::from_history(&project, &partial).unwrap_err();
+    assert!(matches!(err, ProxyError::InvalidRequest(_)), "{err:?}");
+
+    let whole = history_entry(&mut project, &url, b"abc", 3);
+    let request = ReplayRequest::from_history(&project, &whole).unwrap();
+    let replayed = replay(&mut project, request, &replay_options())
+        .await
+        .unwrap();
+    assert_eq!(replayed.status, None);
+    assert!(replayed.error.is_some());
+    let stored = project.exchange(&replayed.exchange_id).unwrap();
+    assert_eq!(stored.error, replayed.error);
+    assert!(stored.response_body.is_none());
 }

@@ -260,6 +260,34 @@ fn scope_uses_the_passive_grant_and_start_time() {
 }
 
 #[test]
+fn program_sent_traffic_is_judged_as_active_scan() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let mut only_passive = NewRule::new(RuleEffect::Allow, TargetKind::Host, "passive.test");
+    only_passive.operations = tandem_project::Operations::Only(vec![Operation::Passive]);
+    p.add_rule(only_passive).unwrap();
+    let mut only_scan = NewRule::new(RuleEffect::Allow, TargetKind::Host, "scan.test");
+    only_scan.operations = tandem_project::Operations::Only(vec![Operation::ActiveScan]);
+    p.add_rule(only_scan).unwrap();
+
+    let mut verdicts = Vec::new();
+    for source in [
+        ExchangeSource::Proxy,
+        ExchangeSource::HarImport,
+        ExchangeSource::Replay,
+        ExchangeSource::Tool,
+    ] {
+        for host in ["passive.test", "scan.test"] {
+            let mut e = exchange("GET", &format!("https://{host}/"), 200, T0);
+            e.source = source;
+            verdicts.push(p.record_exchange(e).unwrap().in_scope);
+        }
+    }
+    let (yes, no) = (Some(true), Some(false));
+    assert_eq!(verdicts, [yes, no, yes, no, no, yes, no, yes]);
+}
+
+#[test]
 fn archived_project_rejects_traffic() {
     let root = TempRoot::new();
     let mut p = new_project(&root.workspace(), Scenario::Pentest);

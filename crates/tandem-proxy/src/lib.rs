@@ -1,9 +1,11 @@
-//! Intercepting HTTP(S) proxy: local CA, HTTP/1.1 + HTTP/2 interception, and
-//! exchange history stored in the project database with its scope mark.
+//! Intercepting HTTP(S) proxy: local CA, HTTP/1.1 + HTTP/2 interception,
+//! exchange history stored in the project database with its scope mark, and
+//! replay of recorded requests.
 
 mod ca;
 mod record;
 mod recorder;
+mod replay;
 mod upstream;
 
 use std::{
@@ -18,6 +20,7 @@ use tandem_project::{Project, ScopeSnapshot};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 pub use ca::LocalCa;
+pub use replay::{ReplayOptions, ReplayRequest, Replayed, replay};
 pub use upstream::UpstreamTls;
 
 /// Prefix of the error stored for (and the body returned to) blocked requests.
@@ -40,6 +43,11 @@ pub enum ProxyError {
     Proxy(#[from] hudsucker::Error),
     #[error("project error: {0}")]
     Project(#[from] tandem_project::Error),
+    #[error("invalid request: {0}")]
+    InvalidRequest(String),
+    /// The request was not sent; the attempt is recorded as `exchange_id`.
+    #[error("not sent, outside authorized scope ({reason}); recorded as {exchange_id}")]
+    Denied { exchange_id: String, reason: String },
 }
 
 /// What happens to requests outside the project's passive scope.
