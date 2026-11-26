@@ -355,43 +355,7 @@ impl Project {
     /// normalized value. Only human-entered assets are trusted (PLAN §6.2).
     pub fn add_asset(&mut self, new: NewAsset) -> Result<AssetAdded> {
         self.ensure_active()?;
-        const FIELD: &str = "asset value";
-        let value = match new.kind {
-            AssetKind::Host => host_text(FIELD, &new.value)?,
-            AssetKind::Domain => parse_domain(FIELD, &new.value)?,
-            AssetKind::Url => parse_web_url(FIELD, &new.value)?.into(),
-            AssetKind::Repository => parse_repository(FIELD, &new.value)?,
-        };
-        let trust = if new.origin == Actor::Human {
-            "trusted"
-        } else {
-            "untrusted"
-        };
-        let now = now_ms();
-        let id = new_id();
-        let inserted = self.conn.execute(
-            "INSERT INTO asset (id, kind, value, origin, origin_detail, trust, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
-             ON CONFLICT (kind, value) DO NOTHING",
-            (
-                &id,
-                new.kind.as_str(),
-                &value,
-                new.origin.as_str(),
-                &new.origin_detail,
-                trust,
-                now,
-            ),
-        )?;
-        if inserted == 1 {
-            return Ok(AssetAdded { id, created: true });
-        }
-        let id = self.conn.query_row(
-            "SELECT id FROM asset WHERE kind = ?1 AND value = ?2",
-            (new.kind.as_str(), &value),
-            |row| row.get(0),
-        )?;
-        Ok(AssetAdded { id, created: false })
+        upsert_asset(&self.conn, &new)
     }
 
     /// All assets, in creation order.
@@ -570,4 +534,45 @@ pub(crate) fn record_change(
         ),
     )?;
     Ok(())
+}
+
+/// Inserts an asset unless one with the same kind and normalized value exists.
+pub(crate) fn upsert_asset(conn: &Connection, new: &NewAsset) -> Result<AssetAdded> {
+    const FIELD: &str = "asset value";
+    let value = match new.kind {
+        AssetKind::Host => host_text(FIELD, &new.value)?,
+        AssetKind::Domain => parse_domain(FIELD, &new.value)?,
+        AssetKind::Url => parse_web_url(FIELD, &new.value)?.into(),
+        AssetKind::Repository => parse_repository(FIELD, &new.value)?,
+    };
+    let trust = if new.origin == Actor::Human {
+        "trusted"
+    } else {
+        "untrusted"
+    };
+    let now = now_ms();
+    let id = new_id();
+    let inserted = conn.execute(
+        "INSERT INTO asset (id, kind, value, origin, origin_detail, trust, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+         ON CONFLICT (kind, value) DO NOTHING",
+        (
+            &id,
+            new.kind.as_str(),
+            &value,
+            new.origin.as_str(),
+            &new.origin_detail,
+            trust,
+            now,
+        ),
+    )?;
+    if inserted == 1 {
+        return Ok(AssetAdded { id, created: true });
+    }
+    let id = conn.query_row(
+        "SELECT id FROM asset WHERE kind = ?1 AND value = ?2",
+        (new.kind.as_str(), &value),
+        |row| row.get(0),
+    )?;
+    Ok(AssetAdded { id, created: false })
 }

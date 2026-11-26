@@ -4,6 +4,8 @@
 //! a finding; after that, observations with the same dedup key (asset + vuln
 //! class + location, PLAN §9.4) join the finding as further evidence.
 
+use std::path::Path;
+
 use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::error::{Error, Result, invalid};
@@ -31,151 +33,11 @@ impl Project {
     /// dedup key exists, the observation joins it instead of waiting for review.
     pub fn add_observation(&mut self, new: NewObservation) -> Result<ObservationAdded> {
         self.ensure_active()?;
-        let title = required_text("observation title", &new.title)?;
-        let vuln_class = new
-            .vuln_class
-            .as_deref()
-            .map(normalize_vuln_class)
-            .transpose()?;
-        let location = new.location.as_ref().map(prepare_location).transpose()?;
-        if let Some(asset) = &new.asset_id {
-            ensure_exists(&self.conn, "asset", "asset", asset)?;
-        }
-        if let Some(exchange) = location.as_ref().and_then(|l| l.exchange.as_deref()) {
-            ensure_exists(&self.conn, "http_exchange", "http exchange", exchange)?;
-        }
-        let mut hashes = Vec::with_capacity(new.evidence.len());
-        for evidence in &new.evidence {
-            hashes.push(match evidence {
-                NewEvidence::Exchange {
-                    http_exchange_id, ..
-                } => {
-                    ensure_exists(
-                        &self.conn,
-                        "http_exchange",
-                        "http exchange",
-                        http_exchange_id,
-                    )?;
-                    None
-                }
-                NewEvidence::Content { kind, bytes, .. } => {
-                    if *kind == EvidenceKind::HttpExchange {
-                        return Err(invalid(
-                            "evidence kind",
-                            kind.as_str(),
-                            "use NewEvidence::Exchange for HTTP exchanges",
-                        ));
-                    }
-                    if bytes.is_empty() {
-                        return Err(invalid("evidence content", "", "empty"));
-                    }
-                    Some(sha256_hex(bytes))
-                }
-            });
-        }
-
-        let finding_id = match &vuln_class {
-            Some(class) => {
-                let key = dedup_key(new.asset_id.as_deref(), class, location.as_ref());
-                finding_by_key(&self.conn, &key)?
-            }
-            None => None,
-        };
-
-        // Blob files are content-addressed, so writing them before the
-        // transaction can at worst leave an unreferenced file behind.
         let dir = self.blobs_dir();
-        for (evidence, hash) in new.evidence.iter().zip(&hashes) {
-            if let (NewEvidence::Content { bytes, .. }, Some(hash)) = (evidence, hash) {
-                write_blob(&dir, hash, bytes)?;
-            }
-        }
-
-        let id = new_id();
-        let now = now_ms();
-        let status = if finding_id.is_some() {
-            ObservationStatus::Merged
-        } else {
-            ObservationStatus::New
-        };
         let tx = self.conn.transaction()?;
-        let location_id = location
-            .as_ref()
-            .map(|l| insert_location(&tx, l, new.asset_id.as_deref(), now))
-            .transpose()?;
-        tx.execute(
-            "INSERT INTO observation
-               (id, asset_id, vuln_class, location_id, title, severity, confidence, detail,
-                status, finding_id, origin, origin_detail, trust, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
-            rusqlite::params![
-                &id,
-                &new.asset_id,
-                &vuln_class,
-                &location_id,
-                title,
-                new.severity.map(Severity::as_str),
-                new.confidence.map(Confidence::as_str),
-                optional_text(new.detail.as_deref()),
-                status.as_str(),
-                &finding_id,
-                new.origin.as_str(),
-                &new.origin_detail,
-                trust(new.origin),
-                now,
-            ],
-        )?;
-        let mut evidence_ids = Vec::with_capacity(new.evidence.len());
-        for (evidence, hash) in new.evidence.iter().zip(&hashes) {
-            let evidence_id = new_id();
-            let (kind, exchange, caption) = match evidence {
-                NewEvidence::Exchange {
-                    http_exchange_id,
-                    caption,
-                } => (EvidenceKind::HttpExchange, Some(http_exchange_id), caption),
-                NewEvidence::Content {
-                    kind,
-                    bytes,
-                    media_type,
-                    caption,
-                } => {
-                    tx.execute(
-                        "INSERT INTO blob (sha256, size, media_type, created_at)
-                         VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sha256) DO NOTHING",
-                        (hash, len_i64(bytes.len()), media_type, now),
-                    )?;
-                    (*kind, None, caption)
-                }
-            };
-            tx.execute(
-                "INSERT INTO evidence
-                   (id, kind, http_exchange_id, blob_sha256, location_id, caption, origin,
-                    origin_detail, trust, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
-                rusqlite::params![
-                    &evidence_id,
-                    kind.as_str(),
-                    exchange,
-                    hash,
-                    &location_id,
-                    optional_text(caption.as_deref()),
-                    new.origin.as_str(),
-                    &new.origin_detail,
-                    trust(new.origin),
-                    now,
-                ],
-            )?;
-            tx.execute(
-                "INSERT INTO observation_evidence (observation_id, evidence_id) VALUES (?1, ?2)",
-                (&id, &evidence_id),
-            )?;
-            evidence_ids.push(evidence_id);
-        }
-        if let Some(finding) = &finding_id {
-            attach_evidence(&tx, finding, &evidence_ids, now)?;
-        }
+        let added = insert_observation(&tx, &dir, &new)?;
         tx.commit()?;
-        Ok(ObservationAdded { id, finding_id })
+        Ok(added)
     }
 
     pub fn observation(&self, id: &str) -> Result<Observation> {
@@ -592,6 +454,151 @@ fn prepare_location(location: &HttpLocation) -> Result<PreparedLocation> {
         exchange: optional_text(location.http_exchange_id.as_deref()).map(str::to_owned),
         key,
     })
+}
+
+/// Validates and stores one observation on `conn`; the caller owns the transaction.
+pub(crate) fn insert_observation(
+    conn: &Connection,
+    dir: &Path,
+    new: &NewObservation,
+) -> Result<ObservationAdded> {
+    let title = required_text("observation title", &new.title)?;
+    let vuln_class = new
+        .vuln_class
+        .as_deref()
+        .map(normalize_vuln_class)
+        .transpose()?;
+    let location = new.location.as_ref().map(prepare_location).transpose()?;
+    if let Some(asset) = &new.asset_id {
+        ensure_exists(conn, "asset", "asset", asset)?;
+    }
+    if let Some(exchange) = location.as_ref().and_then(|l| l.exchange.as_deref()) {
+        ensure_exists(conn, "http_exchange", "http exchange", exchange)?;
+    }
+    let mut hashes = Vec::with_capacity(new.evidence.len());
+    for evidence in &new.evidence {
+        hashes.push(match evidence {
+            NewEvidence::Exchange {
+                http_exchange_id, ..
+            } => {
+                ensure_exists(conn, "http_exchange", "http exchange", http_exchange_id)?;
+                None
+            }
+            NewEvidence::Content { kind, bytes, .. } => {
+                if *kind == EvidenceKind::HttpExchange {
+                    return Err(invalid(
+                        "evidence kind",
+                        kind.as_str(),
+                        "use NewEvidence::Exchange for HTTP exchanges",
+                    ));
+                }
+                if bytes.is_empty() {
+                    return Err(invalid("evidence content", "", "empty"));
+                }
+                Some(sha256_hex(bytes))
+            }
+        });
+    }
+
+    let finding_id = match &vuln_class {
+        Some(class) => {
+            let key = dedup_key(new.asset_id.as_deref(), class, location.as_ref());
+            finding_by_key(conn, &key)?
+        }
+        None => None,
+    };
+
+    // Blob files are content-addressed, so writing them before the
+    // transaction can at worst leave an unreferenced file behind.
+    for (evidence, hash) in new.evidence.iter().zip(&hashes) {
+        if let (NewEvidence::Content { bytes, .. }, Some(hash)) = (evidence, hash) {
+            write_blob(dir, hash, bytes)?;
+        }
+    }
+
+    let id = new_id();
+    let now = now_ms();
+    let status = if finding_id.is_some() {
+        ObservationStatus::Merged
+    } else {
+        ObservationStatus::New
+    };
+    let location_id = location
+        .as_ref()
+        .map(|l| insert_location(conn, l, new.asset_id.as_deref(), now))
+        .transpose()?;
+    conn.execute(
+        "INSERT INTO observation
+           (id, asset_id, vuln_class, location_id, title, severity, confidence, detail,
+            status, finding_id, origin, origin_detail, trust, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
+        rusqlite::params![
+            &id,
+            &new.asset_id,
+            &vuln_class,
+            &location_id,
+            title,
+            new.severity.map(Severity::as_str),
+            new.confidence.map(Confidence::as_str),
+            optional_text(new.detail.as_deref()),
+            status.as_str(),
+            &finding_id,
+            new.origin.as_str(),
+            &new.origin_detail,
+            trust(new.origin),
+            now,
+        ],
+    )?;
+    let mut evidence_ids = Vec::with_capacity(new.evidence.len());
+    for (evidence, hash) in new.evidence.iter().zip(&hashes) {
+        let evidence_id = new_id();
+        let (kind, exchange, caption) = match evidence {
+            NewEvidence::Exchange {
+                http_exchange_id,
+                caption,
+            } => (EvidenceKind::HttpExchange, Some(http_exchange_id), caption),
+            NewEvidence::Content {
+                kind,
+                bytes,
+                media_type,
+                caption,
+            } => {
+                conn.execute(
+                    "INSERT INTO blob (sha256, size, media_type, created_at)
+                     VALUES (?1, ?2, ?3, ?4) ON CONFLICT (sha256) DO NOTHING",
+                    (hash, len_i64(bytes.len()), media_type, now),
+                )?;
+                (*kind, None, caption)
+            }
+        };
+        conn.execute(
+            "INSERT INTO evidence
+               (id, kind, http_exchange_id, blob_sha256, location_id, caption, origin,
+                origin_detail, trust, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?10)",
+            rusqlite::params![
+                &evidence_id,
+                kind.as_str(),
+                exchange,
+                hash,
+                &location_id,
+                optional_text(caption.as_deref()),
+                new.origin.as_str(),
+                &new.origin_detail,
+                trust(new.origin),
+                now,
+            ],
+        )?;
+        conn.execute(
+            "INSERT INTO observation_evidence (observation_id, evidence_id) VALUES (?1, ?2)",
+            (&id, &evidence_id),
+        )?;
+        evidence_ids.push(evidence_id);
+    }
+    if let Some(finding) = &finding_id {
+        attach_evidence(conn, finding, &evidence_ids, now)?;
+    }
+    Ok(ObservationAdded { id, finding_id })
 }
 
 fn insert_location(
