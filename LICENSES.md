@@ -13,14 +13,16 @@
 | hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy | 代理到上游服务器的 TLS 连接 |
 | webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |
-| tokio | 1.54.1 | MIT | tandem-proxy | 异步运行时 |
+| tokio | 1.54.1 | MIT | tandem-proxy、tandemsec | 异步运行时；tandemsec 用 `signal` 特性在 Ctrl+C 时停止代理 |
 | http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy | 在转发时复制请求/响应体 |
 | rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
 | uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
 | url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
-| time（仅 std、parsing） | 0.3.45 | MIT OR Apache-2.0 | tandem-project | 解析 HAR 中的 RFC 3339 时间戳 |
+| time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |
+| clap（`derive` 特性） | 4.6.10 | MIT OR Apache-2.0 | tandemsec | 命令行子命令与参数解析 |
+| ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 

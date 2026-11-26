@@ -1,0 +1,379 @@
+mod common;
+
+use common::{HAR, NUCLEI_LOG4J, TempData, document_xml, docx, fake_png, p};
+use tandem_project::{
+    AuditStatus, EvidenceKind, ExchangeFilter, FindingStatus, ObservationStatus, Operation,
+    Operations, RuleEffect, Scenario, TargetKind,
+};
+
+#[test]
+fn projects_are_created_listed_and_selected_by_name_or_id() {
+    let data = TempData::new();
+    let out = data.ok(&["project", "new", "靶场演练", "--scenario", "src"]);
+    let project = data.project();
+    assert!(out.contains(project.id()), "{out}");
+    assert_eq!(project.info().unwrap().scenario, Scenario::Src);
+
+    let list = data.ok(&["project", "list"]);
+    assert!(
+        list.contains("靶场演练") && list.contains(project.id()),
+        "{list}"
+    );
+
+    data.ok(&["rule", "list", "-p", "靶场演练"]);
+    data.ok(&["rule", "list", "-p", project.id()]);
+    let err = data.run(&["rule", "list", "-p", "nope"]).unwrap_err();
+    assert!(err.contains("no project"), "{err}");
+}
+
+#[test]
+fn ambiguous_project_names_are_refused() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "same"]);
+    data.ok(&["project", "new", "same"]);
+    let err = data.run(&["rule", "list", "-p", "same"]).unwrap_err();
+    assert!(err.contains("ambiguous"), "{err}");
+}
+
+#[test]
+fn rules_and_assets_are_added_and_listed() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&[
+        "rule",
+        "add",
+        "-p",
+        "t",
+        "allow",
+        "domain",
+        "example.com",
+        "--ops",
+        "passive,active_scan",
+    ]);
+    data.ok(&[
+        "rule",
+        "add",
+        "-p",
+        "t",
+        "deny",
+        "url_prefix",
+        "https://example.com/admin",
+    ]);
+    let rules = data.project().rules().unwrap();
+    assert_eq!(rules.len(), 2);
+    assert_eq!(rules[0].effect, RuleEffect::Allow);
+    assert_eq!(rules[0].target_kind, TargetKind::Domain);
+    assert_eq!(
+        rules[0].operations,
+        Operations::Only(vec![Operation::Passive, Operation::ActiveScan])
+    );
+    assert_eq!(rules[1].operations, Operations::All);
+    let listed = data.ok(&["rule", "list", "-p", "t"]);
+    assert!(
+        listed.contains("example.com/admin") && listed.contains("deny"),
+        "{listed}"
+    );
+
+    let err = data
+        .run(&["rule", "add", "-p", "t", "allow", "planet", "x"])
+        .unwrap_err();
+    assert!(!err.is_empty());
+    assert_eq!(data.project().rules().unwrap().len(), 2);
+
+    data.ok(&["asset", "add", "-p", "t", "domain", "shop.example.com"]);
+    let assets = data.ok(&["asset", "list", "-p", "t"]);
+    assert!(assets.contains("shop.example.com"), "{assets}");
+}
+
+#[test]
+fn har_import_history_and_show() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&["rule", "add", "-p", "t", "allow", "domain", "example.com"]);
+    let har = data.write("traffic.har", HAR.as_bytes());
+    let out = data.ok(&["import", "-p", "t", "har", &har]);
+    assert!(out.contains('2'), "{out}");
+
+    let all = data.ok(&["history", "-p", "t"]);
+    assert!(all.contains("https://app.example.com/login") && all.contains("other.test"));
+    let only_out = data.ok(&["history", "-p", "t", "--out-of-scope"]);
+    assert!(!only_out.contains("app.example.com") && only_out.contains("other.test"));
+    let by_url = data.ok(&["history", "-p", "t", "--url", "LOGIN"]);
+    assert!(by_url.contains("app.example.com") && !by_url.contains("other.test"));
+
+    let id = data
+        .project()
+        .exchanges(&ExchangeFilter::default())
+        .unwrap()[0]
+        .id
+        .clone();
+    let shown = data.ok(&["show", "-p", "t", &id]);
+    for needle in [
+        "POST https://app.example.com/login",
+        "user=a&pass=b",
+        "<html>ok</html>",
+    ] {
+        assert!(shown.contains(needle), "missing {needle} in {shown}");
+    }
+}
+
+#[test]
+fn replay_outside_active_scan_scope_is_refused_and_recorded() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&[
+        "rule",
+        "add",
+        "-p",
+        "t",
+        "allow",
+        "domain",
+        "example.com",
+        "--ops",
+        "passive",
+    ]);
+    let har = data.write("traffic.har", HAR.as_bytes());
+    data.ok(&["import", "-p", "t", "har", &har]);
+    let id = data
+        .project()
+        .exchanges(&ExchangeFilter::default())
+        .unwrap()[0]
+        .id
+        .clone();
+
+    let err = data.run(&["replay", "-p", "t", &id]).unwrap_err();
+    assert!(err.contains("outside authorized scope"), "{err}");
+    let history = data
+        .project()
+        .exchanges(&ExchangeFilter::default())
+        .unwrap();
+    assert_eq!(history.len(), 3, "the refused replay is recorded");
+    assert!(history[2].error.is_some() && history[2].status.is_none());
+}
+
+#[test]
+fn tool_findings_go_from_import_to_a_report() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "靶场"]);
+    let nuclei = data.write("nuclei.jsonl", NUCLEI_LOG4J.as_bytes());
+    data.ok(&["import", "-p", "靶场", "nuclei", &nuclei]);
+
+    let obs = data.project().observations().unwrap();
+    assert_eq!(obs.len(), 1);
+    let listed = data.ok(&["obs", "list", "-p", "靶场"]);
+    assert!(listed.contains(&obs[0].id) && listed.contains("Apache Log4j2 RCE"));
+
+    let err = data
+        .run(&["obs", "promote", "-p", "靶场", &obs[0].id, "--reason", " "])
+        .unwrap_err();
+    assert!(err.contains("reason"), "{err}");
+    data.ok(&[
+        "obs",
+        "promote",
+        "-p",
+        "靶场",
+        &obs[0].id,
+        "--reason",
+        "复现成功",
+    ]);
+    let finding = data.project().findings().unwrap().remove(0);
+    data.ok(&[
+        "finding",
+        "status",
+        "-p",
+        "靶场",
+        &finding.id,
+        "confirmed",
+        "--reason",
+        "人工确认",
+    ]);
+    data.ok(&[
+        "finding",
+        "set",
+        "-p",
+        "靶场",
+        &finding.id,
+        "remediation",
+        "升级 log4j",
+    ]);
+    let finding = data.project().finding(&finding.id).unwrap();
+    assert_eq!(finding.status, FindingStatus::Confirmed);
+    assert_eq!(finding.remediation.as_deref(), Some("升级 log4j"));
+    let shown = data.ok(&["finding", "show", "-p", "靶场", &finding.id]);
+    assert!(
+        shown.contains("升级 log4j") && shown.contains("confirmed"),
+        "{shown}"
+    );
+
+    let template = data.write(
+        "template.docx",
+        &docx(
+            &[
+                p("{{project.name}} {{report_date}}"),
+                p("{{#each findings}}"),
+                p("{{title}} {{severity_label}} {{remediation}}"),
+                p("{{/each}}"),
+            ]
+            .concat(),
+        ),
+    );
+    let out = data.path().join("report.docx").display().to_string();
+    data.ok(&[
+        "report",
+        "-p",
+        "靶场",
+        "--template",
+        &template,
+        "--out",
+        &out,
+        "--date",
+        "2026-11-26",
+    ]);
+    let xml = document_xml(&std::fs::read(&out).unwrap());
+    for needle in ["靶场 2026-11-26", "Apache Log4j2 RCE", "升级 log4j"] {
+        assert!(xml.contains(needle), "missing {needle}");
+    }
+
+    let err = data
+        .run(&[
+            "report",
+            "-p",
+            "靶场",
+            "--template",
+            &template,
+            "--out",
+            &out,
+        ])
+        .unwrap_err();
+    assert!(err.contains("exists"), "{err}");
+    data.ok(&[
+        "report",
+        "-p",
+        "靶场",
+        "--template",
+        &template,
+        "--out",
+        &out,
+        "--force",
+    ]);
+}
+
+#[test]
+fn manual_observations_carry_exchange_and_screenshot_evidence() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&["rule", "add", "-p", "t", "allow", "domain", "example.com"]);
+    let har = data.write("traffic.har", HAR.as_bytes());
+    data.ok(&["import", "-p", "t", "har", &har]);
+    let exchange = data
+        .project()
+        .exchanges(&ExchangeFilter::default())
+        .unwrap()[0]
+        .id
+        .clone();
+    let shot = data.write("xss.png", &fake_png(10, 10));
+    data.write("notes.txt", b"not an image");
+
+    data.ok(&[
+        "obs",
+        "add",
+        "-p",
+        "t",
+        "--title",
+        "登录处反射型 XSS",
+        "--vuln-class",
+        "xss",
+        "--url",
+        "https://app.example.com/login",
+        "--method",
+        "POST",
+        "--param",
+        "user",
+        "--severity",
+        "medium",
+        "--exchange",
+        &exchange,
+        "--screenshot",
+        &shot,
+    ]);
+    let project = data.project();
+    let obs = project.observations().unwrap().remove(0);
+    assert_eq!(obs.title, "登录处反射型 XSS");
+    let location = obs.location.as_ref().unwrap();
+    assert_eq!(location.parameter.as_deref(), Some("user"));
+    let kinds: Vec<EvidenceKind> = project
+        .observation_evidence(&obs.id)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [EvidenceKind::HttpExchange, EvidenceKind::Screenshot]
+    );
+    drop(project);
+
+    let txt = data.path().join("notes.txt").display().to_string();
+    let err = data
+        .run(&[
+            "obs",
+            "add",
+            "-p",
+            "t",
+            "--title",
+            "x",
+            "--url",
+            "https://example.com/",
+            "--screenshot",
+            &txt,
+        ])
+        .unwrap_err();
+    assert!(err.contains("PNG or JPEG"), "{err}");
+
+    data.ok(&["obs", "dismiss", "-p", "t", &obs.id, "--reason", "误报"]);
+    assert_eq!(
+        data.project().observation(&obs.id).unwrap().status,
+        ObservationStatus::Dismissed
+    );
+    assert!(!data.ok(&["obs", "list", "-p", "t"]).contains(&obs.id));
+    assert!(
+        data.ok(&["obs", "list", "-p", "t", "--all"])
+            .contains(&obs.id)
+    );
+}
+
+#[test]
+fn audit_verification_reports_a_broken_log() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&["rule", "add", "-p", "t", "allow", "host", "127.0.0.1"]);
+    data.ok(&["rule", "add", "-p", "t", "allow", "host", "127.0.0.2"]);
+    data.ok(&["rule", "add", "-p", "t", "allow", "host", "127.0.0.3"]);
+    let out = data.ok(&["audit", "-p", "t"]);
+    assert!(out.contains("intact"), "{out}");
+
+    let project = data.project();
+    assert!(matches!(
+        project.verify_audit().unwrap(),
+        AuditStatus::Intact { .. }
+    ));
+    let log = project.path().parent().unwrap().join("audit.jsonl");
+    drop(project);
+    let text = std::fs::read_to_string(&log).unwrap();
+    let edited = text.replacen("127.0.0.2", "127.0.0.9", 1);
+    assert_ne!(text, edited);
+    std::fs::write(&log, edited).unwrap();
+    let err = data.run(&["audit", "-p", "t"]).unwrap_err();
+    assert!(err.contains("broken"), "{err}");
+}
+
+#[test]
+fn proxy_runs_for_the_given_time_and_reports_its_address() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    let out = data.ok(&["proxy", "-p", "t", "--port", "0", "--seconds", "1"]);
+    assert!(out.contains("listening on 127.0.0.1:"), "{out}");
+    assert!(data.path().join("ca").join("tandemsec-ca.cer").exists());
+    let ca = data.ok(&["ca"]);
+    assert!(ca.contains("tandemsec-ca.cer"), "{ca}");
+}

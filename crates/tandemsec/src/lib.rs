@@ -1,0 +1,1075 @@
+//! `tandemsec`: command line and terminal workbench over one data directory.
+//!
+//! Every subcommand opens the projects under `<data>/projects`; the proxy CA
+//! lives in `<data>/ca`. Target content (URLs, headers, bodies, tool titles)
+//! is untrusted and printed with control characters escaped.
+
+pub mod tui;
+
+use std::ffi::OsString;
+use std::io::Write;
+use std::net::TcpListener;
+use std::path::{Path, PathBuf};
+use std::str::FromStr;
+use std::time::Duration;
+
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use tandem_project::{
+    Actor, AssetKind, AuditStatus, BodyRef, Exchange, ExchangeFilter, FieldWrite, FindingField,
+    FindingStatus, HttpLocation, NewAsset, NewEvidence, NewObservation, NewProject, NewRule,
+    ObservationStatus, Operation, Operations, Project, RuleEffect, Scenario, Severity, TargetKind,
+    ToolFormat, Workspace,
+};
+use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
+
+pub type Error = Box<dyn std::error::Error>;
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Storage cap per body for imports, replays and the proxy; longer bodies are
+/// kept in part and marked.
+pub const MAX_BODY_BYTES: usize = 1 << 20;
+
+#[derive(Parser)]
+#[command(
+    name = "tandemsec",
+    version,
+    about = "Manual security testing workbench. Without a command it opens the terminal UI."
+)]
+struct Cli {
+    /// Data directory [default: $TANDEMSEC_DATA, else tandemsec-data next to the program]
+    #[arg(long, global = true, value_name = "DIR")]
+    data: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Args)]
+struct Sel {
+    /// Project name or id
+    #[arg(short, long, value_name = "PROJECT")]
+    project: String,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Create and list projects
+    #[command(subcommand)]
+    Project(ProjectCmd),
+    /// Authorization rules
+    #[command(subcommand)]
+    Rule(RuleCmd),
+    /// Assets
+    #[command(subcommand)]
+    Asset(AssetCmd),
+    /// Import a HAR file or structured tool output
+    Import {
+        #[command(flatten)]
+        sel: Sel,
+        format: ImportFormat,
+        file: PathBuf,
+    },
+    /// List recorded traffic
+    History {
+        #[command(flatten)]
+        sel: Sel,
+        /// Only URLs containing this text (case-insensitive)
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long)]
+        method: Option<String>,
+        #[arg(long, conflicts_with = "out_of_scope")]
+        in_scope: bool,
+        #[arg(long)]
+        out_of_scope: bool,
+        #[arg(long, default_value_t = 500)]
+        limit: u32,
+    },
+    /// Show one recorded exchange in full
+    Show {
+        #[command(flatten)]
+        sel: Sel,
+        exchange: String,
+    },
+    /// Send a recorded request again (needs active_scan authorization)
+    Replay {
+        #[command(flatten)]
+        sel: Sel,
+        exchange: String,
+        /// Accept invalid upstream certificates
+        #[arg(long)]
+        insecure: bool,
+        /// Seconds for connecting, sending and reading the response
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
+    /// Observations: raw results from tools and people
+    #[command(subcommand)]
+    Obs(ObsCmd),
+    /// Findings: reviewed issues that go into the report
+    #[command(subcommand)]
+    Finding(FindingCmd),
+    /// Fill a Word template with confirmed findings
+    Report {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        template: PathBuf,
+        #[arg(long)]
+        out: PathBuf,
+        /// Report date [default: today]
+        #[arg(long)]
+        date: Option<String>,
+        /// Overwrite an existing output file
+        #[arg(long)]
+        force: bool,
+    },
+    /// Check the project's audit log
+    Audit {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    /// Run the recording HTTPS proxy on 127.0.0.1
+    Proxy {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long, default_value_t = 8899)]
+        port: u16,
+        /// Stop after this many seconds [default: run until Ctrl+C]
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Answer out-of-scope requests with 403 instead of forwarding them
+        #[arg(long)]
+        block: bool,
+        /// Accept invalid upstream certificates
+        #[arg(long)]
+        insecure: bool,
+    },
+    /// Show the proxy CA certificate and how to trust it
+    Ca,
+    /// Open the terminal UI
+    Tui,
+}
+
+#[derive(Subcommand)]
+enum ProjectCmd {
+    New {
+        name: String,
+        /// pentest, src, whitebox or research
+        #[arg(long, default_value = "pentest", value_parser = parse::<Scenario>)]
+        scenario: Scenario,
+    },
+    List,
+}
+
+#[derive(Subcommand)]
+enum RuleCmd {
+    /// Add a rule: <allow|deny> <host|domain|url_prefix|cidr|repository> <target>
+    Add {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(value_parser = parse::<RuleEffect>)]
+        effect: RuleEffect,
+        #[arg(value_parser = parse::<TargetKind>)]
+        kind: TargetKind,
+        target: String,
+        /// Comma-separated: passive, active_scan, exploit [default: all]
+        #[arg(long, value_delimiter = ',', value_parser = parse::<Operation>)]
+        ops: Vec<Operation>,
+    },
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+}
+
+#[derive(Subcommand)]
+enum AssetCmd {
+    /// Add an asset: <host|domain|url|repository> <value>
+    Add {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(value_parser = parse::<AssetKind>)]
+        kind: AssetKind,
+        value: String,
+    },
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+}
+
+#[derive(Subcommand)]
+enum ObsCmd {
+    /// List new observations (all with --all)
+    List {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Record an observation by hand
+    Add {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        title: String,
+        /// Needed before the observation can become a finding, e.g. xss
+        #[arg(long)]
+        vuln_class: Option<String>,
+        #[arg(long)]
+        url: Option<String>,
+        #[arg(long, requires = "url")]
+        method: Option<String>,
+        #[arg(long, requires = "url")]
+        param: Option<String>,
+        /// info, low, medium, high or critical
+        #[arg(long, value_parser = parse::<Severity>)]
+        severity: Option<Severity>,
+        #[arg(long)]
+        detail: Option<String>,
+        /// Recorded exchange to attach as evidence (repeatable)
+        #[arg(long = "exchange", value_name = "ID")]
+        exchanges: Vec<String>,
+        /// PNG or JPEG screenshot to attach (repeatable)
+        #[arg(long = "screenshot", value_name = "FILE")]
+        screenshots: Vec<PathBuf>,
+    },
+    /// Turn observations into findings
+    Promote {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(required = true)]
+        ids: Vec<String>,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Dismiss an observation
+    Dismiss {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[arg(long)]
+        reason: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum FindingCmd {
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    Show {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+    },
+    /// Set the status: triage, pending_review, confirmed, false_positive,
+    /// not_applicable, insufficient_evidence, fixed, pending_retest
+    Status {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[arg(value_parser = parse::<FindingStatus>)]
+        status: FindingStatus,
+        #[arg(long)]
+        reason: String,
+    },
+    /// Edit a field; your edit locks it against tools and AI
+    Set {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        field: FieldArg,
+        value: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum ImportFormat {
+    Har,
+    Nuclei,
+    Httpx,
+    Nmap,
+    DdddNext,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum FieldArg {
+    Title,
+    Severity,
+    Description,
+    Remediation,
+}
+
+fn parse<T>(s: &str) -> Result<T, String>
+where
+    T: FromStr,
+    T::Err: std::fmt::Display,
+{
+    s.parse().map_err(|e: T::Err| e.to_string())
+}
+
+/// Parses `args` (program name first) and runs the command, printing to `out`.
+/// Without a command the terminal UI opens.
+pub fn run<I, T>(args: I, out: &mut dyn Write) -> Result<()>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let cli = match Cli::try_parse_from(args) {
+        Ok(cli) => cli,
+        Err(e) if !e.use_stderr() => {
+            write!(out, "{e}")?;
+            return Ok(());
+        }
+        Err(e) => return Err(e.into()),
+    };
+    let data = data_dir(cli.data)?;
+    match cli.command.unwrap_or(Command::Tui) {
+        Command::Project(cmd) => project_cmd(&data, cmd, out),
+        Command::Rule(cmd) => rule_cmd(&data, cmd, out),
+        Command::Asset(cmd) => asset_cmd(&data, cmd, out),
+        Command::Import { sel, format, file } => import(&data, &sel, format, &file, out),
+        Command::History {
+            sel,
+            url,
+            method,
+            in_scope,
+            out_of_scope,
+            limit,
+        } => {
+            let filter = ExchangeFilter {
+                url_contains: url,
+                method,
+                in_scope: (in_scope || out_of_scope).then_some(in_scope),
+                limit: Some(limit),
+                ..ExchangeFilter::default()
+            };
+            history(&open(&data, &sel.project)?, &filter, out)
+        }
+        Command::Show { sel, exchange } => show(&open(&data, &sel.project)?, &exchange, out),
+        Command::Replay {
+            sel,
+            exchange,
+            insecure,
+            timeout,
+        } => replay(&data, &sel, &exchange, insecure, timeout, out),
+        Command::Obs(cmd) => obs_cmd(&data, cmd, out),
+        Command::Finding(cmd) => finding_cmd(&data, cmd, out),
+        Command::Report {
+            sel,
+            template,
+            out: path,
+            date,
+            force,
+        } => report(&data, &sel, &template, &path, date, force, out),
+        Command::Audit { sel } => audit(&open(&data, &sel.project)?, out),
+        Command::Proxy {
+            sel,
+            port,
+            seconds,
+            block,
+            insecure,
+        } => proxy(&data, &sel, port, seconds, block, insecure, out),
+        Command::Ca => {
+            let ca = LocalCa::load_or_create(&data.join("ca"))?;
+            let path = ca.cert_path();
+            writeln!(out, "CA certificate: {}", path.display())?;
+            writeln!(
+                out,
+                "Windows, trust for the current user: certutil -user -addstore Root \"{}\"",
+                path.display()
+            )?;
+            writeln!(
+                out,
+                "Remove it again with certutil -user -delstore Root <certificate thumbprint>."
+            )?;
+            Ok(())
+        }
+        Command::Tui => tui::run(&data),
+    }
+}
+
+fn data_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
+    if let Some(dir) = flag {
+        return Ok(dir);
+    }
+    if let Some(dir) = std::env::var_os("TANDEMSEC_DATA").filter(|d| !d.is_empty()) {
+        return Ok(dir.into());
+    }
+    // Portable default: data stays next to the program, not in the user profile.
+    let exe = std::env::current_exe()?;
+    let dir = exe.parent().ok_or("cannot locate the program directory")?;
+    Ok(dir.join("tandemsec-data"))
+}
+
+/// Opens a project by exact id, else by its unique name.
+pub fn open(data: &Path, name_or_id: &str) -> Result<Project> {
+    let ws = Workspace::open(data)?;
+    let list = ws.list_projects()?;
+    if list.iter().any(|p| p.id == name_or_id) {
+        return Ok(ws.open_project(name_or_id)?);
+    }
+    let named: Vec<&str> = list
+        .iter()
+        .filter(|p| p.name == name_or_id)
+        .map(|p| p.id.as_str())
+        .collect();
+    match named.as_slice() {
+        [] => Err(format!(
+            "no project named or with id {name_or_id:?}; see `tandemsec project list`"
+        )
+        .into()),
+        [id] => Ok(ws.open_project(id)?),
+        many => Err(format!(
+            "project name {name_or_id:?} is ambiguous; use one of the ids: {}",
+            many.join(", ")
+        )
+        .into()),
+    }
+}
+
+fn project_cmd(data: &Path, cmd: ProjectCmd, out: &mut dyn Write) -> Result<()> {
+    let ws = Workspace::open(data)?;
+    match cmd {
+        ProjectCmd::New { name, scenario } => {
+            let project = ws.create_project(&NewProject {
+                name,
+                scenario,
+                outbound_level: None,
+            })?;
+            writeln!(out, "created project {}", project.id())?;
+        }
+        ProjectCmd::List => {
+            for p in ws.list_projects()? {
+                writeln!(
+                    out,
+                    "{}  {:<9} {:<8} {}",
+                    p.id,
+                    p.scenario,
+                    p.status,
+                    clean(&p.name)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn rule_cmd(data: &Path, cmd: RuleCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        RuleCmd::Add {
+            sel,
+            effect,
+            kind,
+            target,
+            ops,
+        } => {
+            let mut project = open(data, &sel.project)?;
+            let mut rule = NewRule::new(effect, kind, target);
+            if !ops.is_empty() {
+                rule.operations = Operations::Only(ops);
+            }
+            let rule = project.add_rule(rule)?;
+            writeln!(out, "added rule {}", rule.id)?;
+        }
+        RuleCmd::List { sel } => {
+            for r in open(data, &sel.project)?.rules()? {
+                writeln!(
+                    out,
+                    "{}  {:<8} {:<5} {:<10} {:<24} {}",
+                    r.id,
+                    r.status,
+                    r.effect,
+                    r.target_kind,
+                    operations(&r.operations),
+                    clean(&r.target)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn operations(ops: &Operations) -> String {
+    match ops {
+        Operations::All => "all".to_owned(),
+        Operations::Only(ops) => ops.iter().map(|o| o.as_str()).collect::<Vec<_>>().join(","),
+    }
+}
+
+fn asset_cmd(data: &Path, cmd: AssetCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        AssetCmd::Add { sel, kind, value } => {
+            let added = open(data, &sel.project)?.add_asset(NewAsset {
+                kind,
+                value,
+                origin: Actor::Human,
+                origin_detail: None,
+            })?;
+            let verb = if added.created {
+                "added"
+            } else {
+                "already have"
+            };
+            writeln!(out, "{verb} asset {}", added.id)?;
+        }
+        AssetCmd::List { sel } => {
+            for a in open(data, &sel.project)?.assets()? {
+                writeln!(
+                    out,
+                    "{}  {:<12} {:<6} {:<5} {}",
+                    a.id,
+                    a.status,
+                    a.kind,
+                    a.origin,
+                    clean(&a.value)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn import(
+    data: &Path,
+    sel: &Sel,
+    format: ImportFormat,
+    file: &Path,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let bytes = std::fs::read(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let mut project = open(data, &sel.project)?;
+    let tool = match format {
+        ImportFormat::Har => {
+            let recorded = project.import_har(&bytes, MAX_BODY_BYTES)?;
+            let outside = recorded
+                .iter()
+                .filter(|r| r.in_scope == Some(false))
+                .count();
+            writeln!(
+                out,
+                "imported {} exchanges ({outside} outside the authorized scope)",
+                recorded.len()
+            )?;
+            return Ok(());
+        }
+        ImportFormat::Nuclei => ToolFormat::Nuclei,
+        ImportFormat::Httpx => ToolFormat::Httpx,
+        ImportFormat::Nmap => ToolFormat::Nmap,
+        ImportFormat::DdddNext => ToolFormat::DdddNext,
+    };
+    let imported = project.import_tool_output(tool, &bytes)?;
+    let attached = imported
+        .observations
+        .iter()
+        .filter(|o| o.finding_id.is_some())
+        .count();
+    writeln!(
+        out,
+        "imported {} observations ({attached} attached to existing findings), {} new assets, {} records skipped",
+        imported.observations.len(),
+        imported.assets_created,
+        imported.skipped
+    )?;
+    Ok(())
+}
+
+fn history(project: &Project, filter: &ExchangeFilter, out: &mut dyn Write) -> Result<()> {
+    let offset = local_offset();
+    for e in project.exchanges(filter)? {
+        writeln!(
+            out,
+            "{}  {}  {:<7} {:>3}  {:<3}  {}",
+            e.id,
+            format_ms(e.started_at, offset),
+            clean(&e.method),
+            status_text(&e),
+            scope_mark(e.in_scope),
+            clean(&e.url)
+        )?;
+    }
+    Ok(())
+}
+
+pub(crate) fn status_text(e: &Exchange) -> String {
+    match (e.status, &e.error) {
+        (Some(s), _) => s.to_string(),
+        (None, Some(_)) => "ERR".to_owned(),
+        (None, None) => "-".to_owned(),
+    }
+}
+
+pub(crate) fn scope_mark(in_scope: Option<bool>) -> &'static str {
+    match in_scope {
+        Some(true) => "in",
+        Some(false) => "OUT",
+        None => "?",
+    }
+}
+
+fn show(project: &Project, id: &str, out: &mut dyn Write) -> Result<()> {
+    out.write_all(exchange_text(project, &project.exchange(id)?)?.as_bytes())?;
+    Ok(())
+}
+
+/// Full text of an exchange, control characters escaped.
+pub(crate) fn exchange_text(project: &Project, e: &Exchange) -> Result<String> {
+    use std::fmt::Write as _;
+    let mut s = String::new();
+    writeln!(
+        s,
+        "exchange {} ({}, {}, scope: {})",
+        e.id,
+        e.source,
+        format_ms(e.started_at, local_offset()),
+        scope_mark(e.in_scope)
+    )?;
+    writeln!(
+        s,
+        "{} {} {}",
+        clean(&e.method),
+        clean(&e.url),
+        clean(&e.http_version)
+    )?;
+    for (name, value) in &e.request_headers {
+        writeln!(s, "{}: {}", clean(name), clean(value))?;
+    }
+    body_text(project, e.request_body.as_ref(), &mut s)?;
+    writeln!(s, "\n--- response ---")?;
+    if let Some(status) = e.status {
+        writeln!(s, "{status}")?;
+    }
+    for (name, value) in e.response_headers.iter().flatten() {
+        writeln!(s, "{}: {}", clean(name), clean(value))?;
+    }
+    body_text(project, e.response_body.as_ref(), &mut s)?;
+    if let Some(error) = &e.error {
+        writeln!(s, "error: {}", clean(error))?;
+    }
+    Ok(s)
+}
+
+fn body_text(project: &Project, body: Option<&BodyRef>, s: &mut String) -> Result<()> {
+    use std::fmt::Write as _;
+    let Some(body) = body.filter(|b| b.size > 0) else {
+        return Ok(());
+    };
+    writeln!(s)?;
+    let Some(sha) = &body.sha256 else {
+        writeln!(s, "[body of {} bytes not stored]", body.size)?;
+        return Ok(());
+    };
+    let bytes = project.read_blob(sha)?;
+    match std::str::from_utf8(&bytes) {
+        Ok(text) => writeln!(s, "{}", clean(text))?,
+        Err(_) => writeln!(s, "[binary body, {} bytes]", bytes.len())?,
+    }
+    if body.stored.is_some_and(|kept| kept < body.size) {
+        writeln!(s, "[stored {} of {} bytes]", bytes.len(), body.size)?;
+    }
+    Ok(())
+}
+
+fn runtime() -> Result<tokio::runtime::Runtime> {
+    Ok(tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()?)
+}
+
+fn upstream(insecure: bool) -> UpstreamTls {
+    if insecure {
+        UpstreamTls::AcceptInvalid
+    } else {
+        UpstreamTls::Verify
+    }
+}
+
+fn replay(
+    data: &Path,
+    sel: &Sel,
+    exchange: &str,
+    insecure: bool,
+    timeout: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut project = open(data, &sel.project)?;
+    let request = ReplayRequest::from_history(&project, exchange)?;
+    let replayed = replay_request(&mut project, request, insecure, timeout)?;
+    match (replayed.status, replayed.error) {
+        (Some(status), _) => writeln!(out, "replayed as {}: {status}", replayed.exchange_id)?,
+        (None, error) => writeln!(
+            out,
+            "replayed as {}: no response ({})",
+            replayed.exchange_id,
+            clean(error.as_deref().unwrap_or("unknown error"))
+        )?,
+    }
+    Ok(())
+}
+
+pub(crate) fn replay_request(
+    project: &mut Project,
+    request: ReplayRequest,
+    insecure: bool,
+    timeout: u64,
+) -> Result<tandem_proxy::Replayed> {
+    let options = ReplayOptions {
+        upstream_tls: upstream(insecure),
+        max_body_bytes: MAX_BODY_BYTES,
+        timeout: Duration::from_secs(timeout),
+        origin: Actor::Human,
+    };
+    Ok(runtime()?.block_on(tandem_proxy::replay(project, request, &options))?)
+}
+
+fn obs_cmd(data: &Path, cmd: ObsCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        ObsCmd::List { sel, all } => {
+            for o in open(data, &sel.project)?.observations()? {
+                if !all && o.status != ObservationStatus::New {
+                    continue;
+                }
+                writeln!(
+                    out,
+                    "{}  {:<9} {:<8} {:<5} {}  {}",
+                    o.id,
+                    o.status,
+                    o.severity.map_or("-", |s| s.as_str()),
+                    o.origin,
+                    clean(&o.title),
+                    o.location.as_ref().map_or(String::new(), |l| clean(&l.url))
+                )?;
+            }
+        }
+        ObsCmd::Add {
+            sel,
+            title,
+            vuln_class,
+            url,
+            method,
+            param,
+            severity,
+            detail,
+            exchanges,
+            screenshots,
+        } => {
+            let mut evidence: Vec<NewEvidence> = exchanges
+                .iter()
+                .map(|id| NewEvidence::Exchange {
+                    http_exchange_id: id.clone(),
+                    caption: None,
+                })
+                .collect();
+            for path in &screenshots {
+                evidence.push(screenshot(path)?);
+            }
+            let location = url.map(|url| HttpLocation {
+                url,
+                method,
+                parameter: param,
+                http_exchange_id: exchanges.first().cloned(),
+            });
+            let added = open(data, &sel.project)?.add_observation(NewObservation {
+                title,
+                asset_id: None,
+                vuln_class,
+                location,
+                severity,
+                confidence: None,
+                detail,
+                evidence,
+                origin: Actor::Human,
+                origin_detail: None,
+            })?;
+            write!(out, "added observation {}", added.id)?;
+            match added.finding_id {
+                Some(f) => writeln!(out, " (attached to finding {f})")?,
+                None => writeln!(out)?,
+            }
+        }
+        ObsCmd::Promote { sel, ids, reason } => {
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let findings = open(data, &sel.project)?.promote_observations(&ids, &reason)?;
+            for (obs, finding) in ids.iter().zip(findings) {
+                writeln!(out, "{obs} -> finding {finding}")?;
+            }
+        }
+        ObsCmd::Dismiss { sel, id, reason } => {
+            open(data, &sel.project)?.dismiss_observation(&id, &reason)?;
+            writeln!(out, "dismissed {id}")?;
+        }
+    }
+    Ok(())
+}
+
+/// Reads a screenshot, accepting only what the report can embed.
+pub(crate) fn screenshot(path: &Path) -> Result<NewEvidence> {
+    let bytes = std::fs::read(path).map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let media_type = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else {
+        return Err(format!("{} is not a PNG or JPEG image", path.display()).into());
+    };
+    Ok(NewEvidence::Content {
+        kind: tandem_project::EvidenceKind::Screenshot,
+        bytes,
+        media_type: Some(media_type.to_owned()),
+        caption: path.file_name().map(|n| n.to_string_lossy().into_owned()),
+    })
+}
+
+fn finding_cmd(data: &Path, cmd: FindingCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        FindingCmd::List { sel } => {
+            for f in open(data, &sel.project)?.findings()? {
+                writeln!(
+                    out,
+                    "{}  {:<21} {:<8} {}",
+                    f.id,
+                    f.status,
+                    f.severity,
+                    clean(&f.title)
+                )?;
+            }
+        }
+        FindingCmd::Show { sel, id } => {
+            let project = open(data, &sel.project)?;
+            out.write_all(finding_text(&project, &id)?.as_bytes())?;
+        }
+        FindingCmd::Status {
+            sel,
+            id,
+            status,
+            reason,
+        } => {
+            let write =
+                open(data, &sel.project)?.set_finding_status(&id, status, Actor::Human, &reason)?;
+            writeln!(out, "{id}: status {status} ({})", write_text(write))?;
+        }
+        FindingCmd::Set {
+            sel,
+            id,
+            field,
+            value,
+            reason,
+        } => {
+            let field = match field {
+                FieldArg::Title => FindingField::Title,
+                FieldArg::Severity => FindingField::Severity,
+                FieldArg::Description => FindingField::Description,
+                FieldArg::Remediation => FindingField::Remediation,
+            };
+            let write = open(data, &sel.project)?.update_finding(
+                &id,
+                field,
+                &value,
+                Actor::Human,
+                reason.as_deref(),
+            )?;
+            writeln!(out, "{id}: {}", write_text(write))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_text(write: FieldWrite) -> &'static str {
+    match write {
+        FieldWrite::Applied => "updated",
+        FieldWrite::Unchanged => "unchanged",
+        FieldWrite::SkippedLocked => "locked, not changed",
+    }
+}
+
+pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
+    use std::fmt::Write as _;
+    let f = project.finding(id)?;
+    let mut s = String::new();
+    writeln!(s, "finding {}", f.id)?;
+    writeln!(s, "title:       {}", clean(&f.title))?;
+    writeln!(s, "status:      {}", f.status)?;
+    writeln!(s, "severity:    {}", f.severity)?;
+    writeln!(s, "class:       {}", clean(&f.vuln_class))?;
+    if let Some(l) = &f.location {
+        writeln!(
+            s,
+            "location:    {} {}{}",
+            clean(l.method.as_deref().unwrap_or("")),
+            clean(&l.url),
+            l.parameter
+                .as_deref()
+                .map_or(String::new(), |p| format!("  parameter: {}", clean(p)))
+        )?;
+    }
+    writeln!(s, "origin:      {}", f.origin)?;
+    writeln!(
+        s,
+        "description: {}",
+        clean(f.description.as_deref().unwrap_or(""))
+    )?;
+    writeln!(
+        s,
+        "remediation: {}",
+        clean(f.remediation.as_deref().unwrap_or(""))
+    )?;
+    writeln!(s, "evidence:")?;
+    for e in project.finding_evidence(id)? {
+        writeln!(
+            s,
+            "  {} {:<13} {}{}",
+            e.id,
+            e.kind,
+            clean(e.caption.as_deref().unwrap_or("")),
+            e.http_exchange_id
+                .as_deref()
+                .map_or(String::new(), |x| format!(" exchange {x}"))
+        )?;
+    }
+    Ok(s)
+}
+
+fn report(
+    data: &Path,
+    sel: &Sel,
+    template: &Path,
+    path: &Path,
+    date: Option<String>,
+    force: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    if path.exists() && !force {
+        return Err(format!("{} exists; pass --force to overwrite it", path.display()).into());
+    }
+    let template = std::fs::read(template)
+        .map_err(|e| format!("cannot read template {}: {e}", template.display()))?;
+    let project = open(data, &sel.project)?;
+    let date = date.unwrap_or_else(today);
+    let docx = tandem_report::render_report(&project, &template, &date)?;
+    std::fs::write(path, docx).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    writeln!(out, "wrote {}", path.display())?;
+    Ok(())
+}
+
+fn audit(project: &Project, out: &mut dyn Write) -> Result<()> {
+    writeln!(out, "{}", audit_text(project)?)?;
+    Ok(())
+}
+
+/// One-line audit summary; a damaged log is an error.
+pub(crate) fn audit_text(project: &Project) -> Result<String> {
+    match project.verify_audit()? {
+        AuditStatus::Intact {
+            entries,
+            uncommitted: 0,
+        } => Ok(format!("audit log intact: {entries} entries")),
+        AuditStatus::Intact {
+            entries,
+            uncommitted,
+        } => Ok(format!(
+            "audit log intact: {entries} entries; {uncommitted} uncommitted line(s) after them are dropped by the next change"
+        )),
+        AuditStatus::Broken { line, reason } => {
+            Err(format!("audit log broken at line {line}: {reason}").into())
+        }
+        AuditStatus::Truncated { anchored, found } => Err(format!(
+            "audit log broken: truncated, {found} of {anchored} entries present"
+        )
+        .into()),
+    }
+}
+
+fn proxy(
+    data: &Path,
+    sel: &Sel,
+    port: u16,
+    seconds: Option<u64>,
+    block: bool,
+    insecure: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let project = open(data, &sel.project)?;
+    let ca = LocalCa::load_or_create(&data.join("ca"))?;
+    let cert = ca.cert_path();
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    runtime()?.block_on(async {
+        let proxy = tandem_proxy::start(ProxyConfig {
+            listener,
+            project,
+            ca,
+            out_of_scope: if block {
+                OutOfScope::Block
+            } else {
+                OutOfScope::Mark
+            },
+            upstream_tls: upstream(insecure),
+            max_body_bytes: MAX_BODY_BYTES,
+        })
+        .await?;
+        writeln!(out, "listening on {}", proxy.addr())?;
+        writeln!(out, "CA certificate: {}", cert.display())?;
+        match seconds {
+            Some(s) => {
+                out.flush()?;
+                tokio::time::sleep(Duration::from_secs(s)).await;
+            }
+            None => {
+                writeln!(out, "press Ctrl+C to stop")?;
+                out.flush()?;
+                tokio::signal::ctrl_c().await?;
+            }
+        }
+        proxy.shutdown().await;
+        writeln!(out, "stopped")?;
+        Ok(())
+    })
+}
+
+/// Escapes control characters so target content cannot drive the terminal.
+pub fn clean(text: &str) -> String {
+    let mut s = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\n' | '\t' => s.push(c),
+            '\r' if chars.peek() == Some(&'\n') => {}
+            c if c.is_control() => s.extend(c.escape_default()),
+            c => s.push(c),
+        }
+    }
+    s
+}
+
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::current_local_offset().unwrap_or(time::UtcOffset::UTC)
+}
+
+pub(crate) fn format_ms(ms: i64, offset: time::UtcOffset) -> String {
+    let Ok(t) = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000) else {
+        return ms.to_string();
+    };
+    let t = t.to_offset(offset);
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        t.year(),
+        u8::from(t.month()),
+        t.day(),
+        t.hour(),
+        t.minute(),
+        t.second()
+    )
+}
+
+fn today() -> String {
+    let now = time::OffsetDateTime::now_utc().to_offset(local_offset());
+    format!(
+        "{:04}-{:02}-{:02}",
+        now.year(),
+        u8::from(now.month()),
+        now.day()
+    )
+}

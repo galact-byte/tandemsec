@@ -1,0 +1,175 @@
+#![allow(dead_code)]
+
+use std::io::{Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+
+use tandem_project::{Project, Workspace};
+use zip::write::SimpleFileOptions;
+
+/// Data directory under the system temp dir, removed on drop.
+pub struct TempData(pub PathBuf);
+
+impl TempData {
+    pub fn new() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "tandemsec-test-{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        Self(dir)
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+
+    /// Runs `tandemsec --data <dir> <args>` and returns what it printed.
+    pub fn run(&self, args: &[&str]) -> Result<String, String> {
+        let mut argv = vec![
+            "tandemsec".to_owned(),
+            "--data".to_owned(),
+            self.0.display().to_string(),
+        ];
+        argv.extend(args.iter().map(|a| (*a).to_owned()));
+        let mut out = Vec::new();
+        let result = tandemsec::run(argv, &mut out);
+        let text = String::from_utf8(out).unwrap();
+        result.map(|()| text).map_err(|e| e.to_string())
+    }
+
+    pub fn ok(&self, args: &[&str]) -> String {
+        self.run(args)
+            .unwrap_or_else(|e| panic!("tandemsec {args:?} failed: {e}"))
+    }
+
+    /// Opens the only project in the data directory.
+    pub fn project(&self) -> Project {
+        let ws = Workspace::open(&self.0).unwrap();
+        let list = ws.list_projects().unwrap();
+        assert_eq!(list.len(), 1, "expected exactly one project");
+        ws.open_project(&list[0].id).unwrap()
+    }
+
+    pub fn write(&self, name: &str, bytes: &[u8]) -> String {
+        let path = self.0.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.display().to_string()
+    }
+}
+
+impl Drop for TempData {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+pub const NUCLEI_LOG4J: &str = r#"{"template-id":"CVE-2021-44228","info":{"name":"Apache Log4j2 RCE","author":["pdteam"],"severity":"critical"},"type":"http","host":"shop.example.com","port":"443","scheme":"https","url":"https://shop.example.com","matched-at":"https://shop.example.com/api/login?u=x","request":"GET /api/login?u=x HTTP/1.1\r\nHost: shop.example.com\r\n\r\n","response":"HTTP/1.1 200 OK\r\n\r\n","ip":"203.0.113.10","timestamp":"2026-11-26T10:00:00.123+08:00","matcher-status":true}"#;
+
+pub const HAR: &str = r#"{
+  "log": {
+    "version": "1.2",
+    "creator": { "name": "WebInspector", "version": "537.36" },
+    "entries": [
+      {
+        "startedDateTime": "2026-01-02T03:04:05.678Z",
+        "time": 42.6,
+        "request": {
+          "method": "POST",
+          "url": "https://app.example.com/login",
+          "httpVersion": "HTTP/1.1",
+          "headers": [
+            { "name": "content-type", "value": "application/x-www-form-urlencoded" }
+          ],
+          "postData": { "mimeType": "application/x-www-form-urlencoded", "text": "user=a&pass=b" }
+        },
+        "response": {
+          "status": 200,
+          "httpVersion": "HTTP/1.1",
+          "headers": [{ "name": "content-type", "value": "text/html" }],
+          "content": { "size": 15, "mimeType": "text/html", "text": "<html>ok</html>" }
+        }
+      },
+      {
+        "startedDateTime": "2026-01-02T03:04:06Z",
+        "time": 3,
+        "request": {
+          "method": "GET",
+          "url": "https://other.test/admin",
+          "httpVersion": "HTTP/1.1",
+          "headers": []
+        },
+        "response": {
+          "status": 403,
+          "httpVersion": "HTTP/1.1",
+          "headers": [],
+          "content": { "size": 0, "mimeType": "text/html" }
+        }
+      }
+    ]
+  }
+}"#;
+
+/// Minimal PNG header: enough for the report to read its size.
+pub fn fake_png(width: u32, height: u32) -> Vec<u8> {
+    let mut v = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+    v.extend_from_slice(&13u32.to_be_bytes());
+    v.extend_from_slice(b"IHDR");
+    v.extend_from_slice(&width.to_be_bytes());
+    v.extend_from_slice(&height.to_be_bytes());
+    v.extend_from_slice(&[8, 6, 0, 0, 0, 0, 0, 0, 0]);
+    v
+}
+
+const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+
+pub fn p(text: &str) -> String {
+    format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
+}
+
+pub fn docx(body: &str) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    let opts = SimpleFileOptions::default();
+    let parts = [
+        (
+            "[Content_Types].xml",
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned(),
+        ),
+        (
+            "_rels/.rels",
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
+        ),
+        (
+            "word/_rels/document.xml.rels",
+            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_owned(),
+        ),
+        (
+            "word/document.xml",
+            format!(
+                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
+            ),
+        ),
+    ];
+    for (name, content) in parts {
+        zip.start_file(name, opts).unwrap();
+        zip.write_all(content.as_bytes()).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+
+pub fn document_xml(docx: &[u8]) -> String {
+    let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
+    let mut s = String::new();
+    archive
+        .by_name("word/document.xml")
+        .unwrap()
+        .read_to_string(&mut s)
+        .unwrap();
+    s
+}

@@ -438,13 +438,13 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 目标：不依赖 AI 的可用工作台。
 
-- 项目、授权规则、资产管理；项目隔离。（数据层与授权判定已完成：`crates/tandem-project`，判定语义见 ADR 0002；操作界面随 TUI 提供。）
+- 项目、授权规则、资产管理；项目隔离。（数据层与授权判定已完成：`crates/tandem-project`，判定语义见 ADR 0002；`tandemsec project` / `rule` / `asset` 子命令管理，TUI 中可切换项目、查看规则与资产。）
 - 流量代理第一版：HTTPS 拦截与证书、历史记录、搜索过滤、按授权范围标记与拦截、重放、HAR 导入。（HTTPS 拦截、历史写入项目库、搜索过滤、范围标记与拦截、重放、HAR 导入已完成：`crates/tandem-proxy` 写入 `tandem-project` 的 `http_exchange`；重放按 `active_scan` 授权单独判定，HAR 1.2 导入按被动流量判定并整份校验后单事务写入。）
 - 工具适配器：dddd-next、httpx、nuclei、nmap。（导入已完成：`crates/tandem-project` 的 `tools` 模块读取 nuclei JSONL/JSON 导出、httpx JSONL、nmap `-oX` XML、dddd-next JSON 报告，字段按各工具源码中的编码结构核对；每条结果整份校验后在单事务内写成工具 Observation，原始记录作为证据保存，任一条无效则整批不写入。尚未实现由本工具启动外部扫描进程。）
 - Observation → Finding 分层流程、去重、证据管理、人工锁定。（数据层已完成：`crates/tandem-project` 的 `findings` 模块；只有人能把 Observation 提升为 Finding，之后同键 Observation 自动挂到已有 Finding 下作为新证据；工具与 AI 只能把 Finding 推到待复核，人的修改锁定字段；当前只实现黑盒 HTTP 位置，代码位置随 M3。）
-- 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。（数据与渲染已完成：`crates/tandem-report` 把项目里人工确认过的 Finding 及其证据整理成固定字段交给 `tandem-docx` 渲染，字段说明见 `docs/report-template.md`；截图按 PNG/JPEG 嵌入，HTTP 证据输出请求与响应原文，过长或二进制内容截断标注；模板引用不存在的字段时报错。生成报告的命令随 tandemsec 二进制提供。）
+- 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。（数据与渲染已完成：`crates/tandem-report` 把项目里人工确认过的 Finding 及其证据整理成固定字段交给 `tandem-docx` 渲染，字段说明见 `docs/report-template.md`；截图按 PNG/JPEG 嵌入，HTTP 证据输出请求与响应原文，过长或二进制内容截断标注；模板引用不存在的字段时报错。`tandemsec report` 生成报告。）
 - 审计日志（哈希链）（已完成：`crates/tandem-project` 的 `audit` 模块在项目目录写只追加的 `audit.jsonl`，每条记录带上一条的哈希，库内 `audit_anchor` 与被审计的写操作同事务记录最后一条的序号、哈希与文件长度，能发现修改、删除、调换和截尾；已接入新建项目、新增规则、所有状态与字段变更、重放、HAR 与工具结果导入，只记元数据与内容哈希；格式与取舍见 ADR 0003）。
-- TUI 客户端。
+- TUI 客户端。（已完成：`crates/tandemsec` 提供 `tandemsec` 程序，子命令覆盖建项目、授权规则与资产、启动代理与查看 CA 证书、HAR 与工具结果导入、历史检索与重放、Observation/Finding 处理、报告生成与审计日志校验；不带参数启动 ratatui 界面，可选项目、筛选与查看流量、在授权范围内重放、提升或驳回 Observation、确认 Finding（需填写理由）、查看规则资产与审计状态。数据默认放在程序旁的 `tandemsec-data`，可用 `--data` 或 `TANDEMSEC_DATA` 指定。终端实机显示效果未验证。）
 - 测量真实抓包的存储占用，确定容量阈值（ADR）。
 
 验收：无需 API Key 即可完成一个靶场项目从建项目、抓包、导入工具结果、整理发现到输出报告的全流程。
