@@ -2,7 +2,6 @@
 //! bodies stream through unchanged.
 
 use std::{
-    error::Error as _,
     pin::Pin,
     sync::{Arc, Mutex, PoisonError, RwLock},
     task::{Context, Poll},

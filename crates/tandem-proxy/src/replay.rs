@@ -110,7 +110,7 @@ pub async fn replay(
     options: &ReplayOptions,
 ) -> Result<Replayed, ProxyError> {
     let target = Target::url(&request.url)?;
-    let headers: Vec<(String, String)> = request
+    let request_headers: Vec<(String, String)> = request
         .headers
         .into_iter()
         .filter(|(name, _)| !DROPPED_HEADERS.contains(&name.to_ascii_lowercase().as_str()))
@@ -124,7 +124,7 @@ pub async fn replay(
         method: request.method,
         url: request.url,
         http_version: String::new(),
-        request_headers: headers,
+        request_headers,
         request_body: Some(NewBody {
             original_size: request.body.len() as u64,
             bytes: request.body,
