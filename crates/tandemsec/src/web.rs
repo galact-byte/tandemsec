@@ -1,0 +1,830 @@
+//! Local web interface (PLAN §8, ADR 0012): a JSON API over the same project
+//! calls as the CLI and TUI, plus a static page compiled into the binary.
+//!
+//! The server listens on loopback only. Every request needs the random token
+//! of this run, carried as a `SameSite=Strict` cookie set by the start link;
+//! the `Host` header must name the loopback address (DNS rebinding) and writes
+//! need a JSON body from the page's own origin (cross-site requests). Target
+//! content is returned as JSON data and only ever rendered as text.
+
+use std::convert::Infallible;
+use std::io;
+use std::net::{SocketAddr, TcpListener};
+use std::path::PathBuf;
+use std::rc::Rc;
+use std::thread::JoinHandle;
+use std::time::Duration;
+
+use bytes::Bytes;
+use http_body_util::{BodyExt, Full};
+use hyper::body::Incoming;
+use hyper::header::{self, HeaderValue};
+use hyper::server::conn::http1;
+use hyper::service::service_fn;
+use hyper::{Method, Request, Response, StatusCode};
+use hyper_util::rt::TokioIo;
+use ring::rand::{SecureRandom, SystemRandom};
+use serde_json::{Value, json};
+use tandem_project::{
+    Actor, AuditStatus, BodyRef, Error as ProjectError, Evidence, Exchange, ExchangeFilter,
+    Finding, FindingStatus, HttpLocation, Observation, ObservationStatus, Project, Workspace,
+};
+use tandem_proxy::{ProxyError, ReplayOptions, ReplayRequest};
+use tokio::sync::oneshot;
+
+use crate::{MAX_BODY_BYTES, operations, upstream};
+
+const COOKIE: &str = "tandemsec";
+/// Request bodies are small JSON commands; nothing legitimate comes close.
+const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const MAX_EXCHANGES: u32 = 500;
+const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
+const CSP: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
+
+const INDEX_HTML: &str = include_str!("../web/index.html");
+const APP_JS: &str = include_str!("../web/app.js");
+const APP_CSS: &str = include_str!("../web/app.css");
+
+/// 32 random bytes from the system generator, as lowercase hex.
+pub fn new_token() -> String {
+    let mut bytes = [0u8; 32];
+    SystemRandom::new()
+        .fill(&mut bytes)
+        .expect("system random number generator unavailable");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A running web interface; stops on [`WebServer::shutdown`] or drop.
+pub struct WebServer {
+    addr: SocketAddr,
+    token: String,
+    stop: Option<oneshot::Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl WebServer {
+    /// Serves `data` on `listener`, which must be bound to a loopback address.
+    pub fn start(listener: TcpListener, data: PathBuf, token: String) -> io::Result<Self> {
+        let addr = listener.local_addr()?;
+        if !addr.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!(
+                    "the web interface listens on loopback only, not {}",
+                    addr.ip()
+                ),
+            ));
+        }
+        if token.len() < 32 {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "access token too short",
+            ));
+        }
+        listener.set_nonblocking(true)?;
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()?;
+        let (stop, stopped) = oneshot::channel();
+        let ctx = Ctx {
+            data,
+            token: token.clone(),
+            port: addr.port(),
+        };
+        let thread = std::thread::Builder::new()
+            .name("tandemsec-web".to_owned())
+            .spawn(move || serve(runtime, listener, ctx, stopped))?;
+        Ok(Self {
+            addr,
+            token,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    /// The start link: opening it sets the cookie and drops the token from
+    /// the address bar.
+    pub fn url(&self) -> String {
+        format!("http://{}/?token={}", self.addr, self.token)
+    }
+
+    pub fn shutdown(mut self) {
+        self.stop_now();
+    }
+
+    fn stop_now(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            let _ = stop.send(());
+        }
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Leaves the token out so it does not end up in logs or panic messages.
+impl std::fmt::Debug for WebServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WebServer")
+            .field("addr", &self.addr)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Drop for WebServer {
+    fn drop(&mut self) {
+        self.stop_now();
+    }
+}
+
+struct Ctx {
+    data: PathBuf,
+    token: String,
+    port: u16,
+}
+
+/// One thread, one current-thread runtime: project handles are not shared
+/// between threads, and a single user does not need more.
+fn serve(
+    runtime: tokio::runtime::Runtime,
+    listener: TcpListener,
+    ctx: Ctx,
+    mut stopped: oneshot::Receiver<()>,
+) {
+    let local = tokio::task::LocalSet::new();
+    local.block_on(&runtime, async move {
+        let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
+            return;
+        };
+        let ctx = Rc::new(ctx);
+        loop {
+            let stream = tokio::select! {
+                _ = &mut stopped => return,
+                accepted = listener.accept() => match accepted {
+                    Ok((stream, _)) => stream,
+                    Err(_) => continue,
+                },
+            };
+            let ctx = Rc::clone(&ctx);
+            tokio::task::spawn_local(async move {
+                let service = service_fn(move |req| {
+                    let ctx = Rc::clone(&ctx);
+                    async move { Ok::<_, Infallible>(handle(&ctx, req).await) }
+                });
+                let _ = http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service)
+                    .await;
+            });
+        }
+    });
+}
+
+/// A failed request: status plus a JSON `{"error": ...}` body.
+struct Fail {
+    status: StatusCode,
+    message: String,
+    extra: Option<(&'static str, String)>,
+}
+
+impl Fail {
+    fn new(status: StatusCode, message: impl Into<String>) -> Self {
+        Self {
+            status,
+            message: message.into(),
+            extra: None,
+        }
+    }
+}
+
+impl From<ProjectError> for Fail {
+    fn from(e: ProjectError) -> Self {
+        let status = match &e {
+            ProjectError::InvalidValue { .. } | ProjectError::InvalidProjectId(_) => {
+                StatusCode::BAD_REQUEST
+            }
+            ProjectError::ProjectNotFound(_) | ProjectError::NotFound { .. } => {
+                StatusCode::NOT_FOUND
+            }
+            ProjectError::Archived => StatusCode::CONFLICT,
+            ProjectError::NotPermitted { .. } => StatusCode::FORBIDDEN,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        };
+        Self::new(status, e.to_string())
+    }
+}
+
+type Reply = std::result::Result<Response<Full<Bytes>>, Fail>;
+
+async fn handle(ctx: &Ctx, req: Request<Incoming>) -> Response<Full<Bytes>> {
+    match route(ctx, req).await {
+        Ok(response) => response,
+        Err(fail) => {
+            let mut body = json!({ "error": fail.message });
+            if let Some((key, value)) = fail.extra {
+                body[key] = Value::String(value);
+            }
+            let mut response = json_response(&body);
+            *response.status_mut() = fail.status;
+            response
+        }
+    }
+}
+
+async fn route(ctx: &Ctx, req: Request<Incoming>) -> Reply {
+    if !host_allowed(&req, ctx.port) {
+        return Err(Fail::new(StatusCode::FORBIDDEN, "unexpected Host header"));
+    }
+    let path = req.uri().path().to_owned();
+    let query = Query::parse(req.uri().query());
+
+    if path == "/"
+        && req.method() == Method::GET
+        && let Some(token) = query.get("token")
+    {
+        return start_link(ctx, token);
+    }
+    if !has_token(&req, &ctx.token) {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            "missing or wrong access token; open the link printed by `tandemsec web`",
+        ));
+    }
+
+    let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
+    let method = req.method().clone();
+    match segments.as_slice() {
+        [""] => get_only(&method, || {
+            Ok(asset("text/html; charset=utf-8", INDEX_HTML))
+        }),
+        ["app.js"] => get_only(&method, || {
+            Ok(asset("text/javascript; charset=utf-8", APP_JS))
+        }),
+        ["app.css"] => get_only(&method, || Ok(asset("text/css; charset=utf-8", APP_CSS))),
+        ["api", "projects"] => get_only(&method, || projects(ctx)),
+        ["api", "projects", pid, rest @ ..] => {
+            let pid = (*pid).to_owned();
+            let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
+            project_route(ctx, req, &pid, &rest, &query).await
+        }
+        _ => Err(Fail::new(StatusCode::NOT_FOUND, "not found")),
+    }
+}
+
+async fn project_route(
+    ctx: &Ctx,
+    req: Request<Incoming>,
+    pid: &str,
+    rest: &[String],
+    query: &Query,
+) -> Reply {
+    let rest: Vec<&str> = rest.iter().map(String::as_str).collect();
+    let method = req.method().clone();
+    let open = || open_project(ctx, pid);
+    match rest.as_slice() {
+        ["exchanges"] => get_only(&method, || exchanges(&open()?, query)),
+        ["exchanges", id] => get_only(&method, || exchange(&open()?, id)),
+        ["exchanges", id, "replay"] => {
+            let id = (*id).to_owned();
+            read_json(req).await?;
+            replay(&mut open()?, &id).await
+        }
+        ["observations"] => get_only(&method, || observations(&open()?, query)),
+        ["observations", "promote"] => {
+            let body = read_json(req).await?;
+            let ids = string_list(&body, "ids")?;
+            let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+            let findings = open()?.promote_observations(&ids, text(&body, "reason")?)?;
+            Ok(json_response(&json!({ "findings": findings })))
+        }
+        ["observations", id, "dismiss"] => {
+            let id = (*id).to_owned();
+            let body = read_json(req).await?;
+            open()?.dismiss_observation(&id, text(&body, "reason")?)?;
+            Ok(json_response(&json!({ "ok": true })))
+        }
+        ["findings"] => get_only(&method, || findings(&open()?)),
+        ["findings", id] => get_only(&method, || finding(&open()?, id)),
+        ["findings", id, "status"] => {
+            let id = (*id).to_owned();
+            let body = read_json(req).await?;
+            let status: FindingStatus = text(&body, "status")?.parse()?;
+            open()?.set_finding_status(&id, status, Actor::Human, text(&body, "reason")?)?;
+            Ok(json_response(&json!({ "ok": true })))
+        }
+        ["rules"] => get_only(&method, || rules(&open()?)),
+        ["assets"] => get_only(&method, || assets(&open()?)),
+        ["audit"] => get_only(&method, || audit(&open()?)),
+        _ => Err(Fail::new(StatusCode::NOT_FOUND, "not found")),
+    }
+}
+
+fn get_only(method: &Method, f: impl FnOnce() -> Reply) -> Reply {
+    if method == Method::GET {
+        f()
+    } else {
+        Err(Fail::new(StatusCode::METHOD_NOT_ALLOWED, "use GET"))
+    }
+}
+
+fn open_project(ctx: &Ctx, pid: &str) -> std::result::Result<Project, Fail> {
+    Ok(Workspace::open(&ctx.data)?.open_project(pid)?)
+}
+
+/// `Host` must be the loopback address this server answers on; a page on
+/// another name that resolves to 127.0.0.1 (DNS rebinding) is refused.
+fn host_allowed<B>(req: &Request<B>, port: u16) -> bool {
+    let Some(host) = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|h| h.to_str().ok())
+    else {
+        return false;
+    };
+    ["127.0.0.1", "localhost", "[::1]"]
+        .iter()
+        .any(|name| host == format!("{name}:{port}"))
+}
+
+fn has_token<B>(req: &Request<B>, token: &str) -> bool {
+    req.headers()
+        .get_all(header::COOKIE)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .any(|(name, value)| name == COOKIE && same(value, token))
+}
+
+/// Compares without stopping at the first differing byte.
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len()
+        && a.bytes()
+            .zip(b.bytes())
+            .fold(0u8, |acc, (x, y)| acc | (x ^ y))
+            == 0
+}
+
+fn start_link(ctx: &Ctx, token: &str) -> Reply {
+    if !same(token, &ctx.token) {
+        return Err(Fail::new(StatusCode::FORBIDDEN, "wrong access token"));
+    }
+    let mut response = with_headers(Response::new(Full::new(Bytes::new())));
+    *response.status_mut() = StatusCode::SEE_OTHER;
+    let headers = response.headers_mut();
+    headers.insert(header::LOCATION, HeaderValue::from_static("/"));
+    let cookie = format!("{COOKIE}={}; Path=/; HttpOnly; SameSite=Strict", ctx.token);
+    headers.insert(
+        header::SET_COOKIE,
+        HeaderValue::from_str(&cookie)
+            .map_err(|e| Fail::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?,
+    );
+    Ok(response)
+}
+
+/// Reads a JSON object body from the page itself. A cross-site form cannot
+/// send `application/json` without a preflight, and the page's fetch always
+/// carries its own `Origin`.
+async fn read_json(req: Request<Incoming>) -> std::result::Result<Value, Fail> {
+    if req.method() != Method::POST {
+        return Err(Fail::new(StatusCode::METHOD_NOT_ALLOWED, "use POST"));
+    }
+    let content_type = req
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let essence = content_type.split(';').next().unwrap_or("").trim();
+    if !essence.eq_ignore_ascii_case("application/json") {
+        return Err(Fail::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "expected application/json",
+        ));
+    }
+    let host = req
+        .headers()
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("");
+    let origin = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok());
+    if origin != Some(&format!("http://{host}")) {
+        return Err(Fail::new(
+            StatusCode::FORBIDDEN,
+            "cross-origin request refused",
+        ));
+    }
+    let bytes = read_body(req.into_body()).await?;
+    let value: Value = serde_json::from_slice(&bytes)
+        .map_err(|e| Fail::new(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
+    if !value.is_object() {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "expected a JSON object"));
+    }
+    Ok(value)
+}
+
+/// Collects at most [`MAX_REQUEST_BYTES`]. A somewhat larger body is still
+/// read to the end and dropped, so the client gets the 413 instead of a
+/// connection reset; a much larger one is cut off.
+async fn read_body(mut body: Incoming) -> std::result::Result<Vec<u8>, Fail> {
+    let mut bytes = Vec::new();
+    let mut seen = 0usize;
+    while let Some(frame) = body.frame().await {
+        let frame = frame.map_err(|e| Fail::new(StatusCode::BAD_REQUEST, e.to_string()))?;
+        let Ok(data) = frame.into_data() else {
+            continue;
+        };
+        seen += data.len();
+        if seen > MAX_REQUEST_BYTES * 16 {
+            break;
+        }
+        if seen <= MAX_REQUEST_BYTES {
+            bytes.extend_from_slice(&data);
+        }
+    }
+    if seen > MAX_REQUEST_BYTES {
+        return Err(Fail::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "request body too large",
+        ));
+    }
+    Ok(bytes)
+}
+
+fn text<'a>(body: &'a Value, key: &str) -> std::result::Result<&'a str, Fail> {
+    body[key]
+        .as_str()
+        .ok_or_else(|| Fail::new(StatusCode::BAD_REQUEST, format!("`{key}` must be a string")))
+}
+
+fn string_list(body: &Value, key: &str) -> std::result::Result<Vec<String>, Fail> {
+    let bad = || {
+        Fail::new(
+            StatusCode::BAD_REQUEST,
+            format!("`{key}` must be a list of strings"),
+        )
+    };
+    body[key]
+        .as_array()
+        .ok_or_else(bad)?
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned).ok_or_else(bad))
+        .collect()
+}
+
+/// Decoded `application/x-www-form-urlencoded` query pairs.
+struct Query(Vec<(String, String)>);
+
+impl Query {
+    fn parse(query: Option<&str>) -> Self {
+        Self(
+            url::form_urlencoded::parse(query.unwrap_or("").as_bytes())
+                .into_owned()
+                .collect(),
+        )
+    }
+
+    fn get(&self, key: &str) -> Option<&str> {
+        self.0
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    fn flag(&self, key: &str) -> std::result::Result<Option<bool>, Fail> {
+        match self.get(key) {
+            None | Some("") => Ok(None),
+            Some("true") => Ok(Some(true)),
+            Some("false") => Ok(Some(false)),
+            Some(other) => Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                format!("`{key}` must be true or false, not {other:?}"),
+            )),
+        }
+    }
+}
+
+fn with_headers(mut response: Response<Full<Bytes>>) -> Response<Full<Bytes>> {
+    let headers = response.headers_mut();
+    for (name, value) in [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CONTENT_SECURITY_POLICY, CSP),
+    ] {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    response
+}
+
+fn asset(content_type: &'static str, body: &'static str) -> Response<Full<Bytes>> {
+    let mut response = with_headers(Response::new(Full::new(Bytes::from_static(
+        body.as_bytes(),
+    ))));
+    response
+        .headers_mut()
+        .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+    response
+}
+
+fn json_response(value: &Value) -> Response<Full<Bytes>> {
+    let mut response = with_headers(Response::new(Full::new(Bytes::from(value.to_string()))));
+    response.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/json; charset=utf-8"),
+    );
+    response
+}
+
+fn projects(ctx: &Ctx) -> Reply {
+    let list: Vec<Value> = Workspace::open(&ctx.data)?
+        .list_projects()?
+        .into_iter()
+        .map(|p| {
+            json!({
+                "id": p.id,
+                "name": p.name,
+                "scenario": p.scenario.as_str(),
+                "autonomy_level": p.autonomy_level.as_str(),
+                "outbound_level": p.outbound_level.as_str(),
+                "status": p.status.as_str(),
+                "created_at": p.created_at,
+                "updated_at": p.updated_at,
+            })
+        })
+        .collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn exchange_summary(e: &Exchange) -> Value {
+    json!({
+        "id": e.id,
+        "source": e.source.as_str(),
+        "started_at": e.started_at,
+        "duration_ms": e.duration_ms,
+        "method": e.method,
+        "url": e.url,
+        "status": e.status,
+        "error": e.error,
+        "in_scope": e.in_scope,
+        "origin": e.origin.as_str(),
+    })
+}
+
+fn exchanges(project: &Project, query: &Query) -> Reply {
+    let filter = ExchangeFilter {
+        url_contains: query
+            .get("url")
+            .filter(|u| !u.is_empty())
+            .map(str::to_owned),
+        in_scope: query.flag("in_scope")?,
+        limit: Some(MAX_EXCHANGES),
+        ..ExchangeFilter::default()
+    };
+    let list: Vec<Value> = project
+        .exchanges(&filter)?
+        .iter()
+        .map(exchange_summary)
+        .collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn exchange(project: &Project, id: &str) -> Reply {
+    let e = project.exchange(id)?;
+    let mut value = exchange_summary(&e);
+    value["http_version"] = json!(e.http_version);
+    value["client_addr"] = json!(e.client_addr);
+    value["origin_detail"] = json!(e.origin_detail);
+    value["request_headers"] = json!(e.request_headers);
+    value["response_headers"] = json!(e.response_headers);
+    value["request_body"] = body(project, e.request_body.as_ref())?;
+    value["response_body"] = body(project, e.response_body.as_ref())?;
+    Ok(json_response(&value))
+}
+
+/// `text` is set for UTF-8 bodies only; the page shows the others as a size.
+fn body(project: &Project, body: Option<&BodyRef>) -> std::result::Result<Value, Fail> {
+    let Some(body) = body else {
+        return Ok(Value::Null);
+    };
+    let bytes = match &body.sha256 {
+        Some(sha) if body.size > 0 => Some(project.read_blob(sha)?),
+        _ => None,
+    };
+    let text = bytes.as_deref().and_then(|b| std::str::from_utf8(b).ok());
+    Ok(json!({
+        "size": body.size,
+        "stored": body.stored,
+        "missing": body.size > 0 && body.sha256.is_none(),
+        "binary": bytes.is_some() && text.is_none(),
+        "text": text,
+    }))
+}
+
+async fn replay(project: &mut Project, id: &str) -> Reply {
+    let request = ReplayRequest::from_history(project, id).map_err(proxy_fail)?;
+    let options = ReplayOptions {
+        upstream_tls: upstream(false),
+        max_body_bytes: MAX_BODY_BYTES,
+        timeout: REPLAY_TIMEOUT,
+        origin: Actor::Human,
+    };
+    let replayed = tandem_proxy::replay(project, request, &options)
+        .await
+        .map_err(proxy_fail)?;
+    Ok(json_response(&json!({
+        "exchange_id": replayed.exchange_id,
+        "status": replayed.status,
+        "error": replayed.error,
+    })))
+}
+
+fn proxy_fail(e: ProxyError) -> Fail {
+    match e {
+        ProxyError::Project(e) => e.into(),
+        ProxyError::InvalidRequest(m) => Fail::new(StatusCode::BAD_REQUEST, m),
+        ProxyError::Denied {
+            exchange_id,
+            reason,
+        } => Fail {
+            status: StatusCode::FORBIDDEN,
+            message: format!("not sent, outside authorized scope ({reason})"),
+            extra: Some(("exchange_id", exchange_id)),
+        },
+        other => Fail::new(StatusCode::BAD_GATEWAY, other.to_string()),
+    }
+}
+
+fn location(l: &Option<HttpLocation>) -> Value {
+    match l {
+        None => Value::Null,
+        Some(l) => json!({
+            "url": l.url,
+            "method": l.method,
+            "parameter": l.parameter,
+            "http_exchange_id": l.http_exchange_id,
+        }),
+    }
+}
+
+fn evidence(list: &[Evidence]) -> Value {
+    Value::Array(
+        list.iter()
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "kind": e.kind.as_str(),
+                    "http_exchange_id": e.http_exchange_id,
+                    "caption": e.caption,
+                    "origin": e.origin.as_str(),
+                    "created_at": e.created_at,
+                })
+            })
+            .collect(),
+    )
+}
+
+fn observation_json(o: &Observation) -> Value {
+    json!({
+        "id": o.id,
+        "title": o.title,
+        "vuln_class": o.vuln_class,
+        "location": location(&o.location),
+        "severity": o.severity.map(|s| s.as_str()),
+        "confidence": o.confidence.map(|c| c.as_str()),
+        "detail": o.detail,
+        "status": o.status.as_str(),
+        "finding_id": o.finding_id,
+        "origin": o.origin.as_str(),
+        "trusted": o.trusted,
+        "created_at": o.created_at,
+    })
+}
+
+fn observations(project: &Project, query: &Query) -> Reply {
+    let all = query.flag("all")?.unwrap_or(false);
+    let list: Vec<Value> = project
+        .observations()?
+        .iter()
+        .filter(|o| all || o.status == ObservationStatus::New)
+        .map(observation_json)
+        .collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn finding_json(f: &Finding) -> Value {
+    json!({
+        "id": f.id,
+        "title": f.title,
+        "vuln_class": f.vuln_class,
+        "location": location(&f.location),
+        "severity": f.severity.as_str(),
+        "description": f.description,
+        "remediation": f.remediation,
+        "status": f.status.as_str(),
+        "origin": f.origin.as_str(),
+        "trusted": f.trusted,
+        "created_at": f.created_at,
+        "updated_at": f.updated_at,
+    })
+}
+
+fn findings(project: &Project) -> Reply {
+    let list: Vec<Value> = project.findings()?.iter().map(finding_json).collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn finding(project: &Project, id: &str) -> Reply {
+    let f = project.finding(id)?;
+    let mut value = finding_json(&f);
+    value["evidence"] = evidence(&project.finding_evidence(id)?);
+    Ok(json_response(&value))
+}
+
+fn rules(project: &Project) -> Reply {
+    let list: Vec<Value> = project
+        .rules()?
+        .iter()
+        .map(|r| {
+            json!({
+                "id": r.id,
+                "effect": r.effect.as_str(),
+                "target_kind": r.target_kind.as_str(),
+                "target": r.target,
+                "operations": operations(&r.operations),
+                "window_start": r.window_start,
+                "window_end": r.window_end,
+                "rate_limit_rps": r.rate_limit_rps,
+                "status": r.status.as_str(),
+            })
+        })
+        .collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn assets(project: &Project) -> Reply {
+    let list: Vec<Value> = project
+        .assets()?
+        .iter()
+        .map(|a| {
+            json!({
+                "id": a.id,
+                "kind": a.kind.as_str(),
+                "value": a.value,
+                "origin": a.origin.as_str(),
+                "trusted": a.trusted,
+                "status": a.status.as_str(),
+            })
+        })
+        .collect();
+    Ok(json_response(&Value::Array(list)))
+}
+
+fn audit(project: &Project) -> Reply {
+    let value = match project.verify_audit()? {
+        AuditStatus::Intact {
+            entries,
+            uncommitted,
+        } => json!({ "status": "intact", "entries": entries, "uncommitted": uncommitted }),
+        AuditStatus::Broken { line, reason } => {
+            json!({ "status": "broken", "line": line, "reason": reason })
+        }
+        AuditStatus::Truncated { anchored, found } => {
+            json!({ "status": "truncated", "anchored": anchored, "found": found })
+        }
+    };
+    Ok(json_response(&value))
+}
+
+/// Opens `url` in the default browser, passing it as one argument.
+pub(crate) fn open_browser(url: &str) -> io::Result<()> {
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("rundll32");
+        c.arg("url.dll,FileProtocolHandler");
+        c
+    } else if cfg!(target_os = "macos") {
+        std::process::Command::new("open")
+    } else {
+        std::process::Command::new("xdg-open")
+    };
+    command.arg(url).spawn().map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_compares_whole_strings() {
+        assert!(same("abc", "abc"));
+        assert!(!same("abc", "abd"));
+        assert!(!same("abc", "abcd"));
+        assert!(!same("", "a"));
+    }
+}

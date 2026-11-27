@@ -3071,9 +3071,14 @@ dependencies = [
 name = "tandemsec"
 version = "0.0.0"
 dependencies = [
+ "bytes",
  "clap",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
  "keyring",
  "ratatui",
+ "ring",
  "serde_json",
  "tandem-agent",
  "tandem-model",
@@ -3082,6 +3087,7 @@ dependencies = [
  "tandem-report",
  "time",
  "tokio",
+ "url",
  "zip",
 ]
 

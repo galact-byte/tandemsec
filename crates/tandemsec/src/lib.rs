@@ -8,6 +8,7 @@ mod agent;
 mod keys;
 mod outbound;
 pub mod tui;
+pub mod web;
 
 use std::ffi::OsString;
 use std::io::{BufRead, IsTerminal, Write};
@@ -163,6 +164,18 @@ enum Command {
     Ca,
     /// Open the terminal UI
     Tui,
+    /// Serve the local web interface on 127.0.0.1
+    Web {
+        /// Port to listen on; 0 picks a free one
+        #[arg(long, default_value_t = 8898)]
+        port: u16,
+        /// Stop after this many seconds [default: run until Ctrl+C]
+        #[arg(long)]
+        seconds: Option<u64>,
+        /// Print the link without opening a browser
+        #[arg(long)]
+        no_open: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -470,7 +483,45 @@ where
             Ok(())
         }
         Command::Tui => tui::run(&data),
+        Command::Web {
+            port,
+            seconds,
+            no_open,
+        } => web_cmd(&data, port, seconds, no_open, out),
     }
+}
+
+fn web_cmd(
+    data: &Path,
+    port: u16,
+    seconds: Option<u64>,
+    no_open: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    Workspace::open(data)?;
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let server = web::WebServer::start(listener, data.to_owned(), web::new_token())?;
+    let url = server.url();
+    writeln!(out, "web interface: {url}")?;
+    writeln!(
+        out,
+        "the link carries this run's access token; do not share it"
+    )?;
+    if !no_open && let Err(e) = web::open_browser(&url) {
+        writeln!(out, "could not open a browser ({e}); open the link by hand")?;
+    }
+    out.flush()?;
+    match seconds {
+        Some(s) => std::thread::sleep(Duration::from_secs(s)),
+        None => {
+            writeln!(out, "press Ctrl+C to stop")?;
+            out.flush()?;
+            runtime()?.block_on(tokio::signal::ctrl_c())?;
+        }
+    }
+    server.shutdown();
+    writeln!(out, "stopped")?;
+    Ok(())
 }
 
 fn data_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
@@ -836,7 +887,7 @@ pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
         .build()?)
 }
 
-fn upstream(insecure: bool) -> UpstreamTls {
+pub(crate) fn upstream(insecure: bool) -> UpstreamTls {
     if insecure {
         UpstreamTls::AcceptInvalid
     } else {

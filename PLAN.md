@@ -457,7 +457,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 - 外发网关：可逆脱敏、预览、审批、累计量限制、审计。（库层与 `tandemsec outbound` 命令已实现，见 ADR 0006；`outbound send` 已接入模型客户端；脱敏映射加密存储见 ADR 0009）
 - AI 分析结果写入共享项目状态，人工可修正。
 - 报告模板第二档：AI 从样本报告识别结构，转成第一档模板，经人工确认后使用。
-- 本地 Web 界面。
+- 本地 Web 界面。（`tandemsec web` 已实现，见 ADR 0012：只监听 127.0.0.1，访问令牌经 SameSite=Strict cookie 校验，前端为编译进程序的原生 HTML/JS；可浏览流量、Observation、Finding、规则、资产与审计校验结果，提升/驳回 Observation、修改 Finding 状态、按授权范围重放；规则、外发与 Copilot 仍只在命令行操作。）
 - 模型费用统计与预算。（`tandemsec outbound price set|list`、`outbound budget`、`outbound usage` 已实现，见 ADR 0011：按人工登记的单价记录每次调用的 token 与费用，预算用完后外发网关拒绝发往已定价模型的请求，外部未定价模型在设了预算时一律拒绝；Agent 循环共用同一调用入口。）
 
 验收：关闭 AI 时 M1 功能不受影响；外发级别为“严格”时没有任何项目数据发往外部模型（以审计日志与网络监测验证）。

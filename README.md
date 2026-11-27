@@ -136,7 +136,16 @@ tandemsec agent reject -p demo <提议id> --reason "不需要"
 
 需要先把自主级别设为 `copilot`；`manual` 下 `agent ask` 直接报错，不向模型发送任何内容。每一轮把启用的授权规则、`--exchange` 指定的流量（以及本会话提议产生的流量）和之前各轮的问答作为不可信数据交给模型，经与 `outbound send` 相同的预览、审批与放行流程发出；外部服务在受控级别下同样需要 `--approve`。模型回复里提出的请求只记为待确认的提议，不会自动发送；它给出的分析记为来源为 AI 的 Observation，需要人工提升才会成为 Finding。`approve` 把提议交给重放发送，按 `active_scan` 授权判定，范围外的请求被拦截并记录，提议记为失败；每条提议只能批准或驳回一次。执行结果会在下一轮带给模型。提问、流量和以往提议里出现的 URL 会先在本地按 `active_scan` 判定是否在范围内，结果随问题一起发给模型，避免模型因主机名被脱敏而误判范围；真正发送时仍会重新判定。设计说明见 [ADR 0010](docs/adr/0010-copilot-agent-loop.md)。
 
-**9. 项目结束后释放空间**
+**9. Web 界面**
+
+```sh
+tandemsec web                 # 在 127.0.0.1:8898 启动并打开浏览器
+tandemsec web --port 0 --no-open   # 自动选端口，只打印链接
+```
+
+终端里打印的链接带本次运行的访问令牌，不要分享；程序退出后令牌失效。界面可以浏览流量、Observation、Finding、授权规则、资产和审计日志校验结果，并可以提升或驳回 Observation、修改 Finding 状态（都需要填写理由）、重放流量（仍按授权范围检查）。授权规则、外发设置和 Copilot 在界面里不能修改，仍用命令行。设计说明见 [ADR 0012](docs/adr/0012-web-interface.md)。
+
+**10. 项目结束后释放空间**
 
 ```sh
 tandemsec project archive -p demo --reason "测试结束"          # 归档后项目只读
@@ -158,7 +167,7 @@ cargo test --workspace --locked
 
 | 目录 | 内容 |
 |---|---|
-| `crates/tandemsec` | 命令行与终端界面 |
+| `crates/tandemsec` | 命令行、终端界面与本地 Web 界面 |
 | `crates/tandem-project` | 项目数据、授权判定、流量与工具结果导入、审计日志 |
 | `crates/tandem-proxy` | 录制用 HTTPS 代理与重放 |
 | `crates/tandem-model` | 模型客户端（只发送外发网关放行的内容） |

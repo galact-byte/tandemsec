@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>tandemsec</title>
+<link rel="stylesheet" href="app.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+<header class="bar">
+  <span class="brand">tandemsec</span>
+  <label class="project-pick">
+    <span>Project</span>
+    <select id="project" aria-label="Project"></select>
+  </label>
+  <span id="project-meta" class="meta"></span>
+</header>
+<div class="shell">
+  <nav class="side" aria-label="Sections">
+    <a href="#traffic" data-view="traffic">Traffic</a>
+    <a href="#observations" data-view="observations">Observations</a>
+    <a href="#findings" data-view="findings">Findings</a>
+    <a href="#rules" data-view="rules">Scope rules</a>
+    <a href="#assets" data-view="assets">Assets</a>
+    <a href="#audit" data-view="audit">Audit log</a>
+  </nav>
+  <main id="main" tabindex="-1">
+    <div id="status" class="status" role="status" aria-live="polite"></div>
+    <section id="view"></section>
+  </main>
+</div>
+<dialog id="ask">
+  <form method="dialog" id="ask-form">
+    <h2 id="ask-title"></h2>
+    <p id="ask-text" class="muted"></p>
+    <label id="ask-choice-label" class="field" hidden>
+      <span>New status</span>
+      <select id="ask-choice"></select>
+    </label>
+    <label class="field">
+      <span>Reason (kept in the audit log)</span>
+      <textarea id="ask-reason" rows="3" required></textarea>
+    </label>
+    <div class="actions">
+      <button type="button" id="ask-cancel" class="secondary">Cancel</button>
+      <button type="submit" id="ask-ok" class="primary">Confirm</button>
+    </div>
+  </form>
+</dialog>
+</body>
+</html>
