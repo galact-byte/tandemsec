@@ -20,7 +20,7 @@ function el(tag, attrs, ...children) {
     else if (key.startsWith("on")) node.addEventListener(key.slice(2), value);
     else node.setAttribute(key, value === true ? "" : String(value));
   }
-  for (const child of children.flat()) {
+  for (const child of children.flat(Infinity)) {
     if (child === null || child === undefined) continue;
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
@@ -105,8 +105,9 @@ function kv(pairs) {
     .map(([k, v]) => [el("dt", { text: k }), el("dd", {}, v)]));
 }
 
-function headersText(headers) {
-  return (headers || []).map(([name, value]) => `${name}: ${value}`).join("\n");
+function headersBlock(headers) {
+  if (!headers || headers.length === 0) return el("p", { class: "muted", text: "(no headers)" });
+  return el("pre", { text: headers.map(([name, value]) => `${name}: ${value}`).join("\n") });
 }
 
 function bodyBlock(body) {
@@ -316,9 +317,9 @@ async function exchangeDetail(box, id, reload) {
         ["Source", `${e.source} / ${e.origin}`],
         ["Note", e.origin_detail],
       ]),
-      el("h2", { text: "Request headers" }), el("pre", { text: headersText(e.request_headers) }),
+      el("h2", { text: "Request headers" }), headersBlock(e.request_headers),
       el("h2", { text: "Request body" }), bodyBlock(e.request_body),
-      el("h2", { text: "Response headers" }), el("pre", { text: headersText(e.response_headers) }),
+      el("h2", { text: "Response headers" }), headersBlock(e.response_headers),
       el("h2", { text: "Response body" }), bodyBlock(e.response_body));
   } catch (err) {
     box.replaceChildren(el("p", { class: "muted", text: err.message }));
@@ -354,7 +355,7 @@ function observationDetail(box, o, reload) {
     ["Source", originText(o.origin, o.trusted)],
     ...locationPairs(o.location),
     ["Created", time(o.created_at)],
-  ]), o.detail ? [el("h2", { text: "Detail" }), el("pre", { text: o.detail })] : []);
+  ]), ...(o.detail ? [el("h2", { text: "Detail" }), el("pre", { text: o.detail })] : []));
 }
 
 async function findingDetail(box, id, reload) {
@@ -382,8 +383,8 @@ async function findingDetail(box, id, reload) {
         ...locationPairs(f.location),
         ["Updated", time(f.updated_at)],
       ]),
-      f.description ? [el("h2", { text: "Description" }), el("pre", { text: f.description })] : [],
-      f.remediation ? [el("h2", { text: "Remediation" }), el("pre", { text: f.remediation })] : [],
+      ...(f.description ? [el("h2", { text: "Description" }), el("pre", { text: f.description })] : []),
+      ...(f.remediation ? [el("h2", { text: "Remediation" }), el("pre", { text: f.remediation })] : []),
       el("h2", { text: `Evidence (${f.evidence.length})` }),
       f.evidence.length === 0 ? el("p", { class: "muted", text: "No evidence attached." })
         : el("ul", {}, f.evidence.map((ev) => el("li", {}, `${ev.kind}: ${ev.caption || ev.http_exchange_id || ev.id}`))));
