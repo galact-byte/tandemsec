@@ -1,4 +1,6 @@
-use std::io::{Cursor, Read, Write};
+mod common;
+
+use common::{document_xml, docx, p};
 
 use serde_json::{Value, json};
 use tandem_project::{
@@ -7,7 +9,6 @@ use tandem_project::{
     Workspace,
 };
 use tandem_report::{Error, render_report, report_data};
-use zip::write::SimpleFileOptions;
 
 /// Workspace under the system temp dir, removed on drop. Declare before any `Project`.
 struct TempRoot(std::path::PathBuf);
@@ -317,53 +318,6 @@ fn long_or_binary_bodies_are_cut_for_the_report() {
 
 // ------------------------------------------------------------------ rendering
 
-const W_NS: &str = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
-
-fn p(text: &str) -> String {
-    format!(r#"<w:p><w:r><w:t xml:space="preserve">{text}</w:t></w:r></w:p>"#)
-}
-
-fn docx(body: &str) -> Vec<u8> {
-    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
-    let opts = SimpleFileOptions::default();
-    let parts = [
-        (
-            "[Content_Types].xml",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>"#.to_owned(),
-        ),
-        (
-            "_rels/.rels",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/></Relationships>"#.to_owned(),
-        ),
-        (
-            "word/_rels/document.xml.rels",
-            r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"></Relationships>"#.to_owned(),
-        ),
-        (
-            "word/document.xml",
-            format!(
-                r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="{W_NS}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>{body}</w:body></w:document>"#
-            ),
-        ),
-    ];
-    for (name, content) in parts {
-        zip.start_file(name, opts).unwrap();
-        zip.write_all(content.as_bytes()).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
-}
-
-fn document_xml(docx: &[u8]) -> String {
-    let mut archive = zip::ZipArchive::new(Cursor::new(docx)).unwrap();
-    let mut s = String::new();
-    archive
-        .by_name("word/document.xml")
-        .unwrap()
-        .read_to_string(&mut s)
-        .unwrap();
-    s
-}
-
 #[test]
 fn renders_a_template_with_findings_and_screenshots() {
     let root = TempRoot::new();
@@ -411,4 +365,65 @@ fn unknown_template_fields_are_reported_not_silently_blank() {
     let err = render_report(&p_, &docx(&p("{{project.owner}}")), "2026-11-26").unwrap_err();
     assert!(matches!(err, Error::Render(_)), "{err:?}");
     assert!(err.to_string().contains("project.owner"), "{err}");
+}
+
+/// Field paths of `v`; a list contributes the paths of its first item.
+fn paths(v: &Value, prefix: &str, out: &mut Vec<String>) {
+    match v {
+        Value::Object(map) => {
+            for (k, v) in map {
+                let path = format!("{prefix}{k}");
+                out.push(path.clone());
+                paths(v, &format!("{path}."), out);
+            }
+        }
+        Value::Array(items) => {
+            if let Some(first) = items.first() {
+                paths(first, prefix, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn the_example_data_has_exactly_the_fields_a_real_report_has() {
+    let root = TempRoot::new();
+    let mut p_ = root.project();
+    let ev = vec![NewEvidence::Content {
+        kind: EvidenceKind::Screenshot,
+        bytes: fake_png(4, 4),
+        media_type: Some("image/png".into()),
+        caption: Some("弹窗".into()),
+    }];
+    finding(
+        &mut p_,
+        observation("反射型 XSS", "CWE-79", Severity::Medium, ev),
+        FindingStatus::Confirmed,
+    );
+    let (mut real, mut example) = (Vec::new(), Vec::new());
+    paths(&report_data(&p_, "2026-11-26").unwrap().data, "", &mut real);
+    paths(&tandem_report::example_report().data, "", &mut example);
+    real.sort();
+    example.sort();
+    assert_eq!(example, real);
+}
+
+#[test]
+fn a_draft_template_is_refused_until_accepted() {
+    let root = TempRoot::new();
+    let p_ = root.project();
+    let draft = tandem_docx::set_custom_property(
+        &docx(&p("{{project.name}}")),
+        tandem_report::STATUS_PROPERTY,
+        Some("draft"),
+    )
+    .unwrap();
+    let err = render_report(&p_, &draft, "2026-11-26").unwrap_err();
+    assert!(matches!(err, Error::DraftTemplate), "{err:?}");
+    assert!(err.to_string().contains("report accept"), "{err}");
+
+    let accepted = tandem_report::accept_template(&draft).unwrap();
+    let xml = document_xml(&render_report(&p_, &accepted, "2026-11-26").unwrap());
+    assert!(xml.contains("靶场演练"), "{xml}");
 }

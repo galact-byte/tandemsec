@@ -5,6 +5,13 @@
 //!
 //! Only findings a person has confirmed are reported (PLAN §10.2).
 
+mod learn;
+
+pub use learn::{
+    STATUS_PROPERTY, accept_template, draft_template, example_report, is_draft, learn_messages,
+    parse_edits,
+};
+
 use std::cmp::Reverse;
 use std::collections::HashMap;
 
@@ -20,6 +27,14 @@ pub enum Error {
     Project(#[from] tandem_project::Error),
     #[error("report template: {0}")]
     Render(#[from] tandem_docx::RenderError),
+    #[error("report template: {0}")]
+    Edit(#[from] tandem_docx::EditError),
+    #[error("report template learning: {0}")]
+    Learn(String),
+    #[error("the template is a draft; review it, then run `tandemsec report accept`")]
+    DraftTemplate,
+    #[error("the template is not a draft")]
+    NotDraft,
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -42,6 +57,9 @@ const REPORTED: [FindingStatus; 3] = [
 const TEXT_LIMIT: usize = 4096;
 
 pub fn render_report(project: &Project, template: &[u8], report_date: &str) -> Result<Vec<u8>> {
+    if learn::is_draft(template)? {
+        return Err(Error::DraftTemplate);
+    }
     let report = report_data(project, report_date)?;
     Ok(tandem_docx::render(template, &report.data, &report.images)?)
 }
