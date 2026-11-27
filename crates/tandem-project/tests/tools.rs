@@ -114,7 +114,7 @@ fn nuclei_jsonl_results_become_tool_observations() {
     assert_eq!(log4j.origin, Actor::Tool);
     assert!(!log4j.trusted);
     assert_eq!(log4j.status, ObservationStatus::New);
-    let loc = log4j.location.as_ref().unwrap();
+    let loc = log4j.location.as_ref().unwrap().as_http().unwrap();
     assert_eq!(loc.url, "https://shop.example.com/api/login");
     let detail = log4j.detail.as_deref().unwrap();
     assert!(detail.contains("Log4j JNDI lookup"), "{detail}");
@@ -226,7 +226,7 @@ fn httpx_records_add_web_assets_and_an_info_observation() {
     assert_eq!(obs.vuln_class, None, "recon output is never deduplicated");
     assert!(obs.title.contains("200"), "{}", obs.title);
     assert_eq!(
-        obs.location.as_ref().unwrap().url,
+        obs.location.as_ref().unwrap().as_http().unwrap().url,
         "https://shop.example.com:8443/"
     );
     let detail = obs.detail.as_deref().unwrap();
@@ -278,7 +278,7 @@ fn nmap_xml_open_ports_become_observations() {
         (AssetKind::Host, "203.0.113.10".into())
     );
     assert_eq!(
-        obs[2].location.as_ref().unwrap().url,
+        obs[2].location.as_ref().unwrap().as_http().unwrap().url,
         "https://shop.example.com/"
     );
     let raw = String::from_utf8(raw_evidence(&p, &ssh.id)).unwrap();
@@ -345,7 +345,7 @@ fn dddd_next_reports_cover_fingerprints_and_findings() {
     let spring = &obs[2];
     assert_eq!(spring.vuln_class.as_deref(), Some("CVE-2022-22965"));
     assert_eq!(
-        spring.location.as_ref().unwrap().url,
+        spring.location.as_ref().unwrap().as_http().unwrap().url,
         "https://shop.example.com:8443/app"
     );
 }

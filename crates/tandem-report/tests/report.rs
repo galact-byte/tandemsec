@@ -92,12 +92,15 @@ fn observation(
         title: title.into(),
         asset_id: None,
         vuln_class: Some(class.into()),
-        location: Some(HttpLocation {
-            url: format!("https://shop.example.com/{class}"),
-            method: Some("GET".into()),
-            parameter: Some("q".into()),
-            http_exchange_id: None,
-        }),
+        location: Some(
+            HttpLocation {
+                url: format!("https://shop.example.com/{class}"),
+                method: Some("GET".into()),
+                parameter: Some("q".into()),
+                http_exchange_id: None,
+            }
+            .into(),
+        ),
         severity: Some(severity),
         confidence: Some(Confidence::High),
         detail: Some("detail".into()),

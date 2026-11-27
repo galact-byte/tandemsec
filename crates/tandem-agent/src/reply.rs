@@ -146,12 +146,15 @@ fn observation(entry: &Value) -> Checked<NewObservation> {
             {
                 return Err(format!("method {m:?} is not an HTTP method"));
             }
-            Some(HttpLocation {
-                url,
-                method,
-                parameter: text(obj, "parameter")?,
-                http_exchange_id: None,
-            })
+            Some(
+                HttpLocation {
+                    url,
+                    method,
+                    parameter: text(obj, "parameter")?,
+                    http_exchange_id: None,
+                }
+                .into(),
+            )
         }
     };
     Ok(NewObservation {

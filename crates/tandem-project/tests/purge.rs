@@ -42,12 +42,15 @@ fn finding(p: &mut Project, param: &str, exchange_id: &str, status: FindingStatu
             title: format!("XSS in {param}"),
             asset_id: None,
             vuln_class: Some("CWE-79".into()),
-            location: Some(HttpLocation {
-                url: "https://shop.example.com/search".into(),
-                method: Some("post".into()),
-                parameter: Some(param.into()),
-                http_exchange_id: None,
-            }),
+            location: Some(
+                HttpLocation {
+                    url: "https://shop.example.com/search".into(),
+                    method: Some("post".into()),
+                    parameter: Some(param.into()),
+                    http_exchange_id: None,
+                }
+                .into(),
+            ),
             severity: None,
             confidence: None,
             detail: None,

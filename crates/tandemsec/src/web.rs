@@ -27,7 +27,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use tandem_project::{
     Actor, AuditStatus, BodyRef, Error as ProjectError, Evidence, Exchange, ExchangeFilter,
-    Finding, FindingStatus, HttpLocation, Observation, ObservationStatus, Project, Workspace,
+    Finding, FindingStatus, Location, Observation, ObservationStatus, Project, Workspace,
 };
 use tandem_proxy::{ProxyError, ReplayOptions, ReplayRequest};
 use tokio::sync::oneshot;
@@ -661,10 +661,20 @@ fn proxy_fail(e: ProxyError) -> Fail {
     }
 }
 
-fn location(l: &Option<HttpLocation>) -> Value {
+fn location(l: &Option<Location>) -> Value {
     match l {
         None => Value::Null,
-        Some(l) => json!({
+        Some(Location::Code(l)) => json!({
+            "kind": "code",
+            "repository_id": l.repository_id,
+            "file_path": l.file_path,
+            "start_line": l.start_line,
+            "start_column": l.start_column,
+            "end_line": l.end_line,
+            "end_column": l.end_column,
+        }),
+        Some(Location::Http(l)) => json!({
+            "kind": "http",
             "url": l.url,
             "method": l.method,
             "parameter": l.parameter,

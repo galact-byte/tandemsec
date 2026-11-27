@@ -46,7 +46,7 @@ fn xss(origin: Actor, url: &str) -> NewObservation {
         title: "Reflected XSS in q".into(),
         asset_id: None,
         vuln_class: Some("CWE-79".into()),
-        location: Some(location(url, "q")),
+        location: Some(location(url, "q").into()),
         severity: Some(Severity::Medium),
         confidence: Some(Confidence::High),
         detail: Some("payload echoed unescaped".into()),
@@ -83,6 +83,7 @@ fn tool_observations_start_new_and_untrusted() {
     assert_eq!(obs.confidence, Some(Confidence::High));
     assert_eq!(obs.finding_id, None);
     let loc = obs.location.unwrap();
+    let loc = loc.as_http().unwrap();
     assert_eq!(loc.method.as_deref(), Some("GET"));
     assert_eq!(p.observations().unwrap().len(), 1);
     assert!(p.findings().unwrap().is_empty());
@@ -173,7 +174,7 @@ fn same_key_observations_join_the_existing_finding() {
 
     // Another parameter is another location, so it stays a separate observation.
     let mut other = xss(Actor::Tool, "https://shop.example.com/search");
-    other.location = Some(location("https://shop.example.com/search", "sort"));
+    other.location = Some(location("https://shop.example.com/search", "sort").into());
     assert_eq!(p.add_observation(other).unwrap().finding_id, None);
 }
 

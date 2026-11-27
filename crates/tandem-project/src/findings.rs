@@ -10,22 +10,25 @@ use rusqlite::{Connection, OptionalExtension, Row};
 
 use crate::error::{Error, Result, invalid};
 use crate::model::{
-    Actor, Confidence, Evidence, EvidenceKind, FieldWrite, Finding, FindingField, FindingStatus,
-    HttpLocation, NewEvidence, NewObservation, Observation, ObservationAdded, ObservationStatus,
-    Severity,
+    Actor, CodeLocation, Confidence, Evidence, EvidenceKind, FieldWrite, Finding, FindingField,
+    FindingStatus, HttpLocation, Location, NewEvidence, NewObservation, Observation,
+    ObservationAdded, ObservationStatus, Severity,
 };
 use crate::project::{Project, new_id, now_ms, record_change};
+use crate::repository::{PreparedCode, prepare_code_location};
 use crate::target::parse_web_url;
 use crate::traffic::{len_i64, sha256_hex, write_blob};
 
 const OBSERVATION_SELECT: &str = "SELECT o.id, o.title, o.asset_id, o.vuln_class, o.severity,
        o.confidence, o.detail, o.status, o.finding_id, o.origin, o.trust, o.created_at,
-       o.updated_at, l.url, l.method, l.parameter, l.http_exchange_id
+       o.updated_at, l.kind, l.url, l.method, l.parameter, l.http_exchange_id,
+       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column
      FROM observation o LEFT JOIN location l ON l.id = o.location_id";
 
 const FINDING_SELECT: &str = "SELECT f.id, f.asset_id, f.vuln_class, f.dedup_key, f.title,
        f.severity, f.description, f.remediation, f.status, f.origin, f.trust, f.created_at,
-       f.updated_at, l.url, l.method, l.parameter, l.http_exchange_id
+       f.updated_at, l.kind, l.url, l.method, l.parameter, l.http_exchange_id,
+       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column
      FROM finding f LEFT JOIN location l ON l.id = f.location_id";
 
 impl Project {
@@ -431,16 +434,52 @@ struct Promotable {
     location_key: Option<String>,
 }
 
-struct PreparedLocation {
+enum PreparedLocation {
+    Http(PreparedHttp),
+    Code(PreparedCode),
+}
+
+impl PreparedLocation {
+    /// The location part of the dedup key.
+    fn key(&self) -> &str {
+        match self {
+            Self::Http(l) => &l.key,
+            Self::Code(l) => &l.key,
+        }
+    }
+
+    fn exchange(&self) -> Option<&str> {
+        match self {
+            Self::Http(l) => l.exchange.as_deref(),
+            Self::Code(_) => None,
+        }
+    }
+}
+
+struct PreparedHttp {
     url: String,
     method: Option<String>,
     parameter: Option<String>,
     exchange: Option<String>,
-    /// The location part of the dedup key.
     key: String,
 }
 
-fn prepare_location(location: &HttpLocation) -> Result<PreparedLocation> {
+/// `dir` is the blob directory; snapshots live next to it.
+fn prepare_location(
+    conn: &Connection,
+    dir: &Path,
+    location: &Location,
+) -> Result<PreparedLocation> {
+    match location {
+        Location::Http(l) => prepare_http_location(l).map(PreparedLocation::Http),
+        Location::Code(l) => {
+            let project_dir = dir.parent().unwrap_or(dir);
+            prepare_code_location(conn, project_dir, l).map(PreparedLocation::Code)
+        }
+    }
+}
+
+fn prepare_http_location(location: &HttpLocation) -> Result<PreparedHttp> {
     let mut url = parse_web_url("location url", &location.url)?;
     // The query varies between requests to one endpoint; `parameter` names the input.
     url.set_query(None);
@@ -456,7 +495,7 @@ fn prepare_location(location: &HttpLocation) -> Result<PreparedLocation> {
         parameter.as_deref().unwrap_or_default(),
     ])
     .to_string();
-    Ok(PreparedLocation {
+    Ok(PreparedHttp {
         url: url.into(),
         method,
         parameter,
@@ -477,11 +516,15 @@ pub(crate) fn insert_observation(
         .as_deref()
         .map(normalize_vuln_class)
         .transpose()?;
-    let location = new.location.as_ref().map(prepare_location).transpose()?;
+    let location = new
+        .location
+        .as_ref()
+        .map(|l| prepare_location(conn, dir, l))
+        .transpose()?;
     if let Some(asset) = &new.asset_id {
         ensure_exists(conn, "asset", "asset", asset)?;
     }
-    if let Some(exchange) = location.as_ref().and_then(|l| l.exchange.as_deref()) {
+    if let Some(exchange) = location.as_ref().and_then(PreparedLocation::exchange) {
         ensure_exists(conn, "http_exchange", "http exchange", exchange)?;
     }
     let mut hashes = Vec::with_capacity(new.evidence.len());
@@ -617,21 +660,43 @@ fn insert_location(
     now: i64,
 ) -> Result<String> {
     let id = new_id();
-    conn.execute(
-        "INSERT INTO location
-           (id, kind, asset_id, url, method, parameter, http_exchange_id, dedup_key, created_at)
-         VALUES (?1, 'http', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        rusqlite::params![
-            &id,
-            asset_id,
-            &location.url,
-            &location.method,
-            &location.parameter,
-            &location.exchange,
-            &location.key,
-            now,
-        ],
-    )?;
+    match location {
+        PreparedLocation::Http(l) => conn.execute(
+            "INSERT INTO location
+               (id, kind, asset_id, url, method, parameter, http_exchange_id, dedup_key,
+                created_at)
+             VALUES (?1, 'http', ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                &id,
+                asset_id,
+                &l.url,
+                &l.method,
+                &l.parameter,
+                &l.exchange,
+                &l.key,
+                now,
+            ],
+        )?,
+        PreparedLocation::Code(l) => conn.execute(
+            "INSERT INTO location
+               (id, kind, asset_id, repository_id, commit_hash, file_path, start_line,
+                start_column, end_line, end_column, dedup_key, created_at)
+             VALUES (?1, 'code', ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![
+                &id,
+                asset_id,
+                &l.repository_id,
+                &l.commit_hash,
+                &l.file_path,
+                l.start_line,
+                l.start_column,
+                l.end_line,
+                l.end_column,
+                &l.key,
+                now,
+            ],
+        )?,
+    };
     Ok(id)
 }
 
@@ -655,7 +720,7 @@ fn normalize_vuln_class(input: &str) -> Result<String> {
 }
 
 fn dedup_key(asset: Option<&str>, class: &str, location: Option<&PreparedLocation>) -> String {
-    key_of(asset, class, location.map(|l| l.key.as_str()))
+    key_of(asset, class, location.map(PreparedLocation::key))
 }
 
 fn key_of(asset: Option<&str>, class: &str, location_key: Option<&str>) -> String {
@@ -728,7 +793,12 @@ fn attach_evidence(
 }
 
 /// `table` is always a literal from this module.
-fn ensure_exists(conn: &Connection, table: &str, kind: &'static str, id: &str) -> Result<()> {
+pub(crate) fn ensure_exists(
+    conn: &Connection,
+    table: &str,
+    kind: &'static str,
+    id: &str,
+) -> Result<()> {
     conn.query_row(
         &format!("SELECT 1 FROM {table} WHERE id = ?1"),
         [id],
@@ -758,15 +828,25 @@ fn trust(origin: Actor) -> &'static str {
     }
 }
 
-fn read_location(row: &Row<'_>, first: usize) -> Result<Option<HttpLocation>> {
-    let url: Option<String> = row.get(first)?;
-    Ok(match url {
-        Some(url) => Some(HttpLocation {
-            url,
-            method: row.get(first + 1)?,
-            parameter: row.get(first + 2)?,
-            http_exchange_id: row.get(first + 3)?,
-        }),
+/// Reads `l.kind` and the ten location columns that follow it.
+fn read_location(row: &Row<'_>, first: usize) -> Result<Option<Location>> {
+    let kind: Option<String> = row.get(first)?;
+    Ok(match kind.as_deref() {
+        Some("http") => Some(Location::Http(HttpLocation {
+            url: row.get(first + 1)?,
+            method: row.get(first + 2)?,
+            parameter: row.get(first + 3)?,
+            http_exchange_id: row.get(first + 4)?,
+        })),
+        Some("code") => Some(Location::Code(CodeLocation {
+            repository_id: row.get(first + 5)?,
+            file_path: row.get(first + 6)?,
+            start_line: row.get(first + 7)?,
+            start_column: row.get(first + 8)?,
+            end_line: row.get(first + 9)?,
+            end_column: row.get(first + 10)?,
+        })),
+        Some(other) => return Err(invalid("location kind", other, "unknown")),
         None => None,
     })
 }

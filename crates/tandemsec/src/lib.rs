@@ -25,9 +25,9 @@ use outbound::{OutboundCmd, outbound_cmd};
 use report::{ReportCmd, report_cmd};
 use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
-    FindingField, FindingStatus, HttpLocation, NewAsset, NewEvidence, NewObservation, NewProject,
-    NewRule, ObservationStatus, Operation, Operations, Project, RuleEffect, Scenario, Severity,
-    TargetKind, ToolFormat, Workspace,
+    FindingField, FindingStatus, HttpLocation, Location, NewAsset, NewEvidence, NewObservation,
+    NewProject, NewRepository, NewRule, ObservationStatus, Operation, Operations, Project,
+    RuleEffect, Scenario, Severity, TargetKind, ToolFormat, Workspace,
 };
 use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
 
@@ -73,6 +73,9 @@ enum Command {
     /// Assets
     #[command(subcommand)]
     Asset(AssetCmd),
+    /// Source code snapshots for white-box review
+    #[command(subcommand)]
+    Repo(RepoCmd),
     /// Import a HAR file or structured tool output
     Import {
         #[command(flatten)]
@@ -273,6 +276,30 @@ enum AssetCmd {
 }
 
 #[derive(Subcommand)]
+enum RepoCmd {
+    /// Copy a source tree into a read-only snapshot inside the project
+    Import {
+        #[command(flatten)]
+        sel: Sel,
+        /// Directory to copy (only read; .git and links are skipped)
+        source: PathBuf,
+        /// Display name (defaults to the directory name)
+        #[arg(long)]
+        name: Option<String>,
+        /// Commit the snapshot was taken at, 7 to 64 hex characters
+        #[arg(long)]
+        commit: Option<String>,
+        /// Asset id the code belongs to
+        #[arg(long)]
+        asset: Option<String>,
+    },
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+}
+
+#[derive(Subcommand)]
 enum ObsCmd {
     /// List new observations (all with --all)
     List {
@@ -430,6 +457,7 @@ where
         Command::Project(cmd) => project_cmd(&data, cmd, out),
         Command::Rule(cmd) => rule_cmd(&data, cmd, out),
         Command::Asset(cmd) => asset_cmd(&data, cmd, out),
+        Command::Repo(cmd) => repo_cmd(&data, cmd, out),
         Command::Import { sel, format, file } => import(&data, &sel, format, &file, out),
         Command::History {
             sel,
@@ -752,6 +780,53 @@ fn asset_cmd(data: &Path, cmd: AssetCmd, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
+fn repo_cmd(data: &Path, cmd: RepoCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        RepoCmd::Import {
+            sel,
+            source,
+            name,
+            commit,
+            asset,
+        } => {
+            let name = name.unwrap_or_else(|| {
+                source
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default()
+            });
+            let imported = open(data, &sel.project)?.import_repository(&NewRepository {
+                name,
+                source,
+                commit_hash: commit,
+                asset_id: asset,
+                origin: Actor::Human,
+            })?;
+            writeln!(
+                out,
+                "imported repository {}: {} file(s), {}, {} skipped entr(ies)",
+                imported.repository.id,
+                imported.files,
+                human_size(imported.bytes),
+                imported.skipped
+            )?;
+        }
+        RepoCmd::List { sel } => {
+            for r in open(data, &sel.project)?.repositories()? {
+                writeln!(
+                    out,
+                    "{}  {:<12} {:<20} {}",
+                    r.id,
+                    r.commit_hash.as_deref().unwrap_or("-"),
+                    clean(&r.name),
+                    r.snapshot_path.display()
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn import(
     data: &Path,
     sel: &Sel,
@@ -977,7 +1052,9 @@ fn obs_cmd(data: &Path, cmd: ObsCmd, out: &mut dyn Write) -> Result<()> {
                     o.severity.map_or("-", |s| s.as_str()),
                     o.origin,
                     clean(&o.title),
-                    o.location.as_ref().map_or(String::new(), |l| clean(&l.url))
+                    o.location
+                        .as_ref()
+                        .map_or(String::new(), |l| clean(&l.label()))
                 )?;
             }
         }
@@ -1003,11 +1080,13 @@ fn obs_cmd(data: &Path, cmd: ObsCmd, out: &mut dyn Write) -> Result<()> {
             for path in &screenshots {
                 evidence.push(screenshot(path)?);
             }
-            let location = url.map(|url| HttpLocation {
-                url,
-                method,
-                parameter: param,
-                http_exchange_id: exchanges.first().cloned(),
+            let location = url.map(|url| {
+                Location::Http(HttpLocation {
+                    url,
+                    method,
+                    parameter: param,
+                    http_exchange_id: exchanges.first().cloned(),
+                })
             });
             let added = open(data, &sel.project)?.add_observation(NewObservation {
                 title,
@@ -1131,8 +1210,8 @@ pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
     writeln!(s, "status:      {}", f.status)?;
     writeln!(s, "severity:    {}", f.severity)?;
     writeln!(s, "class:       {}", clean(&f.vuln_class))?;
-    if let Some(l) = &f.location {
-        writeln!(
+    match &f.location {
+        Some(Location::Http(l)) => writeln!(
             s,
             "location:    {} {}{}",
             clean(l.method.as_deref().unwrap_or("")),
@@ -1140,7 +1219,14 @@ pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
             l.parameter
                 .as_deref()
                 .map_or(String::new(), |p| format!("  parameter: {}", clean(p)))
-        )?;
+        )?,
+        Some(l @ Location::Code(c)) => writeln!(
+            s,
+            "location:    {}  repository: {}",
+            clean(&l.label()),
+            c.repository_id
+        )?,
+        None => {}
     }
     writeln!(s, "origin:      {}", f.origin)?;
     writeln!(

@@ -328,6 +328,10 @@ async function exchangeDetail(box, id, reload) {
 
 function locationPairs(l) {
   if (!l) return [];
+  if (l.kind === "code") {
+    const line = l.start_line ? `:${l.start_line}` : "";
+    return [["File", `${l.file_path}${line}`], ["Repository", l.repository_id]];
+  }
   return [["URL", l.url], ["Method", l.method], ["Parameter", l.parameter]];
 }
 

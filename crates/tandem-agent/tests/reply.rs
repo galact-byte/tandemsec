@@ -36,7 +36,7 @@ fn requests_and_observations_are_read_from_the_json_block() {
     assert_eq!(o.confidence, Some(Confidence::Medium));
     assert_eq!(o.vuln_class.as_deref(), Some("cwe-209"));
     assert_eq!(o.origin, Actor::Ai);
-    let l = o.location.as_ref().unwrap();
+    let l = o.location.as_ref().unwrap().as_http().unwrap();
     assert_eq!(l.url, "https://shop.example.com/login?x=1");
     assert_eq!(l.method.as_deref(), Some("POST"));
     assert_eq!(l.parameter.as_deref(), Some("user"));

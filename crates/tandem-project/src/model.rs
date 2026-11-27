@@ -2,6 +2,7 @@
 //! `CHECK` constraints in `docs/schema/project-v0.sql`.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::str::FromStr;
 
 use crate::error::{Error, invalid};
@@ -477,6 +478,100 @@ pub struct HttpLocation {
     pub http_exchange_id: Option<String>,
 }
 
+/// Where a white-box observation or finding sits (PLAN §9.3): a file inside an
+/// imported repository snapshot. `file_path` is relative to the snapshot root
+/// and uses `/`; lines and columns start at 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeLocation {
+    pub repository_id: String,
+    pub file_path: String,
+    pub start_line: Option<u32>,
+    pub start_column: Option<u32>,
+    pub end_line: Option<u32>,
+    pub end_column: Option<u32>,
+}
+
+/// Black-box and white-box locations share one table (PLAN §9.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Location {
+    Http(HttpLocation),
+    Code(CodeLocation),
+}
+
+impl Location {
+    pub fn as_http(&self) -> Option<&HttpLocation> {
+        match self {
+            Self::Http(l) => Some(l),
+            Self::Code(_) => None,
+        }
+    }
+
+    pub fn as_code(&self) -> Option<&CodeLocation> {
+        match self {
+            Self::Code(l) => Some(l),
+            Self::Http(_) => None,
+        }
+    }
+
+    /// One-line form for lists: the URL, or `path:line`.
+    pub fn label(&self) -> String {
+        match self {
+            Self::Http(l) => l.url.clone(),
+            Self::Code(l) => match l.start_line {
+                Some(line) => format!("{}:{line}", l.file_path),
+                None => l.file_path.clone(),
+            },
+        }
+    }
+}
+
+impl From<HttpLocation> for Location {
+    fn from(l: HttpLocation) -> Self {
+        Self::Http(l)
+    }
+}
+
+impl From<CodeLocation> for Location {
+    fn from(l: CodeLocation) -> Self {
+        Self::Code(l)
+    }
+}
+
+/// A read-only source snapshot copied into the project directory (PLAN §9.1).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeRepository {
+    pub id: String,
+    pub asset_id: Option<String>,
+    pub name: String,
+    /// Absolute path of the snapshot root.
+    pub snapshot_path: PathBuf,
+    pub commit_hash: Option<String>,
+    pub origin: Actor,
+    pub created_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct NewRepository {
+    pub name: String,
+    /// Directory to copy; it is only read.
+    pub source: PathBuf,
+    /// Hex commit id, 7 to 64 characters.
+    pub commit_hash: Option<String>,
+    pub asset_id: Option<String>,
+    pub origin: Actor,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RepositoryImport {
+    pub repository: CodeRepository,
+    /// Regular files copied.
+    pub files: u64,
+    pub bytes: u64,
+    /// Entries that are neither files nor directories (symbolic links,
+    /// junctions, devices); they are never followed.
+    pub skipped: u64,
+}
+
 /// Raw evidence attached to an observation; kept apart from the analysis (PLAN §9.5).
 #[derive(Debug, Clone)]
 pub enum NewEvidence {
@@ -499,7 +594,7 @@ pub struct NewObservation {
     pub asset_id: Option<String>,
     /// `CWE-<n>` (any case) or an internal class. Needed to become a finding.
     pub vuln_class: Option<String>,
-    pub location: Option<HttpLocation>,
+    pub location: Option<Location>,
     pub severity: Option<Severity>,
     pub confidence: Option<Confidence>,
     pub detail: Option<String>,
@@ -521,7 +616,7 @@ pub struct Observation {
     pub title: String,
     pub asset_id: Option<String>,
     pub vuln_class: Option<String>,
-    pub location: Option<HttpLocation>,
+    pub location: Option<Location>,
     pub severity: Option<Severity>,
     pub confidence: Option<Confidence>,
     pub detail: Option<String>,
@@ -538,7 +633,7 @@ pub struct Finding {
     pub id: String,
     pub asset_id: Option<String>,
     pub vuln_class: String,
-    pub location: Option<HttpLocation>,
+    pub location: Option<Location>,
     pub dedup_key: String,
     pub title: String,
     pub severity: Severity,

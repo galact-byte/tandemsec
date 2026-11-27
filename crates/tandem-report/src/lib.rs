@@ -96,7 +96,8 @@ pub fn report_data(project: &Project, report_date: &str) -> Result<Report> {
             .enumerate()
             .map(|(j, e)| evidence_value(project, j + 1, e, &mut images))
             .collect::<Result<Vec<_>>>()?;
-        let loc = f.location.as_ref();
+        // Code locations get their own report fields in M3-E.
+        let loc = f.location.as_ref().and_then(|l| l.as_http());
         list.push(json!({
             "no": i + 1,
             "id": f.id,

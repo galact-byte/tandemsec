@@ -13,6 +13,7 @@ mod project;
 mod purge;
 mod redact;
 mod redaction;
+mod repository;
 mod rules;
 mod storage;
 mod target;
@@ -28,12 +29,13 @@ pub use agent::{
 pub use audit::AuditStatus;
 pub use error::{Error, Result};
 pub use model::{
-    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence,
-    DecidedBy, Evidence, EvidenceKind, Exchange, ExchangeFilter, ExchangeSource, FieldWrite,
-    Finding, FindingField, FindingStatus, HttpLocation, MessageRole, ModelProtocol, NewAsset,
-    NewBody, NewEvidence, NewExchange, NewObservation, NewProject, NewRule, Observation,
-    ObservationAdded, ObservationStatus, Operation, Operations, OutboundDecision, OutboundLevel,
-    ProjectInfo, ProjectStatus, ProposalStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario,
+    Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, CodeLocation,
+    CodeRepository, Confidence, DecidedBy, Evidence, EvidenceKind, Exchange, ExchangeFilter,
+    ExchangeSource, FieldWrite, Finding, FindingField, FindingStatus, HttpLocation, Location,
+    MessageRole, ModelProtocol, NewAsset, NewBody, NewEvidence, NewExchange, NewObservation,
+    NewProject, NewRepository, NewRule, Observation, ObservationAdded, ObservationStatus,
+    Operation, Operations, OutboundDecision, OutboundLevel, ProjectInfo, ProjectStatus,
+    ProposalStatus, Recorded, RepositoryImport, Rule, RuleEffect, RuleStatus, Scenario,
     ServiceLocality, ServiceStatus, Severity, StateChange, TargetKind,
 };
 pub use outbound::{

@@ -16,7 +16,7 @@ use crate::audit::{self, Event as AuditEvent};
 use crate::error::{Error, Result};
 use crate::findings::insert_observation;
 use crate::model::{
-    Actor, AssetKind, Confidence, EvidenceKind, HttpLocation, NewAsset, NewEvidence,
+    Actor, AssetKind, Confidence, EvidenceKind, HttpLocation, Location, NewAsset, NewEvidence,
     NewObservation, ObservationAdded, Severity,
 };
 use crate::project::{Project, now_ms, upsert_asset};
@@ -103,11 +103,13 @@ impl Project {
                 title: record.title,
                 asset_id,
                 vuln_class: record.vuln_class,
-                location: record.location.map(|url| HttpLocation {
-                    url,
-                    method: None,
-                    parameter: None,
-                    http_exchange_id: None,
+                location: record.location.map(|url| {
+                    Location::Http(HttpLocation {
+                        url,
+                        method: None,
+                        parameter: None,
+                        http_exchange_id: None,
+                    })
                 }),
                 severity: record.severity,
                 confidence: record.confidence,

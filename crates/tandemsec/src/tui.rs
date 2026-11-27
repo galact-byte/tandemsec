@@ -13,8 +13,8 @@ use ratatui::style::{Modifier, Style, Stylize};
 use ratatui::text::Line;
 use ratatui::widgets::{Block, Paragraph, Row, Table, TableState, Wrap};
 use tandem_project::{
-    Actor, Asset, Exchange, ExchangeFilter, Finding, FindingStatus, Observation, ObservationStatus,
-    Project, ProjectInfo, Rule, Workspace,
+    Actor, Asset, Exchange, ExchangeFilter, Finding, FindingStatus, Location, Observation,
+    ObservationStatus, Project, ProjectInfo, Rule, Workspace,
 };
 use tandem_proxy::ReplayRequest;
 
@@ -597,7 +597,9 @@ impl Opened {
                         o.severity.map_or("-".to_owned(), |s| s.to_string()),
                         o.origin.to_string(),
                         clean(&o.title),
-                        o.location.as_ref().map_or(String::new(), |l| clean(&l.url)),
+                        o.location
+                            .as_ref()
+                            .map_or(String::new(), |l| clean(&l.label())),
                     ])
                 });
                 let shown = if self.all_observations {
@@ -626,7 +628,9 @@ impl Opened {
                         f.status.to_string(),
                         f.severity.to_string(),
                         clean(&f.title),
-                        f.location.as_ref().map_or(String::new(), |l| clean(&l.url)),
+                        f.location
+                            .as_ref()
+                            .map_or(String::new(), |l| clean(&l.label())),
                     ])
                 });
                 let table = Table::new(
@@ -690,12 +694,14 @@ fn observation_text(o: &Observation) -> Detail {
         clean(o.vuln_class.as_deref().unwrap_or("-")),
         o.origin
     );
-    if let Some(l) = &o.location {
-        s.push_str(&format!(
+    match &o.location {
+        Some(Location::Http(l)) => s.push_str(&format!(
             "location: {} {}\n",
             clean(l.method.as_deref().unwrap_or("")),
             clean(&l.url)
-        ));
+        )),
+        Some(l) => s.push_str(&format!("location: {}\n", clean(&l.label()))),
+        None => {}
     }
     if let Some(f) = &o.finding_id {
         s.push_str(&format!("finding:  {f}\n"));

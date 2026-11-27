@@ -2,7 +2,7 @@ mod common;
 
 use common::{HAR, NUCLEI_LOG4J, TempData, document_xml, docx, fake_png, p};
 use tandem_project::{
-    AuditStatus, EvidenceKind, ExchangeFilter, FindingStatus, ObservationStatus, Operation,
+    Actor, AuditStatus, EvidenceKind, ExchangeFilter, FindingStatus, ObservationStatus, Operation,
     Operations, RuleEffect, Scenario, TargetKind,
 };
 
@@ -299,7 +299,7 @@ fn manual_observations_carry_exchange_and_screenshot_evidence() {
     let project = data.project();
     let obs = project.observations().unwrap().remove(0);
     assert_eq!(obs.title, "登录处反射型 XSS");
-    let location = obs.location.as_ref().unwrap();
+    let location = obs.location.as_ref().unwrap().as_http().unwrap();
     assert_eq!(location.parameter.as_deref(), Some("user"));
     let kinds: Vec<EvidenceKind> = project
         .observation_evidence(&obs.id)
@@ -449,4 +449,38 @@ fn archived_projects_can_have_their_traffic_bodies_purged() {
 
     data.ok(&["project", "reactivate", "-p", "t", "--reason", "retest"]);
     assert!(data.ok(&["project", "list"]).contains("active"));
+}
+
+#[test]
+fn repositories_are_imported_as_snapshots_and_listed() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Login.java"),
+        "class Login {}
+",
+    )
+    .unwrap();
+    let src = src.to_str().unwrap();
+
+    let out = data.ok(&[
+        "repo", "import", "-p", "t", src, "--name", "shop", "--commit", "ABC1234",
+    ]);
+    assert!(out.contains("1 file"), "{out}");
+    let repos = data.project().repositories().unwrap();
+    assert_eq!(repos.len(), 1);
+    assert_eq!(repos[0].origin, Actor::Human);
+
+    let listed = data.ok(&["repo", "list", "-p", "t"]);
+    assert!(
+        listed.contains(&repos[0].id) && listed.contains("shop") && listed.contains("abc1234"),
+        "{listed}"
+    );
+    assert!(
+        data.run(&["repo", "import", "-p", "t", src, "--commit", "xyz"])
+            .is_err()
+    );
+    assert_eq!(data.project().repositories().unwrap().len(), 1);
 }

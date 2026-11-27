@@ -12,7 +12,9 @@ use url::Url;
 use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::findings::insert_observation;
-use crate::model::{Actor, AutonomyLevel, HttpLocation, NewObservation, ProposalStatus};
+use crate::model::{
+    Actor, AutonomyLevel, CodeLocation, HttpLocation, Location, NewObservation, ProposalStatus,
+};
 use crate::project::{Project, new_id, now_ms};
 use crate::redact;
 
@@ -190,12 +192,16 @@ impl Project {
         let mut observations = Vec::with_capacity(new.observations.len());
         for o in &new.observations {
             let location = match &o.location {
-                Some(l) => Some(HttpLocation {
+                Some(Location::Http(l)) => Some(Location::Http(HttpLocation {
                     url: restore(&l.url)?,
                     method: l.method.clone(),
                     parameter: l.parameter.as_deref().map(restore).transpose()?,
                     http_exchange_id: l.http_exchange_id.clone(),
-                }),
+                })),
+                Some(Location::Code(l)) => Some(Location::Code(CodeLocation {
+                    file_path: restore(&l.file_path)?,
+                    ..l.clone()
+                })),
                 None => None,
             };
             observations.push(NewObservation {
