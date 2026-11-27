@@ -461,6 +461,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 - 模型费用统计与预算。（`tandemsec outbound price set|list`、`outbound budget`、`outbound usage` 已实现，见 ADR 0011：按人工登记的单价记录每次调用的 token 与费用，预算用完后外发网关拒绝发往已定价模型的请求，外部未定价模型在设了预算时一律拒绝；Agent 循环共用同一调用入口。）
 
 验收：关闭 AI 时 M1 功能不受影响；外发级别为“严格”时没有任何项目数据发往外部模型（以审计日志与网络监测验证）。
+（2026-11-27 Windows 实机通过：m2-accept b38b624 的 manual-build 产物，外部服务为 DeepSeek（https://api.deepseek.com/v1，已存 API Key）。网络监测以 5 ms 间隔轮询本机 TCP 连接表，只看 api.deepseek.com 解析出的地址（当前会话无管理员权限，未用 pktmon 抓包）。关闭 AI（autonomy manual）时 `outbound send`、`agent ask`、`report learn` 均被拒绝，其中 `agent ask` 在进入外发网关前就被拒绝；未出现到 DeepSeek 的连接，同一项目随后完成 Observation 提升、Finding 确认与 DOCX 报告输出。copilot + 严格级别下三条命令均被拒绝，审计日志中每次记为 denied、发送 0 字节，日志不含消息文本与 API Key，校验完整，也未出现连接。对照：切到 controlled 后发送一条不含项目数据的测试消息，监测捕获到 SYN、已建立与 TIME_WAIT 三个状态，说明监测有效。`crates/tandemsec/tests/acceptance.rs` 用本机监听端口代替模型端点，在三平台 CI 中复现同样的判定。Linux、macOS 仍只有 CI 结果。）
 
 ### M3：白盒审计
 
