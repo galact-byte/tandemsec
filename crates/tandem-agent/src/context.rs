@@ -12,6 +12,9 @@ use tandem_project::{MessageRole, OutboundMessage};
 /// Characters of a response body shown per exchange.
 pub const MAX_RESPONSE_CHARS: usize = 2000;
 
+/// URLs checked against the scope per turn.
+pub const MAX_CHECKED_URLS: usize = 20;
+
 const OPEN: &str = "<untrusted-data>";
 const CLOSE: &str = "</untrusted-data>";
 
@@ -32,7 +35,10 @@ Answer in plain text, then end with one ```json block of this shape \
 \"confidence\": \"low|medium|high\", \"vuln_class\": \"CWE-79\", \"url\": \"https://host/path\", \
 \"method\": \"GET\", \"parameter\": \"name\", \"detail\": \"...\"}]}\n\
 ```\n\
-Tokens such as HOST_001 or SECRET_001 stand for redacted values; use them as they are.";
+Tokens such as HOST_001 or SECRET_001 stand for redacted values; use them as they are. \
+A redacted host may still be a subdomain of a rule's domain, so do not judge \
+the scope from the tokens: the local scope check listed with the question is \
+authoritative.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ScopeRule {
@@ -69,15 +75,47 @@ pub struct PastTurn {
     pub proposals: Vec<PastProposal>,
 }
 
+/// The local decision for one URL, made before redaction hides host names.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UrlCheck {
+    pub url: String,
+    pub in_scope: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Context {
     pub question: String,
     pub rules: Vec<ScopeRule>,
     pub exchanges: Vec<ExchangeSummary>,
     pub history: Vec<PastTurn>,
+    /// Filled by the caller from [`Context::mentioned_urls`].
+    pub checked: Vec<UrlCheck>,
 }
 
 impl Context {
+    /// http(s) URLs in the question, the traffic and earlier proposals, in
+    /// that order, without repeats and at most [`MAX_CHECKED_URLS`].
+    pub fn mentioned_urls(&self) -> Vec<String> {
+        let sources = std::iter::once(self.question.as_str())
+            .chain(self.exchanges.iter().map(|e| e.url.as_str()))
+            .chain(
+                self.history
+                    .iter()
+                    .flat_map(|t| &t.proposals)
+                    .map(|p| p.url.as_str()),
+            );
+        let mut urls: Vec<String> = Vec::new();
+        for url in sources.flat_map(find_urls) {
+            if urls.len() == MAX_CHECKED_URLS {
+                break;
+            }
+            if !urls.contains(&url) {
+                urls.push(url);
+            }
+        }
+        urls
+    }
+
     /// A system message with the instructions and a user message with the
     /// scope, the data and the question.
     pub fn messages(&self) -> Vec<OutboundMessage> {
@@ -91,6 +129,17 @@ impl Context {
                 "- {} {} {} ({})",
                 r.effect, r.kind, r.target, r.operations
             );
+        }
+        if !self.checked.is_empty() {
+            user.push_str("\nLocal scope check for active_scan (authoritative):\n");
+        }
+        for c in &self.checked {
+            let verdict = if c.in_scope {
+                "in scope"
+            } else {
+                "outside scope"
+            };
+            let _ = writeln!(user, "- {}: {verdict}", c.url);
         }
         user.push('\n');
         user.push_str(OPEN);
@@ -154,6 +203,35 @@ impl Context {
         }
         s
     }
+}
+
+/// http(s) URLs written in plain ASCII: a URL ends at whitespace, a
+/// non-ASCII character, a bracket or a quote, and loses trailing
+/// punctuation.
+fn find_urls(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let mut urls = Vec::new();
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("http") {
+        let start = from + found;
+        let rest = &text[start..];
+        let end = rest
+            .find(|c: char| !c.is_ascii_graphic() || "<>\"'()[]{}`".contains(c))
+            .unwrap_or(rest.len());
+        let url = rest[..end].trim_end_matches(['.', ',', ';', ':', '!', '?']);
+        let after_word = text[..start].ends_with(|c: char| c.is_ascii_alphanumeric());
+        let scheme = ["https://", "http://"]
+            .into_iter()
+            .find(|s| lower[start..].starts_with(s));
+        if let Some(scheme) = scheme
+            && !after_word
+            && url.len() > scheme.len()
+        {
+            urls.push(url.to_owned());
+        }
+        from = start + end.max(4);
+    }
+    urls
 }
 
 /// Rewrites every `untrusted-data` tag name, in any case, so only the

@@ -1,4 +1,6 @@
-use tandem_agent::{Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, parse_reply};
+use tandem_agent::{
+    Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, UrlCheck, parse_reply,
+};
 use tandem_project::{Actor, Confidence, MAX_PROPOSALS, Severity};
 
 fn reply(json: &str) -> String {
@@ -149,6 +151,7 @@ fn context() -> Context {
                 result: Some("exchange ex-1".into()),
             }],
         }],
+        checked: Vec::new(),
     }
 }
 
@@ -196,9 +199,63 @@ fn context_without_data_still_has_the_question_and_scope() {
         rules: Vec::new(),
         exchanges: Vec::new(),
         history: Vec::new(),
+        checked: Vec::new(),
     }
     .messages();
     let user = &messages[1].text;
     assert!(user.contains("Plan the test"), "{user}");
     assert!(user.contains("no rules"), "{user}");
+}
+
+#[test]
+fn mentioned_urls_come_from_the_question_the_traffic_and_the_proposals() {
+    let mut c = context();
+    c.question = "Check https://api.example.com/login, then (http://other.test/x). \
+                  Also https://shop.example.com/login\u{3002} Not ftp://a.test/ or https://\u{4f8b}.test/"
+        .into();
+    assert_eq!(
+        c.mentioned_urls(),
+        [
+            "https://api.example.com/login",
+            "http://other.test/x",
+            "https://shop.example.com/login",
+        ]
+    );
+}
+
+#[test]
+fn mentioned_urls_are_capped() {
+    let mut c = context();
+    c.question = (0..50)
+        .map(|i| format!("https://h{i}.example.com/"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert_eq!(c.mentioned_urls().len(), tandem_agent::MAX_CHECKED_URLS);
+}
+
+#[test]
+fn local_scope_checks_are_listed_as_trusted_text() {
+    let mut c = context();
+    c.checked = vec![
+        UrlCheck {
+            url: "https://api.example.com/login".into(),
+            in_scope: true,
+        },
+        UrlCheck {
+            url: "https://evil.test/".into(),
+            in_scope: false,
+        },
+    ];
+    let messages = c.messages();
+    let system = &messages[0].text;
+    assert!(system.contains("subdomain"), "{system}");
+    let user = &messages[1].text;
+    let open = user.find("<untrusted-data>").expect(user);
+    for line in [
+        "- https://api.example.com/login: in scope",
+        "- https://evil.test/: outside scope",
+    ] {
+        let at = user.find(line).expect(line);
+        assert!(at < open, "{line} inside the block:\n{user}");
+    }
 }

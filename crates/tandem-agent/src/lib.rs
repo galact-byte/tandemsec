@@ -11,5 +11,7 @@
 mod context;
 mod reply;
 
-pub use context::{Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule};
+pub use context::{
+    Context, ExchangeSummary, MAX_CHECKED_URLS, PastProposal, PastTurn, ScopeRule, UrlCheck,
+};
 pub use reply::{ParsedReply, parse_reply};

@@ -134,7 +134,7 @@ tandemsec agent approve -p demo <提议id>              # 发送这条请求（�
 tandemsec agent reject -p demo <提议id> --reason "不需要"
 ```
 
-需要先把自主级别设为 `copilot`；`manual` 下 `agent ask` 直接报错，不向模型发送任何内容。每一轮把启用的授权规则、`--exchange` 指定的流量（以及本会话提议产生的流量）和之前各轮的问答作为不可信数据交给模型，经与 `outbound send` 相同的预览、审批与放行流程发出；外部服务在受控级别下同样需要 `--approve`。模型回复里提出的请求只记为待确认的提议，不会自动发送；它给出的分析记为来源为 AI 的 Observation，需要人工提升才会成为 Finding。`approve` 把提议交给重放发送，按 `active_scan` 授权判定，范围外的请求被拦截并记录，提议记为失败；每条提议只能批准或驳回一次。执行结果会在下一轮带给模型。设计说明见 [ADR 0010](docs/adr/0010-copilot-agent-loop.md)。
+需要先把自主级别设为 `copilot`；`manual` 下 `agent ask` 直接报错，不向模型发送任何内容。每一轮把启用的授权规则、`--exchange` 指定的流量（以及本会话提议产生的流量）和之前各轮的问答作为不可信数据交给模型，经与 `outbound send` 相同的预览、审批与放行流程发出；外部服务在受控级别下同样需要 `--approve`。模型回复里提出的请求只记为待确认的提议，不会自动发送；它给出的分析记为来源为 AI 的 Observation，需要人工提升才会成为 Finding。`approve` 把提议交给重放发送，按 `active_scan` 授权判定，范围外的请求被拦截并记录，提议记为失败；每条提议只能批准或驳回一次。执行结果会在下一轮带给模型。提问、流量和以往提议里出现的 URL 会先在本地按 `active_scan` 判定是否在范围内，结果随问题一起发给模型，避免模型因主机名被脱敏而误判范围；真正发送时仍会重新判定。设计说明见 [ADR 0010](docs/adr/0010-copilot-agent-loop.md)。
 
 **9. 项目结束后释放空间**
 

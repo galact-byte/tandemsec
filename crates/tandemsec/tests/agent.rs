@@ -368,3 +368,26 @@ fn named_exchanges_are_shown_to_the_model_and_unknown_ones_send_nothing() {
     assert!(seen.contains("banner QW7731"), "{seen}");
     assert!(seen.contains("/banner"), "{seen}");
 }
+
+#[test]
+fn urls_in_the_question_are_checked_locally_against_active_scan_scope() {
+    let data = TempData::new();
+    let (endpoint, server) = fake_ollama(&reply("Noted.", "", ""));
+    copilot(&data, &["allow", "domain", "example.com"], &endpoint);
+
+    ask(
+        &data,
+        &[],
+        "Look at https://api.example.com/login and https://evil.test/",
+    )
+    .unwrap();
+    let seen = server.join().unwrap();
+    assert!(
+        seen.contains("- https://api.example.com/login: in scope"),
+        "{seen}"
+    );
+    assert!(
+        seen.contains("- https://evil.test/: outside scope"),
+        "{seen}"
+    );
+}

@@ -9,9 +9,12 @@ use std::io::Write;
 use std::path::Path;
 
 use clap::Subcommand;
-use tandem_agent::{Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, parse_reply};
+use tandem_agent::{
+    Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, UrlCheck, parse_reply,
+};
 use tandem_project::{
-    Actor, AgentProposal, AutonomyLevel, NewAgentTurn, Project, ProposalOutcome, RuleStatus,
+    Actor, AgentProposal, AutonomyLevel, NewAgentTurn, Operation, Project, ProposalOutcome,
+    RuleStatus, Target,
 };
 use tandem_proxy::{ProxyError, ReplayRequest};
 
@@ -164,7 +167,7 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
     {
         return Err(format!("agent session not found: {}", clean(id)).into());
     }
-    let context = Context {
+    let mut context = Context {
         question: question.clone(),
         rules: scope(project)?,
         exchanges: summaries(project, turn.session.as_deref(), &turn.exchanges)?,
@@ -172,7 +175,9 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
             Some(id) => history(project, id)?,
             None => Vec::new(),
         },
+        checked: Vec::new(),
     };
+    context.checked = check_urls(project, &context.mentioned_urls())?;
     let answer = ask_model(
         project,
         turn.service,
@@ -227,6 +232,29 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
         )?;
     }
     Ok(())
+}
+
+/// Decides each URL locally, as approval would for a proposal, because
+/// redaction can hide that a host belongs to a rule's domain. URLs that are
+/// not valid targets are left out.
+fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
+    let scope = project.scope_snapshot()?;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX));
+    let mut checked = Vec::new();
+    for url in urls {
+        let Ok(target) = Target::url(url) else {
+            continue;
+        };
+        checked.push(UrlCheck {
+            url: url.clone(),
+            in_scope: scope
+                .check(&target, Operation::ActiveScan, now)?
+                .is_allowed(),
+        });
+    }
+    Ok(checked)
 }
 
 /// Active rules, as the model is told the scope.
