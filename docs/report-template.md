@@ -82,3 +82,11 @@
 ```
 
 上例每一行都是 Word 里的一个独立段落。
+
+## 从样例报告生成模板
+
+`tandemsec report learn` 把一份填好内容的报告交给模型，换成上面的占位符，写成草稿模板；检查无误后用 `tandemsec report accept` 确认。用法见 README 第 5 步，设计与限制见 [ADR 0013](adr/0013-report-template-learning.md)。
+
+- 草稿标记保存在 Word 自定义文档属性 `tandemsec.template`（值为 `draft`）。确认后该属性被删除；自己写的模板没有这个属性，不受影响。
+- 检查时重点看：固定说明有没有被误换成字段，每个漏洞的字段是否都在 `{{#each findings}}` 之内，其余样例漏洞是否已删除。在 Word 里修改后再执行 `report accept`，它会再试渲染一次，字段或标签写错会报错。
+- 文本框、页眉页脚不会发给模型，里面的项目名称等需要自己替换。

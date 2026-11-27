@@ -87,6 +87,16 @@ tandemsec report -p demo --template 模板.docx --out 报告.docx
 
 在自己的 Word 模板里写占位符即可，写法和可用字段见 [docs/report-template.md](docs/report-template.md)。报告收录状态为 `confirmed`、`fixed`、`pending_retest` 的漏洞，按严重度排序。
 
+手上只有一份填好内容的旧报告时，可以让模型把它改成模板（需先按第 7 步配置外发服务）：
+
+```sh
+tandemsec report learn -p demo --sample 旧报告.docx --out 模板.docx --service deepseek --model deepseek-chat
+# 在 Word 里检查占位符和循环位置，改好后：
+tandemsec report accept 模板.docx
+```
+
+样例报告最好只留一两个漏洞。学出来的模板是草稿，执行 `report accept` 之前不能用来出报告；做法和限制见 [ADR 0013](docs/adr/0013-report-template-learning.md)。
+
 **6. 检查项目**
 
 ```sh
