@@ -4,6 +4,14 @@ on:
   push:
     branches: [main, 'm[0-9]*-*']
   pull_request:
+  # Manual fallback for when GitHub-hosted runners are unavailable (e.g. billing):
+  # runs fmt and the Windows test job on the project's self-hosted runner only.
+  workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: Run on the self-hosted Windows runner instead of GitHub-hosted runners
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -18,7 +26,7 @@ env:
 
 jobs:
   fmt:
-    runs-on: ubuntu-latest
+    runs-on: ${{ inputs.self_hosted && fromJSON('["self-hosted","Windows"]') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the channel and components; rustup installs them on first use.
@@ -29,10 +37,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+        os: ${{ inputs.self_hosted && fromJSON('["self-hosted"]') || fromJSON('["windows-latest","macos-latest","ubuntu-latest"]') }}
+    runs-on: ${{ matrix.os == 'self-hosted' && fromJSON('["self-hosted","Windows"]') || matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !inputs.self_hosted }}
       - run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
       - run: cargo test --workspace --locked --no-fail-fast
