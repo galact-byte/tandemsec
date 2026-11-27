@@ -52,6 +52,21 @@ pub enum Error {
     #[error("project is archived; reactivate it before making changes")]
     Archived,
 
+    /// ADR 0010: the AI acts only at Copilot level or above.
+    #[error("AI is set to manual in this project; switch it to copilot first")]
+    AgentDisabled,
+
+    /// ADR 0010: a turn needs a model call the outbound gateway let through.
+    #[error("outbound record {0} was not released")]
+    NotReleased(String),
+
+    /// ADR 0010: each proposal is decided once and runs at most once.
+    #[error("agent proposal {id} is already {status}")]
+    ProposalDecided {
+        id: String,
+        status: crate::model::ProposalStatus,
+    },
+
     /// ADR 0009: mapped values are encrypted; external requests and restoring
     /// sealed placeholders need the project's redaction key.
     #[error("the redaction key for this project has not been supplied")]

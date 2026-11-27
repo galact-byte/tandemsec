@@ -2,6 +2,7 @@
 //! project (ADR 0001), plus the scope decision every outgoing action must pass
 //! (ADR 0002).
 
+mod agent;
 mod audit;
 mod error;
 mod findings;
@@ -19,6 +20,10 @@ mod tools;
 mod traffic;
 mod workspace;
 
+pub use agent::{
+    AgentProposal, AgentSession, AgentTurn, AgentTurnRecorded, MAX_OBSERVATIONS, MAX_PROPOSALS,
+    NewAgentTurn, NewProposal, ProposalOutcome, ProposedRequest,
+};
 pub use audit::AuditStatus;
 pub use error::{Error, Result};
 pub use model::{
@@ -27,8 +32,8 @@ pub use model::{
     Finding, FindingField, FindingStatus, HttpLocation, MessageRole, ModelProtocol, NewAsset,
     NewBody, NewEvidence, NewExchange, NewObservation, NewProject, NewRule, Observation,
     ObservationAdded, ObservationStatus, Operation, Operations, OutboundDecision, OutboundLevel,
-    ProjectInfo, ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario, ServiceLocality,
-    ServiceStatus, Severity, StateChange, TargetKind,
+    ProjectInfo, ProjectStatus, ProposalStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario,
+    ServiceLocality, ServiceStatus, Severity, StateChange, TargetKind,
 };
 pub use outbound::{
     Approval, NewService, OutboundLimits, OutboundMessage, OutboundPreview, OutboundRecord,

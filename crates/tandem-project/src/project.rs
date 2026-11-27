@@ -27,8 +27,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../../docs/schema/project-v1.sql"),
     include_str!("../../../docs/schema/project-v2.sql"),
     include_str!("../../../docs/schema/project-v3.sql"),
+    include_str!("../../../docs/schema/project-v4.sql"),
 ];
-const SCHEMA_VERSION: &str = "3";
+const SCHEMA_VERSION: &str = "4";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()

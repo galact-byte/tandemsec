@@ -75,6 +75,17 @@ str_enum! {
 }
 
 str_enum! {
+    /// ADR 0010: a proposal waits for a person, then runs at most once.
+    ProposalStatus: "proposal status" {
+        Pending => "pending",
+        Approved => "approved",
+        Rejected => "rejected",
+        Executed => "executed",
+        Failed => "failed",
+    }
+}
+
+str_enum! {
     /// PLAN §5.2, ordered from least to most data leaving the machine.
     OutboundLevel: "outbound_level" {
         Strict => "strict",
