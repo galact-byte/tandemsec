@@ -1,8 +1,9 @@
 //! `tandemsec outbound`: the outbound gateway's settings, previews and log.
 //!
-//! Nothing here sends data to a model. `preview` only shows what would be
-//! sent and the policy's verdict; releasing happens in the model client.
-//! API keys go to the system credential store (see `keys`).
+//! `preview` only shows what would be sent and the policy's verdict; `send`
+//! releases the request through the gateway, which records the decision,
+//! and only then hands it to the model client. API keys go to the system
+//! credential store (see `keys`).
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -10,13 +11,15 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
 use ratatui::crossterm::terminal;
+use tandem_model::{ApiKey, ClientOptions, ModelClient, Protocol};
 use tandem_project::{
-    MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits, OutboundMessage,
-    OutboundRequest, ServiceLocality, ServiceStatus, Verdict,
+    Approval, MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits,
+    OutboundMessage, OutboundRequest, OutboundService, Release, ServiceLocality, ServiceStatus,
+    Verdict,
 };
 
-use crate::keys::account;
-use crate::{Env, Result, Sel, clean, format_ms, local_offset, open, parse};
+use crate::keys::{KeyStore, account};
+use crate::{Env, Result, Sel, clean, format_ms, local_offset, open, parse, runtime};
 
 #[derive(Subcommand)]
 pub(crate) enum OutboundCmd {
@@ -62,6 +65,24 @@ pub(crate) enum OutboundCmd {
         /// File with the system prompt
         #[arg(long, value_name = "FILE")]
         system: Option<PathBuf>,
+        /// File with the user message
+        user: PathBuf,
+    },
+    /// Release a request through the gateway, send it and show the reply
+    /// with placeholders mapped back to the original values
+    Send {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        model: String,
+        /// File with the system prompt
+        #[arg(long, value_name = "FILE")]
+        system: Option<PathBuf>,
+        /// Approve a request that needs a human, after reading its preview; recorded
+        #[arg(long, value_name = "REASON")]
+        approve: Option<String>,
         /// File with the user message
         user: PathBuf,
     },
@@ -172,17 +193,7 @@ pub(crate) fn outbound_cmd(
             system,
             user,
         } => {
-            let mut messages = Vec::new();
-            if let Some(path) = &system {
-                messages.push(OutboundMessage {
-                    role: MessageRole::System,
-                    text: read_text(path)?,
-                });
-            }
-            messages.push(OutboundMessage {
-                role: MessageRole::User,
-                text: read_text(&user)?,
-            });
+            let messages = read_messages(system.as_deref(), &user)?;
             let preview = open(data, &sel.project)?.preview_outbound(OutboundRequest {
                 service,
                 model,
@@ -205,6 +216,17 @@ pub(crate) fn outbound_cmd(
                 writeln!(out, "\n--- {} ---", m.role)?;
                 writeln!(out, "{}", clean(&m.text))?;
             }
+        }
+        OutboundCmd::Send {
+            sel,
+            service,
+            model,
+            system,
+            approve,
+            user,
+        } => {
+            let messages = read_messages(system.as_deref(), &user)?;
+            send(data, &sel, service, model, messages, approve, env.keys, out)?;
         }
         OutboundCmd::Log { sel } => {
             let offset = local_offset();
@@ -348,6 +370,118 @@ fn read_hidden() -> Result<String> {
             _ => {}
         }
     }
+}
+
+/// Preview, release, send, restore. Every check that can refuse runs before
+/// the release, so a recorded release is one that actually went out.
+#[allow(clippy::too_many_arguments)]
+fn send(
+    data: &Path,
+    sel: &Sel,
+    service: String,
+    model: String,
+    messages: Vec<OutboundMessage>,
+    approve: Option<String>,
+    keys: &dyn KeyStore,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut project = open(data, &sel.project)?;
+    let found = project
+        .outbound_services()?
+        .into_iter()
+        .find(|s| s.name == service.trim())
+        .ok_or_else(|| format!("outbound service not found: {}", clean(&service)))?;
+    let preview = project.preview_outbound(OutboundRequest {
+        service,
+        model,
+        messages,
+    })?;
+    let key = match preview.verdict() {
+        // Denials are recorded below; no key is needed for them.
+        Verdict::Deny(_) => None,
+        verdict => {
+            match approve.as_deref() {
+                None if *verdict == Verdict::NeedsApproval => {
+                    return Err(tandem_project::Error::ApprovalRequired.into());
+                }
+                Some(reason) if reason.trim().is_empty() => {
+                    return Err(tandem_project::Error::ConfirmationRequired.into());
+                }
+                _ => {}
+            }
+            api_key(keys, &account(&project.info()?.id, &found.id), &found)?
+        }
+    };
+    let approval = approve.map_or(Approval::Policy, Approval::Approve);
+    let decision = if approval == Approval::Policy {
+        "allowed"
+    } else {
+        "approved"
+    };
+    let sendable = match project.release_outbound(preview, approval)? {
+        Release::Sent(sendable) => sendable,
+        Release::Denied { record_id, reason } => {
+            return Err(format!("denied ({}); recorded as {record_id}", clean(&reason)).into());
+        }
+    };
+    let record_id = sendable.record_id().to_owned();
+    let protocol = protocol(found.protocol);
+    let completion = runtime()?
+        .block_on(async {
+            ModelClient::new(ClientOptions::default())?
+                .complete(protocol, sendable, key.as_ref())
+                .await
+        })
+        .map_err(|e| format!("request {record_id} was released, but the model call failed: {e}"))?;
+    let reply = project.restore_placeholders(&completion.text)?;
+    writeln!(out, "verdict     {decision}")?;
+    writeln!(out, "record      {record_id}")?;
+    writeln!(out, "service     {}", clean(&found.name))?;
+    if let (Some(input), Some(output)) = (completion.input_tokens, completion.output_tokens) {
+        writeln!(out, "tokens      {input} in, {output} out")?;
+    }
+    writeln!(out, "\n{}", clean(&reply))?;
+    Ok(())
+}
+
+/// External services must have a key; local ones may run without one.
+fn api_key(
+    keys: &dyn KeyStore,
+    account: &str,
+    service: &OutboundService,
+) -> Result<Option<ApiKey>> {
+    match keys.get(account)? {
+        Some(key) => Ok(Some(ApiKey::new(&key)?)),
+        None if service.locality == ServiceLocality::External => Err(format!(
+            "no API key for outbound service {0}; store one with `tandemsec outbound service set-key {0}`",
+            clean(&service.name)
+        )
+        .into()),
+        None => Ok(None),
+    }
+}
+
+fn protocol(protocol: ModelProtocol) -> Protocol {
+    match protocol {
+        ModelProtocol::Ollama => Protocol::Ollama,
+        ModelProtocol::OpenAi => Protocol::OpenAiCompatible,
+        ModelProtocol::Anthropic => Protocol::Anthropic,
+    }
+}
+
+fn read_messages(system: Option<&Path>, user: &Path) -> Result<Vec<OutboundMessage>> {
+    let mut messages = Vec::new();
+    if let Some(path) = system {
+        messages.push(OutboundMessage {
+            role: MessageRole::System,
+            text: read_text(path)?,
+        });
+    }
+    messages.push(OutboundMessage {
+        role: MessageRole::User,
+        text: read_text(user)?,
+    });
+    Ok(messages)
 }
 
 fn read_text(path: &Path) -> Result<String> {

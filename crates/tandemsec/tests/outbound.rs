@@ -1,5 +1,9 @@
 mod common;
 
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
+use std::thread::{self, JoinHandle};
+
 use common::TempData;
 use tandem_project::{
     Approval, AutonomyLevel, DecidedBy, MessageRole, OutboundDecision, OutboundLevel,
@@ -488,4 +492,237 @@ fn a_failing_key_store_is_reported_and_changes_nothing() {
     assert!(err.contains("credential store"), "{err}");
     data.keys().fail(false);
     assert!(data.keys().entries().is_empty());
+}
+
+/// A one-shot model service on 127.0.0.1 answering with an Ollama reply;
+/// the thread returns the raw request it received.
+fn fake_ollama(reply: &str) -> (String, JoinHandle<String>) {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let endpoint = format!("http://{}/", listener.local_addr().unwrap());
+    let body = serde_json::json!({
+        "model": "m-1",
+        "message": {"role": "assistant", "content": reply},
+        "done": true,
+        "done_reason": "stop",
+    })
+    .to_string();
+    let handle = thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = BufReader::new(stream);
+        let mut head = String::new();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+            if line == "\r\n" {
+                break;
+            }
+        }
+        let mut request = vec![0; length];
+        reader.read_exact(&mut request).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        reader.get_mut().write_all(response.as_bytes()).unwrap();
+        head + &String::from_utf8(request).unwrap()
+    });
+    (endpoint, handle)
+}
+
+fn send_args<'a>(service: &'a str, user: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "outbound",
+        "send",
+        "-p",
+        "t",
+        "--service",
+        service,
+        "--model",
+        "m-1",
+    ];
+    args.extend_from_slice(extra);
+    args.push(user);
+    args
+}
+
+#[test]
+fn send_uses_the_stored_key_records_the_release_and_restores_placeholders() {
+    let data = TempData::new();
+    pentest(&data);
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "cloud",
+        "https://api.model.test/v1",
+        "--locality",
+        "external",
+        "--protocol",
+        "anthropic",
+    ]);
+    // A preview for the external service maps the secret to a placeholder.
+    let leak = data.write("leak.txt", format!("password={SECRET}").as_bytes());
+    let preview = data.ok(&[
+        "outbound",
+        "preview",
+        "-p",
+        "t",
+        "--service",
+        "cloud",
+        "--model",
+        "m-1",
+        &leak,
+    ]);
+    let at = preview.find("SECRET_").expect(&preview);
+    let digits = preview[at + 7..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count();
+    let placeholder = preview[at..at + 7 + digits].to_owned();
+
+    let (endpoint, server) = fake_ollama(&format!("The password is {placeholder}."));
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "ollama",
+    ]);
+    data.ok_input(
+        &["outbound", "service", "set-key", "-p", "t", "lab"],
+        "sk-lab-123\n",
+    );
+    let user = data.write("user.txt", b"What is the password?");
+    let out = data.ok(&send_args("lab", &user, &[]));
+    let seen = server.join().unwrap();
+    assert!(seen.starts_with("POST /api/chat "), "{seen}");
+    assert!(seen.contains("Bearer sk-lab-123"), "{seen}");
+    assert!(seen.contains("What is the password?"), "{seen}");
+    assert!(out.contains("allowed"), "{out}");
+    assert!(out.contains(&format!("The password is {SECRET}.")), "{out}");
+    assert!(!out.contains("sk-lab-123"), "{out}");
+
+    let records = data.project().outbound_records().unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].decision, OutboundDecision::Allowed);
+    assert_eq!(records[0].service, "lab");
+    assert!(out.contains(&records[0].id), "{out}");
+}
+
+#[test]
+fn send_refuses_before_recording_when_approval_or_key_is_missing() {
+    let data = TempData::new();
+    pentest(&data);
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "cloud",
+        "https://api.model.test/v1",
+        "--locality",
+        "external",
+        "--protocol",
+        "openai",
+    ]);
+    let user = data.write("user.txt", b"hello");
+
+    // Controlled level: an external request waits for a human.
+    let err = data.run(&send_args("cloud", &user, &[])).unwrap_err();
+    assert!(err.contains("approval"), "{err}");
+    let err = data
+        .run(&send_args("cloud", &user, &["--approve", "  "]))
+        .unwrap_err();
+    assert!(err.contains("confirmation reason"), "{err}");
+    // Approved, but no key: nothing may leave without one.
+    let err = data
+        .run(&send_args("cloud", &user, &["--approve", "reviewed"]))
+        .unwrap_err();
+    assert!(err.contains("no API key"), "{err}");
+    assert!(err.contains("set-key"), "{err}");
+    assert!(data.project().outbound_records().unwrap().is_empty());
+
+    // Unknown service: reported, nothing recorded.
+    let err = data.run(&send_args("nope", &user, &[])).unwrap_err();
+    assert!(err.contains("outbound service not found: nope"), "{err}");
+    assert!(data.project().outbound_records().unwrap().is_empty());
+}
+
+#[test]
+fn send_records_a_policy_denial_and_fails() {
+    let data = TempData::new();
+    pentest(&data);
+    // AI autonomy stays manual: the policy denies every request.
+    let (endpoint, _server) = fake_ollama("never");
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "ollama",
+    ]);
+    let user = data.write("user.txt", b"hello");
+    let err = data
+        .run(&send_args("lab", &user, &["--approve", "please"]))
+        .unwrap_err();
+    assert!(err.contains("denied"), "{err}");
+    assert!(err.contains("manual"), "{err}");
+    let records = data.project().outbound_records().unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].decision, OutboundDecision::Denied);
+    assert_eq!(records[0].bytes_sent, 0);
+}
+
+#[test]
+fn a_failed_model_call_reports_the_released_record() {
+    let data = TempData::new();
+    pentest(&data);
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    // Nothing listens on this port any more.
+    let endpoint = {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}/", listener.local_addr().unwrap())
+    };
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "openai",
+    ]);
+    let user = data.write("user.txt", b"hello");
+    let err = data.run(&send_args("lab", &user, &[])).unwrap_err();
+    let records = data.project().outbound_records().unwrap();
+    assert_eq!(records.len(), 1, "{records:?}");
+    assert_eq!(records[0].decision, OutboundDecision::Allowed);
+    assert!(err.contains(&records[0].id), "{err}");
+    assert!(err.contains("model call failed"), "{err}");
 }

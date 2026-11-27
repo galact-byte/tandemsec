@@ -824,7 +824,7 @@ fn body_text(project: &Project, body: Option<&BodyRef>, s: &mut String) -> Resul
     Ok(())
 }
 
-fn runtime() -> Result<tokio::runtime::Runtime> {
+pub(crate) fn runtime() -> Result<tokio::runtime::Runtime> {
     Ok(tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?)

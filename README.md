@@ -96,7 +96,7 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 
 项目超过 1024 MiB 时，`project usage` 和启动代理时会给出提醒（只提醒，不阻止写入）；阈值的依据见 [ADR 0004](docs/adr/0004-storage-usage.md)。
 
-**7. 外发设置（为接入 AI 做准备）**
+**7. 外发设置与模型调用**
 
 ```sh
 tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量
@@ -107,10 +107,12 @@ tandemsec outbound service add -p demo cloud https://api.openai.com/v1 --localit
 tandemsec outbound service set-key -p demo cloud       # 粘贴 API Key 后回车，输入不显示
 tandemsec outbound service clear-key -p demo cloud     # 从系统凭据存储删除该 Key
 tandemsec outbound preview -p demo --service local-model --model m-1 问题.txt   # 只看待发内容与判定，不发送
+tandemsec outbound send -p demo --service local-model --model m-1 问题.txt      # 经网关放行后发送，显示还原后的回复
+tandemsec outbound send -p demo --service cloud --model m-1 --approve "已核对预览" 问题.txt   # 受控级别下的外部请求需人工批准
 tandemsec outbound log -p demo                        # 外发决定记录，不含正文
 ```
 
-调高外发级别或字节上限需要 `--reason` 说明原因。外部服务必须使用 https，发往外部服务的内容会先把密钥、IP、目标域名等替换成占位符，受控级别下还需要人工审批；本地服务（只允许 127.0.0.1 等回环地址）的内容不离开本机，不做替换。自主级别目前只有 `manual` 和 `copilot`。API Key 保存在系统凭据存储里（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service，如 GNOME 钥匙环或 KWallet），不写进项目数据库、审计日志或配置文件；也可以用管道传入，例如 `echo $KEY | tandemsec outbound service set-key -p demo cloud`。Linux 上没有运行 Secret Service 时（常见于无图形界面的服务器）无法保存 Key，命令会报错，不会退回明文保存。说明见 [ADR 0008](docs/adr/0008-api-key-storage.md)。目前还没有接入模型，`preview` 只展示会发送的内容，不会真的发出。设计说明见 [ADR 0006](docs/adr/0006-outbound-gateway.md)。
+调高外发级别或字节上限需要 `--reason` 说明原因。外部服务必须使用 https，发往外部服务的内容会先把密钥、IP、目标域名等替换成占位符，受控级别下还需要人工审批；本地服务（只允许 127.0.0.1 等回环地址）的内容不离开本机，不做替换。自主级别目前只有 `manual` 和 `copilot`。API Key 保存在系统凭据存储里（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service，如 GNOME 钥匙环或 KWallet），不写进项目数据库、审计日志或配置文件；也可以用管道传入，例如 `echo $KEY | tandemsec outbound service set-key -p demo cloud`。Linux 上没有运行 Secret Service 时（常见于无图形界面的服务器）无法保存 Key，命令会报错，不会退回明文保存。说明见 [ADR 0008](docs/adr/0008-api-key-storage.md)。`send` 先做与 `preview` 相同的脱敏和判定，被策略拒绝时记一条拒绝记录并报错；需要人工审批而没有 `--approve` 原因、外部服务没有存 API Key 时直接报错，不写记录、不发送。放行后才发出请求，回复里的占位符只在本机还原后显示，回复本身不写入项目。发送失败时会给出已放行记录的编号。设计说明见 [ADR 0006](docs/adr/0006-outbound-gateway.md)。
 
 **8. 项目结束后释放空间**
 

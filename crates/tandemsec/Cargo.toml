@@ -19,6 +19,7 @@ tandem-report = { path = "../tandem-report" }
 time = { workspace = true, features = ["local-offset"] }
 
 [dev-dependencies]
+serde_json.workspace = true
 zip.workspace = true
 
 [lints]
