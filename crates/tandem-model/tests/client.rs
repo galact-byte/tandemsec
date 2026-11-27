@@ -112,6 +112,9 @@ struct Seen {
     path: String,
     content_type: Option<String>,
     authorization: Option<String>,
+    api_key: Option<String>,
+    anthropic_version: Option<String>,
+    accept: Option<String>,
     body: Vec<u8>,
 }
 
@@ -166,6 +169,9 @@ async fn serve(reply: Reply) -> (SocketAddr, Arc<Mutex<Vec<Seen>>>) {
                             path: req.uri().to_string(),
                             content_type: header("content-type"),
                             authorization: header("authorization"),
+                            api_key: header("x-api-key"),
+                            anthropic_version: header("anthropic-version"),
+                            accept: header("accept"),
                             body: Vec::new(),
                         };
                         seen.body = req.into_body().collect().await.unwrap().to_bytes().to_vec();
@@ -516,9 +522,379 @@ fn protocols_parse_from_their_names() {
     for (name, protocol) in [
         ("ollama", Protocol::Ollama),
         ("openai", Protocol::OpenAiCompatible),
+        ("anthropic", Protocol::Anthropic),
     ] {
         assert_eq!(name.parse::<Protocol>().unwrap(), protocol);
         assert_eq!(protocol.as_str(), name);
     }
     assert!("gemini".parse::<Protocol>().is_err());
+}
+
+#[tokio::test]
+async fn anthropic_messages_round_trip() {
+    let (addr, seen) = serve(reply(
+        200,
+        json!({
+            "id": "msg_1",
+            "type": "message",
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "looks"},
+                {"type": "text", "text": " fine"}
+            ],
+            "stop_reason": "end_turn",
+            "usage": {"input_tokens": 25, "output_tokens": 4}
+        }),
+    ))
+    .await;
+    let root = TempRoot::new();
+    let mut p = root.project();
+    let sendable = local_sendable(&mut p, &format!("http://{addr}"), "hi");
+    let key = ApiKey::new("sk-ant-test").unwrap();
+
+    let completion = client()
+        .complete(Protocol::Anthropic, sendable, Some(&key))
+        .await
+        .unwrap();
+    assert_eq!(completion.text, "looks fine");
+    assert_eq!(completion.finish.as_deref(), Some("end_turn"));
+    assert_eq!(completion.input_tokens, Some(25));
+    assert_eq!(completion.output_tokens, Some(4));
+
+    let seen = only(&seen);
+    assert_eq!(seen.method, "POST");
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(seen.content_type.as_deref(), Some("application/json"));
+    assert_eq!(seen.authorization, None);
+    assert_eq!(seen.api_key.as_deref(), Some("sk-ant-test"));
+    assert_eq!(seen.anthropic_version.as_deref(), Some("2023-06-01"));
+    assert_eq!(
+        seen.json(),
+        json!({
+            "model": "m-1",
+            "max_tokens": 4096,
+            "system": SYSTEM,
+            "messages": [{"role": "user", "content": "hi"}],
+            "stream": false
+        })
+    );
+}
+
+#[tokio::test]
+async fn anthropic_errors_and_malformed_replies() {
+    let (result, _) = complete_against(
+        Protocol::Anthropic,
+        reply(
+            400,
+            json!({"type": "error", "error": {"type": "invalid_request_error", "message": "max_tokens: required"}}),
+        ),
+        ClientOptions::default(),
+    )
+    .await;
+    match result {
+        Err(ModelError::Status { status, message }) => {
+            assert_eq!(status, 400);
+            assert_eq!(message, "max_tokens: required");
+        }
+        other => panic!("expected status error, got {other:?}"),
+    }
+    for body in [
+        json!({"content": []}),
+        json!({"content": [{"type": "tool_use", "id": "t", "name": "x", "input": {}}]}),
+        json!({"stop_reason": "end_turn"}),
+    ] {
+        let (result, _) = complete_against(
+            Protocol::Anthropic,
+            reply(200, body.clone()),
+            ClientOptions::default(),
+        )
+        .await;
+        assert!(
+            matches!(result, Err(ModelError::InvalidResponse(_))),
+            "{body}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn anthropic_request_moves_system_text_out_of_messages() {
+    let root = TempRoot::new();
+    let mut p = root.project();
+    let s = local_sendable(&mut p, "http://127.0.0.1:9/", "hi");
+    let wire = prepare(Protocol::Anthropic, &s).unwrap();
+    assert_eq!(wire.url, "http://127.0.0.1:9/v1/messages");
+    let body: Value = serde_json::from_slice(&wire.body).unwrap();
+    assert_eq!(body["system"], SYSTEM);
+    assert_eq!(body["messages"], json!([{"role": "user", "content": "hi"}]));
+}
+
+fn stream_reply(body: &str) -> Reply {
+    Reply {
+        body: body.to_owned(),
+        headers: vec![("content-type", "text/event-stream".into())],
+        ..reply(200, json!({}))
+    }
+}
+
+type Streamed = (
+    Result<tandem_model::Completion, ModelError>,
+    Vec<String>,
+    Arc<Mutex<Vec<Seen>>>,
+);
+
+/// Streams `reply` back; returns the result, every text delta in order, and the requests.
+async fn stream_against(protocol: Protocol, reply: Reply, options: ClientOptions) -> Streamed {
+    let (addr, seen) = serve(reply).await;
+    let root = TempRoot::new();
+    let mut p = root.project();
+    let sendable = local_sendable(&mut p, &format!("http://{addr}"), "hi");
+    let mut deltas = Vec::new();
+    let result = ModelClient::new(options)
+        .unwrap()
+        .complete_streaming(protocol, sendable, None, |t: &str| {
+            deltas.push(t.to_owned())
+        })
+        .await;
+    (result, deltas, seen)
+}
+
+#[tokio::test]
+async fn openai_compatible_stream_round_trip() {
+    let body = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+        ": keep-alive\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"lo\"},\"finish_reason\":null}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"choices\":[],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":2}}\n\n",
+        "data: [DONE]\n\n",
+    );
+    let (result, deltas, seen) = stream_against(
+        Protocol::OpenAiCompatible,
+        stream_reply(body),
+        ClientOptions::default(),
+    )
+    .await;
+    let completion = result.unwrap();
+    assert_eq!(deltas, ["Hel", "lo"]);
+    assert_eq!(completion.text, "Hello");
+    assert_eq!(completion.finish.as_deref(), Some("stop"));
+    assert_eq!(completion.input_tokens, Some(9));
+    assert_eq!(completion.output_tokens, Some(2));
+
+    let seen = only(&seen);
+    assert_eq!(seen.path, "/chat/completions");
+    assert_eq!(seen.accept.as_deref(), Some("text/event-stream"));
+    assert_eq!(
+        seen.json(),
+        json!({
+            "model": "m-1",
+            "messages": expected_messages("hi"),
+            "stream": true,
+            "stream_options": {"include_usage": true}
+        })
+    );
+}
+
+#[tokio::test]
+async fn anthropic_stream_round_trip() {
+    let body = concat!(
+        "event: message_start\r\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"content\":[],\"usage\":{\"input_tokens\":25,\"output_tokens\":1}}}\r\n\r\n",
+        "event: content_block_start\r\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\r\n\r\n",
+        "event: ping\r\n",
+        "data: {\"type\":\"ping\"}\r\n\r\n",
+        "event: content_block_delta\r\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hello\"}}\r\n\r\n",
+        "event: content_block_delta\r\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"!\"}}\r\n\r\n",
+        "event: content_block_stop\r\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\r\n\r\n",
+        "event: message_delta\r\n",
+        "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\",\"stop_sequence\":null},\"usage\":{\"output_tokens\":15}}\r\n\r\n",
+        "event: message_stop\r\n",
+        "data: {\"type\":\"message_stop\"}\r\n\r\n",
+    );
+    let (result, deltas, seen) = stream_against(
+        Protocol::Anthropic,
+        stream_reply(body),
+        ClientOptions::default(),
+    )
+    .await;
+    let completion = result.unwrap();
+    assert_eq!(deltas, ["Hello", "!"]);
+    assert_eq!(completion.text, "Hello!");
+    assert_eq!(completion.finish.as_deref(), Some("end_turn"));
+    assert_eq!(completion.input_tokens, Some(25));
+    assert_eq!(completion.output_tokens, Some(15));
+
+    let seen = only(&seen);
+    assert_eq!(seen.path, "/v1/messages");
+    assert_eq!(seen.accept.as_deref(), Some("text/event-stream"));
+    assert_eq!(seen.json()["stream"], true);
+}
+
+#[tokio::test]
+async fn ollama_stream_round_trip() {
+    let body = concat!(
+        "{\"model\":\"m-1\",\"message\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"done\":false}\n",
+        "{\"model\":\"m-1\",\"message\":{\"role\":\"assistant\",\"content\":\" there\"},\"done\":false}\n",
+        "{\"model\":\"m-1\",\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":7,\"eval_count\":2}\n",
+    );
+    let (result, deltas, seen) = stream_against(
+        Protocol::Ollama,
+        stream_reply(body),
+        ClientOptions::default(),
+    )
+    .await;
+    let completion = result.unwrap();
+    assert_eq!(deltas, ["Hi", " there"]);
+    assert_eq!(completion.text, "Hi there");
+    assert_eq!(completion.finish.as_deref(), Some("stop"));
+    assert_eq!(completion.input_tokens, Some(7));
+    assert_eq!(completion.output_tokens, Some(2));
+
+    let seen = only(&seen);
+    assert_eq!(seen.path, "/api/chat");
+    assert_eq!(seen.accept.as_deref(), Some("application/x-ndjson"));
+    assert_eq!(
+        seen.json(),
+        json!({"model": "m-1", "messages": expected_messages("hi"), "stream": true})
+    );
+}
+
+#[tokio::test]
+async fn truncated_streams_are_rejected() {
+    let cases = [
+        (
+            Protocol::OpenAiCompatible,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n",
+        ),
+        (
+            Protocol::Anthropic,
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hel\"}}\n\n",
+        ),
+        (
+            Protocol::Ollama,
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"Hel\"},\"done\":false}\n",
+        ),
+    ];
+    for (protocol, body) in cases {
+        let (result, _, _) =
+            stream_against(protocol, stream_reply(body), ClientOptions::default()).await;
+        assert!(
+            matches!(result, Err(ModelError::InvalidResponse(_))),
+            "{protocol:?}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn errors_inside_a_stream_are_reported() {
+    let cases = [
+        (
+            Protocol::Anthropic,
+            "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n",
+            "Overloaded",
+        ),
+        (
+            Protocol::OpenAiCompatible,
+            "data: {\"error\":{\"message\":\"context too long\"}}\n\n",
+            "context too long",
+        ),
+        (
+            Protocol::Ollama,
+            "{\"error\":\"model crashed\"}\n",
+            "model crashed",
+        ),
+    ];
+    for (protocol, body, expected) in cases {
+        let (result, _, _) =
+            stream_against(protocol, stream_reply(body), ClientOptions::default()).await;
+        match result {
+            Err(ModelError::Provider(message)) => assert_eq!(message, expected),
+            other => panic!("{protocol:?}: expected provider error, got {other:?}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn stream_with_an_error_status_reports_the_provider_message() {
+    let (result, deltas, _) = stream_against(
+        Protocol::Anthropic,
+        reply(
+            401,
+            json!({"type": "error", "error": {"type": "authentication_error", "message": "invalid x-api-key"}}),
+        ),
+        ClientOptions::default(),
+    )
+    .await;
+    assert!(deltas.is_empty());
+    match result {
+        Err(ModelError::Status { status, message }) => {
+            assert_eq!(status, 401);
+            assert_eq!(message, "invalid x-api-key");
+        }
+        other => panic!("expected status error, got {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn oversized_stream_is_rejected() {
+    let chunk = "data: {\"choices\":[{\"delta\":{\"content\":\"yyyyyyyyyyyyyyyyyyyy\"}}]}\n\n";
+    let options = ClientOptions {
+        max_response_bytes: 1024,
+        ..ClientOptions::default()
+    };
+    let (result, _, _) = stream_against(
+        Protocol::OpenAiCompatible,
+        stream_reply(&chunk.repeat(100)),
+        options,
+    )
+    .await;
+    assert!(
+        matches!(result, Err(ModelError::ResponseTooLarge { limit: 1024 })),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn malformed_stream_events_are_rejected() {
+    for (protocol, body) in [
+        (Protocol::OpenAiCompatible, "data: {not json\n\n"),
+        (Protocol::Anthropic, "data: [1, 2\n\n"),
+        (Protocol::Ollama, "{\"message\":\n"),
+    ] {
+        let (result, _, _) =
+            stream_against(protocol, stream_reply(body), ClientOptions::default()).await;
+        assert!(
+            matches!(result, Err(ModelError::InvalidResponse(_))),
+            "{protocol:?}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn either_end_marker_completes_a_stream() {
+    let cases = [
+        (
+            Protocol::OpenAiCompatible,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"},\"finish_reason\":\"stop\"}]}\n\n",
+        ),
+        (
+            Protocol::OpenAiCompatible,
+            "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: [DONE]\n\n",
+        ),
+        (
+            Protocol::Ollama,
+            "{\"message\":{\"role\":\"assistant\",\"content\":\"ok\"},\"done\":true}",
+        ),
+    ];
+    for (protocol, body) in cases {
+        let (result, deltas, _) =
+            stream_against(protocol, stream_reply(body), ClientOptions::default()).await;
+        assert_eq!(result.unwrap().text, "ok", "{protocol:?}: {body}");
+        assert_eq!(deltas, ["ok"]);
+    }
 }
