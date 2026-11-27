@@ -2,17 +2,21 @@
 //!
 //! Nothing here sends data to a model. `preview` only shows what would be
 //! sent and the policy's verdict; releasing happens in the model client.
+//! API keys go to the system credential store (see `keys`).
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
+use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use ratatui::crossterm::terminal;
 use tandem_project::{
     MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits, OutboundMessage,
     OutboundRequest, ServiceLocality, ServiceStatus, Verdict,
 };
 
-use crate::{Result, Sel, clean, format_ms, local_offset, open, parse};
+use crate::keys::account;
+use crate::{Env, Result, Sel, clean, format_ms, local_offset, open, parse};
 
 #[derive(Subcommand)]
 pub(crate) enum OutboundCmd {
@@ -97,9 +101,27 @@ pub(crate) enum ServiceCmd {
         sel: Sel,
         name: String,
     },
+    /// Store the service's API key in the system credential store; the key
+    /// is read from standard input (hidden when typed or pasted)
+    SetKey {
+        #[command(flatten)]
+        sel: Sel,
+        name: String,
+    },
+    /// Remove the service's API key from the system credential store
+    ClearKey {
+        #[command(flatten)]
+        sel: Sel,
+        name: String,
+    },
 }
 
-pub(crate) fn outbound_cmd(data: &Path, cmd: OutboundCmd, out: &mut dyn Write) -> Result<()> {
+pub(crate) fn outbound_cmd(
+    data: &Path,
+    cmd: OutboundCmd,
+    env: Env<'_>,
+    out: &mut dyn Write,
+) -> Result<()> {
     match cmd {
         OutboundCmd::Status { sel } => {
             let project = open(data, &sel.project)?;
@@ -142,7 +164,7 @@ pub(crate) fn outbound_cmd(data: &Path, cmd: OutboundCmd, out: &mut dyn Write) -
                 limits.per_request_bytes, limits.total_bytes
             )?;
         }
-        OutboundCmd::Service(cmd) => service_cmd(data, cmd, out)?,
+        OutboundCmd::Service(cmd) => service_cmd(data, cmd, env, out)?,
         OutboundCmd::Preview {
             sel,
             service,
@@ -206,7 +228,7 @@ pub(crate) fn outbound_cmd(data: &Path, cmd: OutboundCmd, out: &mut dyn Write) -
     Ok(())
 }
 
-fn service_cmd(data: &Path, cmd: ServiceCmd, out: &mut dyn Write) -> Result<()> {
+fn service_cmd(data: &Path, cmd: ServiceCmd, env: Env<'_>, out: &mut dyn Write) -> Result<()> {
     match cmd {
         ServiceCmd::Add {
             sel,
@@ -251,8 +273,81 @@ fn service_cmd(data: &Path, cmd: ServiceCmd, out: &mut dyn Write) -> Result<()> 
             open(data, &sel.project)?.set_outbound_service_status(&name, ServiceStatus::Active)?;
             writeln!(out, "enabled service {}", clean(&name))?;
         }
+        ServiceCmd::SetKey { sel, name } => {
+            let account = key_account(data, &sel, &name)?;
+            let key = read_secret(env.input, env.interactive, out)?;
+            // Validate as the model client will, so a bad key fails now.
+            tandem_model::ApiKey::new(&key).map_err(|e| e.to_string())?;
+            env.keys.set(&account, key.trim())?;
+            writeln!(
+                out,
+                "stored the API key of service {} in the system credential store",
+                clean(&name)
+            )?;
+        }
+        ServiceCmd::ClearKey { sel, name } => {
+            let account = key_account(data, &sel, &name)?;
+            if env.keys.delete(&account)? {
+                writeln!(out, "removed the API key of service {}", clean(&name))?;
+            } else {
+                writeln!(out, "service {} has no stored API key", clean(&name))?;
+            }
+        }
     }
     Ok(())
+}
+
+fn key_account(data: &Path, sel: &Sel, name: &str) -> Result<String> {
+    let project = open(data, &sel.project)?;
+    let service = project
+        .outbound_services()?
+        .into_iter()
+        .find(|s| s.name == name)
+        .ok_or_else(|| format!("outbound service not found: {}", clean(name)))?;
+    Ok(account(&project.info()?.id, &service.id))
+}
+
+/// One line from `input`; from a terminal, read without echo.
+fn read_secret(input: &mut dyn BufRead, interactive: bool, out: &mut dyn Write) -> Result<String> {
+    if !interactive {
+        let mut line = String::new();
+        input.read_line(&mut line)?;
+        return Ok(line);
+    }
+    write!(out, "API key (input is hidden, Enter to finish): ")?;
+    out.flush()?;
+    terminal::enable_raw_mode()?;
+    let key = read_hidden();
+    // Restore the terminal even when reading failed.
+    let restored = terminal::disable_raw_mode();
+    writeln!(out)?;
+    let key = key?;
+    restored?;
+    Ok(key)
+}
+
+fn read_hidden() -> Result<String> {
+    let mut key = String::new();
+    loop {
+        let Event::Key(press) = event::read()? else {
+            continue;
+        };
+        if press.kind != KeyEventKind::Press {
+            continue;
+        }
+        match press.code {
+            KeyCode::Enter => return Ok(key),
+            KeyCode::Esc => return Err("cancelled".into()),
+            KeyCode::Char('c') if press.modifiers.contains(KeyModifiers::CONTROL) => {
+                return Err("cancelled".into());
+            }
+            KeyCode::Char(c) => key.push(c),
+            KeyCode::Backspace => {
+                key.pop();
+            }
+            _ => {}
+        }
+    }
 }
 
 fn read_text(path: &Path) -> Result<String> {

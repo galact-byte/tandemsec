@@ -4,17 +4,19 @@
 //! lives in `<data>/ca`. Target content (URLs, headers, bodies, tool titles)
 //! is untrusted and printed with control characters escaped.
 
+mod keys;
 mod outbound;
 pub mod tui;
 
 use std::ffi::OsString;
-use std::io::Write;
+use std::io::{BufRead, IsTerminal, Write};
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd};
 use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
@@ -359,9 +361,33 @@ where
     s.parse().map_err(|e: T::Err| e.to_string())
 }
 
+/// What a command may use besides its arguments.
+pub struct Env<'a> {
+    pub input: &'a mut dyn BufRead,
+    /// `input` is a terminal: secrets are then read without echo.
+    pub interactive: bool,
+    pub keys: &'a dyn KeyStore,
+}
+
+/// Runs with standard input and the system credential store.
+pub fn run<I, T>(args: I, out: &mut dyn Write) -> Result<()>
+where
+    I: IntoIterator<Item = T>,
+    T: Into<OsString> + Clone,
+{
+    let interactive = std::io::stdin().is_terminal();
+    let mut input = std::io::BufReader::new(std::io::stdin());
+    let env = Env {
+        input: &mut input,
+        interactive,
+        keys: &SystemKeyStore,
+    };
+    run_with(args, env, out)
+}
+
 /// Parses `args` (program name first) and runs the command, printing to `out`.
 /// Without a command the terminal UI opens.
-pub fn run<I, T>(args: I, out: &mut dyn Write) -> Result<()>
+pub fn run_with<I, T>(args: I, env: Env<'_>, out: &mut dyn Write) -> Result<()>
 where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
@@ -421,7 +447,7 @@ where
             block,
             insecure,
         } => proxy(&data, &sel, port, seconds, block, insecure, out),
-        Command::Outbound(cmd) => outbound_cmd(&data, cmd, out),
+        Command::Outbound(cmd) => outbound_cmd(&data, cmd, env, out),
         Command::Ca => {
             let ca = LocalCa::load_or_create(&data.join("ca"))?;
             let path = ca.cert_path();

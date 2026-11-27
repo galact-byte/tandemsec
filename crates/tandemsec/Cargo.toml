@@ -9,8 +9,10 @@ publish.workspace = true
 
 [dependencies]
 clap.workspace = true
+keyring.workspace = true
 ratatui.workspace = true
 tokio = { workspace = true, features = ["signal"] }
+tandem-model = { path = "../tandem-model" }
 tandem-project = { path = "../tandem-project" }
 tandem-proxy = { path = "../tandem-proxy" }
 tandem-report = { path = "../tandem-report" }

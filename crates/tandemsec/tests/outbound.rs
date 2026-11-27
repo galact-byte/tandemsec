@@ -376,3 +376,116 @@ fn log_lists_decisions_without_message_text() {
         "{status}"
     );
 }
+
+/// Every file under the data directory, for checking that a key never lands there.
+fn all_bytes(dir: &std::path::Path) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            bytes.extend(all_bytes(&path));
+        } else {
+            bytes.extend(std::fs::read(&path).unwrap());
+        }
+    }
+    bytes
+}
+
+fn contains(haystack: &[u8], needle: &str) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn api_keys_go_to_the_key_store_and_never_into_the_project() {
+    let data = TempData::new();
+    pentest(&data);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "cloud",
+        "https://api.example.com/v1",
+        "--locality",
+        "external",
+        "--protocol",
+        "openai",
+    ]);
+    let set_key = ["outbound", "service", "set-key", "-p", "t", "cloud"];
+    let out = data.ok_input(&set_key, "  sk-first-111  \n");
+    assert!(out.contains("cloud"), "{out}");
+    assert!(!out.contains("sk-first"), "{out}");
+
+    let project = data.project().info().unwrap().id;
+    let service = data.project().outbound_services().unwrap()[0].id.clone();
+    let stored = data.keys().entries();
+    assert_eq!(stored.len(), 1, "{stored:?}");
+    assert!(stored[0].0.contains(&project), "{stored:?}");
+    assert!(stored[0].0.contains(&service), "{stored:?}");
+    assert_eq!(stored[0].1, "sk-first-111");
+
+    data.ok_input(&set_key, "sk-second-222\n");
+    assert_eq!(
+        data.keys().entries(),
+        vec![(stored[0].0.clone(), "sk-second-222".to_owned())]
+    );
+    let everything = all_bytes(data.path());
+    assert!(!contains(&everything, "sk-first-111"));
+    assert!(!contains(&everything, "sk-second-222"));
+
+    for (input, reason) in [("\n", "empty"), ("sk with space\n", "visible ASCII")] {
+        let err = data.run_input(&set_key, input).unwrap_err();
+        assert!(err.contains(reason), "{err}");
+    }
+    let err = data
+        .run_input(
+            &["outbound", "service", "set-key", "-p", "t", "nope"],
+            "sk-x\n",
+        )
+        .unwrap_err();
+    assert!(err.contains("outbound service not found: nope"), "{err}");
+    assert_eq!(data.keys().entries()[0].1, "sk-second-222");
+
+    let clear = ["outbound", "service", "clear-key", "-p", "t", "cloud"];
+    let out = data.ok(&clear);
+    assert!(out.contains("removed"), "{out}");
+    assert!(data.keys().entries().is_empty());
+    let out = data.ok(&clear);
+    assert!(out.contains("no stored API key"), "{out}");
+}
+
+#[test]
+fn a_failing_key_store_is_reported_and_changes_nothing() {
+    let data = TempData::new();
+    pentest(&data);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "cloud",
+        "https://api.example.com/v1",
+        "--locality",
+        "external",
+        "--protocol",
+        "anthropic",
+    ]);
+    data.keys().fail(true);
+    let err = data
+        .run_input(
+            &["outbound", "service", "set-key", "-p", "t", "cloud"],
+            "sk-a\n",
+        )
+        .unwrap_err();
+    assert!(err.contains("credential store"), "{err}");
+    let err = data
+        .run(&["outbound", "service", "clear-key", "-p", "t", "cloud"])
+        .unwrap_err();
+    assert!(err.contains("credential store"), "{err}");
+    data.keys().fail(false);
+    assert!(data.keys().entries().is_empty());
+}

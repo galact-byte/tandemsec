@@ -1,13 +1,63 @@
 #![allow(dead_code)]
 
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 
 use tandem_project::{Project, Workspace};
+use tandemsec::{Env, KeyStore};
 use zip::write::SimpleFileOptions;
 
+/// In-memory key store, so tests never touch the system credential store.
+#[derive(Default)]
+pub struct MemoryKeys {
+    keys: RefCell<BTreeMap<String, String>>,
+    fail: Cell<bool>,
+}
+
+impl MemoryKeys {
+    /// Stored (account, key) pairs.
+    pub fn entries(&self) -> Vec<(String, String)> {
+        let keys = self.keys.borrow();
+        keys.iter().map(|(a, k)| (a.clone(), k.clone())).collect()
+    }
+
+    /// Makes every later call fail until switched off again.
+    pub fn fail(&self, fail: bool) {
+        self.fail.set(fail);
+    }
+
+    fn check(&self) -> tandemsec::Result<()> {
+        if self.fail.get() {
+            return Err("system credential store: locked".into());
+        }
+        Ok(())
+    }
+}
+
+impl KeyStore for MemoryKeys {
+    fn get(&self, account: &str) -> tandemsec::Result<Option<String>> {
+        self.check()?;
+        Ok(self.keys.borrow().get(account).cloned())
+    }
+
+    fn set(&self, account: &str, key: &str) -> tandemsec::Result<()> {
+        self.check()?;
+        self.keys
+            .borrow_mut()
+            .insert(account.to_owned(), key.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> tandemsec::Result<bool> {
+        self.check()?;
+        Ok(self.keys.borrow_mut().remove(account).is_some())
+    }
+}
+
 /// Data directory under the system temp dir, removed on drop.
-pub struct TempData(pub PathBuf);
+pub struct TempData(pub PathBuf, pub MemoryKeys);
 
 impl TempData {
     pub fn new() -> Self {
@@ -23,15 +73,24 @@ impl TempData {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir_all(&dir).unwrap();
-        Self(dir)
+        Self(dir, MemoryKeys::default())
     }
 
     pub fn path(&self) -> &Path {
         &self.0
     }
 
+    pub fn keys(&self) -> &MemoryKeys {
+        &self.1
+    }
+
     /// Runs `tandemsec --data <dir> <args>` and returns what it printed.
     pub fn run(&self, args: &[&str]) -> Result<String, String> {
+        self.run_input(args, "")
+    }
+
+    /// Like [`run`](Self::run), with `input` as standard input (not a terminal).
+    pub fn run_input(&self, args: &[&str], input: &str) -> Result<String, String> {
         let mut argv = vec![
             "tandemsec".to_owned(),
             "--data".to_owned(),
@@ -39,13 +98,22 @@ impl TempData {
         ];
         argv.extend(args.iter().map(|a| (*a).to_owned()));
         let mut out = Vec::new();
-        let result = tandemsec::run(argv, &mut out);
+        let env = Env {
+            input: &mut input.as_bytes(),
+            interactive: false,
+            keys: &self.1,
+        };
+        let result = tandemsec::run_with(argv, env, &mut out);
         let text = String::from_utf8(out).unwrap();
         result.map(|()| text).map_err(|e| e.to_string())
     }
 
     pub fn ok(&self, args: &[&str]) -> String {
-        self.run(args)
+        self.ok_input(args, "")
+    }
+
+    pub fn ok_input(&self, args: &[&str], input: &str) -> String {
+        self.run_input(args, input)
             .unwrap_or_else(|e| panic!("tandemsec {args:?} failed: {e}"))
     }
 

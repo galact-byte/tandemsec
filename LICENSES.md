@@ -26,6 +26,7 @@
 | base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |
 | clap（`derive` 特性） | 4.6.10 | MIT OR Apache-2.0 | tandemsec | 命令行子命令与参数解析 |
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
+| keyring（`v1` 默认特性；经它引入 keyring-core 1.1.0 与各平台存储） | 4.2.0 | MIT OR Apache-2.0 | tandemsec | 把模型服务的 API Key 存进系统凭据存储：Windows 凭据管理器（windows-native-keyring-store 1.1.0）、macOS 钥匙串（apple-native-keyring-store 1.0.3）、Linux Secret Service（zbus-secret-service-keyring-store 1.0.1，纯 Rust 的 zbus 5.19.0，不链接 libdbus） |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 
@@ -43,7 +44,7 @@
 | subtle | BSD-3-Clause | 加密库 | |
 | zlib-rs | Zlib | zip（deflate） | |
 | unicode-ident | (MIT OR Apache-2.0) AND Unicode-3.0 | 过程宏 | 只在编译期使用 |
-| memchr | Unlicense OR MIT | 多处 | 按 MIT 使用 |
+| memchr、byteorder | Unlicense OR MIT | 多处；byteorder 经 keyring 的 Linux 存储引入 | 按 MIT 使用 |
 | SQLite | 公有领域 | libsqlite3-sys（bundled） | 无需署名 |
 | icu_* / zerovec / yoke / zerofrom / tinystr / litemap / writeable / zerotrie / potential_utf | Unicode-3.0 | url → idna（国际化域名） | 分发时随附 Unicode 许可文本 |
 
