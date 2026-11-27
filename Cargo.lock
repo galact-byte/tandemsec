@@ -2518,6 +2518,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "tandem-model"
+version = "0.0.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-rustls",
+ "hyper-util",
+ "rustls",
+ "serde_json",
+ "tandem-project",
+ "thiserror 2.0.21",
+ "tokio",
+ "url",
+ "webpki-roots 1.0.12",
+]
+
+[[package]]
 name = "tandem-project"
 version = "0.0.0"
 dependencies = [

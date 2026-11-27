@@ -134,6 +134,7 @@ cargo test --workspace --locked
 | `crates/tandemsec` | 命令行与终端界面 |
 | `crates/tandem-project` | 项目数据、授权判定、流量与工具结果导入、审计日志 |
 | `crates/tandem-proxy` | 录制用 HTTPS 代理与重放 |
+| `crates/tandem-model` | 模型客户端（只发送外发网关放行的内容） |
 | `crates/tandem-report` / `crates/tandem-docx` | 报告数据与 DOCX 模板渲染 |
 | `docs/adr` | 架构决策记录 |
 

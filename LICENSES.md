@@ -9,15 +9,17 @@
 | quick-xml | 0.42.0 | MIT | tandem-docx、tandem-project | 解析与写出 DOCX 中的 XML 部件；解析 nmap XML 结果 |
 | zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
-| serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project、tandem-report | 渲染数据、报告数据、流量头部与审计日志记录的 JSON 序列化 |
+| serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project、tandem-report、tandem-model | 渲染数据、报告数据、流量头部与审计日志记录的 JSON 序列化；模型请求与响应 |
 | hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
-| hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy | 代理到上游服务器的 TLS 连接 |
-| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy | 校验上游证书用的 Mozilla 根证书 |
-| tokio | 1.54.1 | MIT | tandem-proxy、tandemsec | 异步运行时；tandemsec 用 `signal` 特性在 Ctrl+C 时停止代理 |
-| http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy | 在转发时复制请求/响应体 |
+| hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy、tandem-model | 代理到上游服务器、模型客户端到模型服务的 TLS 连接 |
+| hyper / hyper-util（`client-legacy` 特性） | 1.13.0 / 0.1.21 | MIT | tandem-model | 模型客户端的 HTTP/1.1 与 HTTP/2 请求（tandem-proxy 经 hudsucker 已引入同版本） |
+| rustls（`aws_lc_rs` 后端） | 0.23.46 | Apache-2.0 OR ISC OR MIT | tandem-model | 模型客户端的 TLS 配置（tandem-proxy 经 hudsucker 已引入同版本） |
+| webpki-roots | 1.0.12 | CDLA-Permissive-2.0 | tandem-proxy、tandem-model | 校验上游与模型服务证书用的 Mozilla 根证书 |
+| tokio | 1.54.1 | MIT | tandem-proxy、tandem-model、tandemsec | 异步运行时；tandemsec 用 `signal` 特性在 Ctrl+C 时停止代理 |
+| http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy、tandem-model | 在转发时复制请求/响应体；读取模型响应 |
 | rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
 | uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
-| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project | 授权判定前解析并规范化目标 URL 与主机；校验外发服务端点 |
+| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project、tandem-model | 授权判定前解析并规范化目标 URL 与主机；校验外发服务端点；拼接模型接口地址 |
 | regex（启用默认特性） | 1.13.2 | MIT OR Apache-2.0 | tandem-project | 外发网关脱敏：识别密钥、邮箱、IP 与主机名 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
 | time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
