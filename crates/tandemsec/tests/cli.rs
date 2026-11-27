@@ -457,12 +457,7 @@ fn repositories_are_imported_as_snapshots_and_listed() {
     data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
     let src = data.path().join("shop-src");
     std::fs::create_dir_all(src.join("src")).unwrap();
-    std::fs::write(
-        src.join("src").join("Login.java"),
-        "class Login {}
-",
-    )
-    .unwrap();
+    std::fs::write(src.join("src").join("Login.java"), "class Login {}\n").unwrap();
     let src = src.to_str().unwrap();
 
     let out = data.ok(&[
@@ -483,4 +478,102 @@ fn repositories_are_imported_as_snapshots_and_listed() {
             .is_err()
     );
     assert_eq!(data.project().repositories().unwrap().len(), 1);
+}
+
+#[test]
+fn sarif_results_are_imported_against_a_repository() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(src.join("src").join("Login.java"), "class Login {}\n").unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap().remove(0).id;
+
+    let sarif = data.path().join("scan.sarif");
+    let doc = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "Opengrep", "rules": [{"id": "java.sqli",
+                "properties": {"tags": ["CWE-89: SQL Injection"]}}]}},
+            "results": [{"ruleId": "java.sqli", "message": {"text": "SQL injection"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/Login.java"},
+                    "region": {"startLine": 1}}}]}]
+        }]
+    });
+    std::fs::write(&sarif, serde_json::to_vec(&doc).unwrap()).unwrap();
+    let out = data.ok(&["repo", "sarif", "-p", "t", &repo, sarif.to_str().unwrap()]);
+    assert!(out.contains("imported 1 observation"), "{out}");
+    let observations = data.project().observations().unwrap();
+    assert_eq!(observations.len(), 1);
+    assert_eq!(observations[0].vuln_class.as_deref(), Some("CWE-89"));
+
+    assert!(
+        data.run(&[
+            "repo",
+            "sarif",
+            "-p",
+            "t",
+            "no-such-repo",
+            sarif.to_str().unwrap()
+        ])
+        .is_err()
+    );
+    assert_eq!(data.project().observations().unwrap().len(), 1);
+}
+
+#[test]
+fn opengrep_scans_refuse_missing_binaries_and_remote_rules() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(
+        src.join("a.py"),
+        "print(1)
+",
+    )
+    .unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap().remove(0).id;
+    let rules = data.path().join("rules.yml");
+    std::fs::write(
+        &rules,
+        "rules: []
+",
+    )
+    .unwrap();
+    let rules = rules.to_str().unwrap();
+
+    let missing = data.path().join("no-opengrep");
+    let err = data
+        .run(&[
+            "repo",
+            "scan",
+            "-p",
+            "t",
+            &repo,
+            "--config",
+            rules,
+            "--opengrep",
+            missing.to_str().unwrap(),
+        ])
+        .unwrap_err();
+    assert!(err.contains("opengrep"), "{err}");
+    // An existing file stands in for the binary: the remote config is refused first.
+    let err = data
+        .run(&[
+            "repo",
+            "scan",
+            "-p",
+            "t",
+            &repo,
+            "--config",
+            "p/python",
+            "--opengrep",
+            rules,
+        ])
+        .unwrap_err();
+    assert!(err.contains("opengrep config"), "{err}");
+    assert!(data.project().observations().unwrap().is_empty());
 }

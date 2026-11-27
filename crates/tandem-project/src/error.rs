@@ -108,6 +108,10 @@ pub enum Error {
     /// Scanner output that cannot be imported; nothing was stored.
     #[error("invalid {tool} output: {reason}")]
     InvalidToolOutput { tool: &'static str, reason: String },
+
+    /// An external tool exited with a failure; nothing was stored.
+    #[error("{tool} failed: {reason}")]
+    ToolFailed { tool: &'static str, reason: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

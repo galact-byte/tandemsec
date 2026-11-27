@@ -8,6 +8,7 @@ mod error;
 mod findings;
 mod har;
 mod model;
+mod opengrep;
 mod outbound;
 mod project;
 mod purge;
@@ -15,6 +16,7 @@ mod redact;
 mod redaction;
 mod repository;
 mod rules;
+mod sarif;
 mod storage;
 mod target;
 mod tools;
@@ -38,6 +40,7 @@ pub use model::{
     ProposalStatus, Recorded, RepositoryImport, Rule, RuleEffect, RuleStatus, Scenario,
     ServiceLocality, ServiceStatus, Severity, StateChange, TargetKind,
 };
+pub use opengrep::OpengrepScan;
 pub use outbound::{
     Approval, NewService, OutboundLimits, OutboundMessage, OutboundPreview, OutboundRecord,
     OutboundRequest, OutboundService, Release, Sendable, Verdict,
@@ -46,6 +49,7 @@ pub use project::Project;
 pub use purge::BodyPurge;
 pub use redaction::RedactionKey;
 pub use rules::{Decision, Denial, ScopeSnapshot};
+pub use sarif::SarifImport;
 pub use storage::StorageUsage;
 pub use target::Target;
 pub use tools::{ToolFormat, ToolImport};

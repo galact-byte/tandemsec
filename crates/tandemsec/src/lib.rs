@@ -26,8 +26,9 @@ use report::{ReportCmd, report_cmd};
 use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
     FindingField, FindingStatus, HttpLocation, Location, NewAsset, NewEvidence, NewObservation,
-    NewProject, NewRepository, NewRule, ObservationStatus, Operation, Operations, Project,
-    RuleEffect, Scenario, Severity, TargetKind, ToolFormat, Workspace,
+    NewProject, NewRepository, NewRule, ObservationStatus, OpengrepScan, Operation, Operations,
+    Project, RuleEffect, SarifImport, Scenario, Severity, TargetKind, ToolFormat, ToolImport,
+    Workspace,
 };
 use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
 
@@ -292,6 +293,28 @@ enum RepoCmd {
         /// Asset id the code belongs to
         #[arg(long)]
         asset: Option<String>,
+    },
+    /// Import SARIF 2.1.0 results whose paths are relative to a repository snapshot
+    Sarif {
+        #[command(flatten)]
+        sel: Sel,
+        /// Repository id (see `repo list`)
+        repository: String,
+        /// SARIF file, e.g. from `opengrep scan --sarif`
+        file: PathBuf,
+    },
+    /// Run Opengrep on a repository snapshot and import the results
+    Scan {
+        #[command(flatten)]
+        sel: Sel,
+        /// Repository id (see `repo list`)
+        repository: String,
+        /// Local rule file or directory; repeatable. Registry names and URLs are refused.
+        #[arg(long = "config", required = true)]
+        configs: Vec<PathBuf>,
+        /// Opengrep executable (defaults to `opengrep` on PATH)
+        #[arg(long)]
+        opengrep: Option<PathBuf>,
     },
     List {
         #[command(flatten)]
@@ -811,6 +834,31 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, out: &mut dyn Write) -> Result<()> {
                 imported.skipped
             )?;
         }
+        RepoCmd::Sarif {
+            sel,
+            repository,
+            file,
+        } => {
+            let bytes =
+                std::fs::read(&file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+            let imported = open(data, &sel.project)?.import_sarif(&repository, &bytes)?;
+            report_sarif_import(&imported, out)?;
+        }
+        RepoCmd::Scan {
+            sel,
+            repository,
+            configs,
+            opengrep,
+        } => {
+            let binary = match opengrep {
+                Some(path) => path,
+                None => find_on_path("opengrep")
+                    .ok_or("opengrep not found on PATH; pass --opengrep <path>")?,
+            };
+            let scan = OpengrepScan { binary, configs };
+            let imported = open(data, &sel.project)?.scan_opengrep(&repository, &scan)?;
+            report_sarif_import(&imported, out)?;
+        }
         RepoCmd::List { sel } => {
             for r in open(data, &sel.project)?.repositories()? {
                 writeln!(
@@ -856,6 +904,10 @@ fn import(
         ImportFormat::DdddNext => ToolFormat::DdddNext,
     };
     let imported = project.import_tool_output(tool, &bytes)?;
+    report_tool_import(&imported, out)
+}
+
+fn report_tool_import(imported: &ToolImport, out: &mut dyn Write) -> Result<()> {
     let attached = imported
         .observations
         .iter()
@@ -869,6 +921,39 @@ fn import(
         imported.skipped
     )?;
     Ok(())
+}
+
+fn report_sarif_import(imported: &SarifImport, out: &mut dyn Write) -> Result<()> {
+    let attached = imported
+        .observations
+        .iter()
+        .filter(|o| o.finding_id.is_some())
+        .count();
+    writeln!(
+        out,
+        "imported {} observations ({attached} attached to existing findings), {} results skipped",
+        imported.observations.len(),
+        imported.skipped
+    )?;
+    if !imported.tool_errors.is_empty() {
+        writeln!(
+            out,
+            "warning: the tool reported {} problems; affected files may be unscanned:",
+            imported.tool_errors.len()
+        )?;
+        for e in &imported.tool_errors {
+            writeln!(out, "  {}", clean(e))?;
+        }
+    }
+    Ok(())
+}
+
+/// The first `name` executable in PATH (with the `.exe` suffix on Windows).
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    std::env::split_paths(&std::env::var_os("PATH")?)
+        .map(|dir| dir.join(&file))
+        .find(|path| path.is_file())
 }
 
 fn history(project: &Project, filter: &ExchangeFilter, out: &mut dyn Write) -> Result<()> {
