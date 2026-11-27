@@ -7,6 +7,7 @@
 mod agent;
 mod keys;
 mod outbound;
+mod report;
 pub mod tui;
 pub mod web;
 
@@ -21,6 +22,7 @@ use agent::{AgentCmd, agent_cmd};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd};
+use report::{ReportCmd, report_cmd};
 use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
     FindingField, FindingStatus, HttpLocation, NewAsset, NewEvidence, NewObservation, NewProject,
@@ -118,14 +120,19 @@ enum Command {
     /// Findings: reviewed issues that go into the report
     #[command(subcommand)]
     Finding(FindingCmd),
-    /// Fill a Word template with confirmed findings
+    /// Fill a Word template with confirmed findings, or learn a template
+    /// from a sample report
+    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
     Report {
-        #[command(flatten)]
-        sel: Sel,
-        #[arg(long)]
-        template: PathBuf,
-        #[arg(long)]
-        out: PathBuf,
+        #[command(subcommand)]
+        cmd: Option<ReportCmd>,
+        /// Project name or id
+        #[arg(short, long, value_name = "PROJECT", required = true)]
+        project: Option<String>,
+        #[arg(long, required = true)]
+        template: Option<PathBuf>,
+        #[arg(long, required = true)]
+        out: Option<PathBuf>,
         /// Report date [default: today]
         #[arg(long)]
         date: Option<String>,
@@ -450,13 +457,17 @@ where
         } => replay(&data, &sel, &exchange, insecure, timeout, out),
         Command::Obs(cmd) => obs_cmd(&data, cmd, out),
         Command::Finding(cmd) => finding_cmd(&data, cmd, out),
+        Command::Report { cmd: Some(cmd), .. } => report_cmd(&data, cmd, env, out),
         Command::Report {
-            sel,
-            template,
-            out: path,
+            cmd: None,
+            project: Some(project),
+            template: Some(template),
+            out: Some(path),
             date,
             force,
-        } => report(&data, &sel, &template, &path, date, force, out),
+        } => report(&data, &Sel { project }, &template, &path, date, force, out),
+        // clap requires all three when no subcommand is given.
+        Command::Report { .. } => Err("pass -p, --template and --out".into()),
         Command::Audit { sel } => audit(&open(&data, &sel.project)?, out),
         Command::Proxy {
             sel,
