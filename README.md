@@ -102,7 +102,7 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量
 tandemsec outbound level -p demo strict               # strict 时不向外部服务发送任何项目数据
 tandemsec project autonomy -p demo copilot            # AI 提出、人工确认后执行
-tandemsec outbound service add -p demo local-model http://127.0.0.1:11434 --locality local
+tandemsec outbound service add -p demo local-model http://127.0.0.1:11434 --locality local --protocol ollama
 tandemsec outbound preview -p demo --service local-model --model m-1 问题.txt   # 只看待发内容与判定，不发送
 tandemsec outbound log -p demo                        # 外发决定记录，不含正文
 ```

@@ -16,9 +16,9 @@ use hyper_util::rt::TokioIo;
 use serde_json::{Value, json};
 use tandem_model::{ApiKey, ClientOptions, ModelClient, ModelError, Protocol, prepare};
 use tandem_project::{
-    Approval, AutonomyLevel, MessageRole, NewProject, NewRule, NewService, OutboundMessage,
-    OutboundRequest, Project, Release, RuleEffect, Scenario, Sendable, ServiceLocality, TargetKind,
-    Workspace,
+    Approval, AutonomyLevel, MessageRole, ModelProtocol, NewProject, NewRule, NewService,
+    OutboundMessage, OutboundRequest, Project, Release, RuleEffect, Scenario, Sendable,
+    ServiceLocality, TargetKind, Workspace,
 };
 use tokio::net::TcpListener;
 
@@ -90,6 +90,7 @@ fn local_sendable(p: &mut Project, endpoint: &str, text: &str) -> Sendable {
         name: "local".into(),
         endpoint: endpoint.into(),
         locality: ServiceLocality::Local,
+        protocol: ModelProtocol::Ollama,
     })
     .unwrap();
     let preview = p.preview_outbound(request("local", text)).unwrap();
@@ -320,6 +321,7 @@ fn external_request_carries_only_the_released_redacted_text() {
         name: "cloud".into(),
         endpoint: "https://api.model.test/v1".into(),
         locality: ServiceLocality::External,
+        protocol: ModelProtocol::OpenAi,
     })
     .unwrap();
     let text = format!("GET https://shop.example.com/login?password={SECRET} HTTP/1.1");
@@ -897,4 +899,17 @@ async fn either_end_marker_completes_a_stream() {
         assert_eq!(result.unwrap().text, "ok", "{protocol:?}: {body}");
         assert_eq!(deltas, ["ok"]);
     }
+}
+
+#[test]
+fn service_protocols_map_to_wire_formats() {
+    assert_eq!(Protocol::from(ModelProtocol::Ollama), Protocol::Ollama);
+    assert_eq!(
+        Protocol::from(ModelProtocol::OpenAi),
+        Protocol::OpenAiCompatible
+    );
+    assert_eq!(
+        Protocol::from(ModelProtocol::Anthropic),
+        Protocol::Anthropic
+    );
 }

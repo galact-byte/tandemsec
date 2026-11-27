@@ -3,7 +3,7 @@ mod common;
 use common::{TempRoot, new_project};
 use tandem_project::{
     Actor, Approval, AssetKind, AuditStatus, AutonomyLevel, DecidedBy, Error, MessageRole,
-    NewAsset, NewRule, NewService, OutboundDecision, OutboundLevel, OutboundLimits,
+    ModelProtocol, NewAsset, NewRule, NewService, OutboundDecision, OutboundLevel, OutboundLimits,
     OutboundMessage, OutboundRequest, Project, Release, RuleEffect, Scenario, ServiceLocality,
     ServiceStatus, TargetKind, Verdict,
 };
@@ -20,12 +20,14 @@ fn copilot(root: &TempRoot) -> Project {
         name: "ollama".into(),
         endpoint: "http://127.0.0.1:11434".into(),
         locality: ServiceLocality::Local,
+        protocol: ModelProtocol::Ollama,
     })
     .unwrap();
     p.add_outbound_service(NewService {
         name: "cloud".into(),
         endpoint: "https://api.model.test/v1".into(),
         locality: ServiceLocality::External,
+        protocol: ModelProtocol::Anthropic,
     })
     .unwrap();
     p.add_rule(NewRule::new(
@@ -100,6 +102,7 @@ fn local_services_must_be_loopback_and_external_ones_https() {
             name: name.into(),
             endpoint: endpoint.into(),
             locality,
+            protocol: ModelProtocol::OpenAi,
         })
     };
     for endpoint in [
@@ -473,14 +476,18 @@ fn sent_content_is_stored_and_the_audit_log_holds_metadata_only() {
     let mut p = copilot(&root);
     let before = audit_entries(&p);
     let preview = p.preview_outbound(request("cloud", &traffic())).unwrap();
+    let digest = preview.content_sha256();
     p.release_outbound(preview, Approval::Approve("ok".into()))
         .unwrap();
     let preview = p.preview_outbound(request("cloud", "hi")).unwrap();
+    assert_ne!(preview.content_sha256(), digest);
     p.release_outbound(preview, Approval::Reject("no".into()))
         .unwrap();
     assert_eq!(audit_entries(&p), before + 2);
 
     let records = p.outbound_records().unwrap();
+    // The digest shown with a preview names exactly the content that is recorded.
+    assert_eq!(records[0].content_sha256, digest);
     let stored = String::from_utf8(p.read_blob(&records[0].content_sha256).unwrap()).unwrap();
     assert!(
         stored.contains("SECRET_001") && !stored.contains(SECRET),
@@ -530,8 +537,13 @@ fn version_0_databases_are_migrated_on_open() {
         name: "ollama".into(),
         endpoint: "http://127.0.0.1:11434".into(),
         locality: ServiceLocality::Local,
+        protocol: ModelProtocol::Ollama,
     })
     .unwrap();
+    assert_eq!(
+        p.outbound_services().unwrap()[0].protocol,
+        ModelProtocol::Ollama
+    );
     let preview = p.preview_outbound(request("ollama", "hi")).unwrap();
     assert!(matches!(
         p.release_outbound(preview, Approval::Policy).unwrap(),
@@ -539,5 +551,70 @@ fn version_0_databases_are_migrated_on_open() {
     ));
     drop(p);
     // Opening again does not migrate twice.
+    ws.open_project(&info.id).unwrap();
+}
+
+#[test]
+fn services_keep_their_protocol() {
+    let root = TempRoot::new();
+    let p = copilot(&root);
+    let protocols: Vec<_> = p
+        .outbound_services()
+        .unwrap()
+        .into_iter()
+        .map(|s| (s.name, s.protocol))
+        .collect();
+    assert_eq!(
+        protocols,
+        [
+            ("ollama".to_owned(), ModelProtocol::Ollama),
+            ("cloud".to_owned(), ModelProtocol::Anthropic),
+        ]
+    );
+    for (text, protocol) in [
+        ("ollama", ModelProtocol::Ollama),
+        ("openai", ModelProtocol::OpenAi),
+        ("anthropic", ModelProtocol::Anthropic),
+    ] {
+        assert_eq!(text.parse::<ModelProtocol>().unwrap(), protocol);
+        assert_eq!(protocol.as_str(), text);
+    }
+    assert!("gemini".parse::<ModelProtocol>().is_err());
+}
+
+#[test]
+fn version_1_services_default_to_the_openai_protocol() {
+    let root = TempRoot::new();
+    let ws = root.workspace();
+    let p = new_project(&ws, Scenario::Pentest);
+    let info = p.info().unwrap();
+    let db = p.path().to_owned();
+    drop(p);
+
+    std::fs::remove_file(&db).unwrap();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute_batch(include_str!("../../../docs/schema/project-v0.sql"))
+        .unwrap();
+    conn.execute_batch(include_str!("../../../docs/schema/project-v1.sql"))
+        .unwrap();
+    conn.execute(
+        "INSERT INTO project (id, name, scenario, autonomy_level, outbound_level, status, created_at, updated_at)
+         VALUES (?1, 'old', 'pentest', 'copilot', 'controlled', 'active', 1, 1)",
+        [&info.id],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO outbound_service (id, name, endpoint, locality, status, origin, created_at, updated_at)
+         VALUES ('s1', 'cloud', 'https://api.model.test/v1', 'external', 'active', 'human', 1, 1)",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    let p = ws.open_project(&info.id).unwrap();
+    let services = p.outbound_services().unwrap();
+    assert_eq!(services.len(), 1);
+    assert_eq!(services[0].protocol, ModelProtocol::OpenAi);
+    drop(p);
     ws.open_project(&info.id).unwrap();
 }

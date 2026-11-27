@@ -16,8 +16,8 @@ use url::{Host, Url};
 use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::model::{
-    Actor, AssetKind, AutonomyLevel, DecidedBy, MessageRole, OutboundDecision, OutboundLevel,
-    ServiceLocality, ServiceStatus, TargetKind,
+    Actor, AssetKind, AutonomyLevel, DecidedBy, MessageRole, ModelProtocol, OutboundDecision,
+    OutboundLevel, ServiceLocality, ServiceStatus, TargetKind,
 };
 use crate::project::{Project, new_id, now_ms, record_change};
 use crate::redact::{self, Mode, ProjectHosts};
@@ -28,6 +28,7 @@ pub struct NewService {
     pub name: String,
     pub endpoint: String,
     pub locality: ServiceLocality,
+    pub protocol: ModelProtocol,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -37,6 +38,7 @@ pub struct OutboundService {
     /// Normalized URL.
     pub endpoint: String,
     pub locality: ServiceLocality,
+    pub protocol: ModelProtocol,
     pub status: ServiceStatus,
     pub created_at: i64,
     pub updated_at: i64,
@@ -107,6 +109,12 @@ impl OutboundPreview {
         self.bytes
     }
 
+    /// SHA-256 of the content a release records, so a human can approve
+    /// exactly the request they reviewed.
+    pub fn content_sha256(&self) -> String {
+        sha256_hex(record_content(&self.model, &self.messages).as_bytes())
+    }
+
     pub fn service(&self) -> &str {
         &self.service
     }
@@ -170,7 +178,8 @@ pub struct OutboundRecord {
     pub created_at: i64,
 }
 
-const SERVICE_COLUMNS: &str = "id, name, endpoint, locality, status, created_at, updated_at";
+const SERVICE_COLUMNS: &str =
+    "id, name, endpoint, locality, protocol, status, created_at, updated_at";
 
 impl Project {
     pub fn add_outbound_service(&mut self, new: NewService) -> Result<OutboundService> {
@@ -187,9 +196,16 @@ impl Project {
         let id = new_id();
         let tx = self.conn.transaction()?;
         tx.execute(
-            "INSERT INTO outbound_service (id, name, endpoint, locality, status, origin, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 'active', 'human', ?5, ?5)",
-            (&id, name, &endpoint, new.locality.as_str(), now),
+            "INSERT INTO outbound_service (id, name, endpoint, locality, protocol, status, origin, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, 'active', 'human', ?6, ?6)",
+            (
+                &id,
+                name,
+                &endpoint,
+                new.locality.as_str(),
+                new.protocol.as_str(),
+                now,
+            ),
         )?;
         audit::append(
             &tx,
@@ -201,6 +217,7 @@ impl Project {
                     "name": name,
                     "endpoint": endpoint,
                     "locality": new.locality.as_str(),
+                    "protocol": new.protocol.as_str(),
                 }),
             },
             now,
@@ -211,6 +228,7 @@ impl Project {
             name: name.to_owned(),
             endpoint,
             locality: new.locality,
+            protocol: new.protocol,
             status: ServiceStatus::Active,
             created_at: now,
             updated_at: now,
@@ -422,14 +440,7 @@ impl Project {
         );
         let bytes_sent = if sent { preview.bytes } else { 0 };
 
-        let content = json!({
-            "model": preview.model,
-            "messages": preview.messages.iter().map(|m| json!({
-                "role": m.role.as_str(),
-                "text": m.text,
-            })).collect::<Vec<_>>(),
-        })
-        .to_string();
+        let content = record_content(&preview.model, &preview.messages);
         let sha = sha256_hex(content.as_bytes());
         write_blob(&self.blobs_dir(), &sha, content.as_bytes())?;
 
@@ -684,7 +695,19 @@ fn parse_endpoint(input: &str, locality: ServiceLocality) -> Result<String> {
     Ok(url.to_string())
 }
 
-struct RawService(String, String, String, String, String, i64, i64);
+/// The redacted request as stored in the record's blob.
+fn record_content(model: &str, messages: &[OutboundMessage]) -> String {
+    json!({
+        "model": model,
+        "messages": messages.iter().map(|m| json!({
+            "role": m.role.as_str(),
+            "text": m.text,
+        })).collect::<Vec<_>>(),
+    })
+    .to_string()
+}
+
+struct RawService(String, String, String, String, String, String, i64, i64);
 
 fn service_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawService> {
     Ok(RawService(
@@ -695,6 +718,7 @@ fn service_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawService> {
         row.get(4)?,
         row.get(5)?,
         row.get(6)?,
+        row.get(7)?,
     ))
 }
 
@@ -705,9 +729,10 @@ impl RawService {
             name: self.1,
             endpoint: self.2,
             locality: self.3.parse()?,
-            status: self.4.parse()?,
-            created_at: self.5,
-            updated_at: self.6,
+            protocol: self.4.parse()?,
+            status: self.5.parse()?,
+            created_at: self.6,
+            updated_at: self.7,
         })
     }
 }

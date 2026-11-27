@@ -2,7 +2,7 @@
 
 - 状态：已采纳（库层；CLI / 模型适配尚未接入）
 - 日期：2026-11-26
-- 相关：PLAN §5.2、§5.3、§12 M2；ADR 0001、0003；schema `docs/schema/project-v1.sql`；实现 `crates/tandem-project/src/outbound.rs`、`src/redact.rs`
+- 相关：PLAN §5.2、§5.3、§12 M2；ADR 0001、0003；schema `docs/schema/project-v1.sql`（v2 见 ADR 0007）；实现 `crates/tandem-project/src/outbound.rs`、`src/redact.rs`
 
 ## 实际问题
 

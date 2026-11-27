@@ -80,6 +80,17 @@ impl FromStr for Protocol {
     }
 }
 
+impl From<tandem_project::ModelProtocol> for Protocol {
+    fn from(protocol: tandem_project::ModelProtocol) -> Self {
+        use tandem_project::ModelProtocol as P;
+        match protocol {
+            P::Ollama => Self::Ollama,
+            P::OpenAi => Self::OpenAiCompatible,
+            P::Anthropic => Self::Anthropic,
+        }
+    }
+}
+
 impl fmt::Display for Protocol {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.as_str())

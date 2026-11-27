@@ -27,6 +27,7 @@ M2 需要把外发网关放行的内容发给云端或本地模型。PLAN 原定
 6. **失败处理。** 整个请求（连接、发送、读完响应）受单一超时约束，默认 120 秒；响应超过上限（默认 4 MiB）直接报错而不截断；非 2xx 返回状态码与服务给出的错误说明（截断到 500 字符）；响应不是预期结构时报错，不猜测内容。暂不自动重试：重试会让同一份放行内容发出多次，需要先在网关层定义计数方式。
 7. **Anthropic 的请求格式。** 系统消息不能放进 `messages`，按顺序以空行连接后放入顶层 `system` 字段，其余消息原样保留；接口要求输出上限，固定 `max_tokens = 4096`。这两处只是格式转换与固定参数，不加入项目数据。回复只取 `text` 块，没有任何文本块视为格式错误。
 8. **流式输出。** `complete_streaming` 与 `complete` 消费同一种 `Sendable`，请求体只多出 `stream: true`（OpenAI 兼容接口另加 `stream_options.include_usage`，否则流里没有用量）。OpenAI 兼容与 Anthropic 解析 Server-Sent Events，Ollama 解析逐行 JSON；按整行解码，跨帧的多字节字符不会被拆坏。每段文本到达时回调一次，结束后返回完整文本与用量。必须见到结束标志（OpenAI 兼容为 `[DONE]` 或 `finish_reason`，Anthropic 为 `message_stop`，Ollama 为 `done: true`）才算完成，中途断开按错误返回，不当作简短回答；流中出现的错误事件按服务端错误返回。超时与大小上限按整个流计算，与非流式一致。
+9. **服务登记接口类型。** 外发服务登记时必须声明接口：`ollama`、`openai`（OpenAI 兼容）或 `anthropic`，存在 `outbound_service.protocol`，数据层以 `CHECK` 限定取值（`docs/schema/project-v2.sql`）。v1 项目打开时迁移，已有服务按 `openai` 处理。接口类型登记后不可修改，需要更换时停用旧服务、登记新服务。
 
 ## 取舍
 

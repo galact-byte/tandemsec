@@ -22,8 +22,11 @@ use crate::target::{Target, host_text, parse_domain, parse_repository, parse_web
 pub(crate) const DB_FILE: &str = "project.db";
 pub(crate) const SCHEMA_SQL: &str = include_str!("../../../docs/schema/project-v0.sql");
 /// Applied in order after `SCHEMA_SQL`; entry `i` takes version `i` to `i + 1`.
-pub(crate) const MIGRATIONS: &[&str] = &[include_str!("../../../docs/schema/project-v1.sql")];
-const SCHEMA_VERSION: &str = "1";
+pub(crate) const MIGRATIONS: &[&str] = &[
+    include_str!("../../../docs/schema/project-v1.sql"),
+    include_str!("../../../docs/schema/project-v2.sql"),
+];
+const SCHEMA_VERSION: &str = "2";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()

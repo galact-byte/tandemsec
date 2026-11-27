@@ -23,10 +23,10 @@ pub use error::{Error, Result};
 pub use model::{
     Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, Confidence,
     DecidedBy, Evidence, EvidenceKind, Exchange, ExchangeFilter, ExchangeSource, FieldWrite,
-    Finding, FindingField, FindingStatus, HttpLocation, MessageRole, NewAsset, NewBody,
-    NewEvidence, NewExchange, NewObservation, NewProject, NewRule, Observation, ObservationAdded,
-    ObservationStatus, Operation, Operations, OutboundDecision, OutboundLevel, ProjectInfo,
-    ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario, ServiceLocality,
+    Finding, FindingField, FindingStatus, HttpLocation, MessageRole, ModelProtocol, NewAsset,
+    NewBody, NewEvidence, NewExchange, NewObservation, NewProject, NewRule, Observation,
+    ObservationAdded, ObservationStatus, Operation, Operations, OutboundDecision, OutboundLevel,
+    ProjectInfo, ProjectStatus, Recorded, Rule, RuleEffect, RuleStatus, Scenario, ServiceLocality,
     ServiceStatus, Severity, StateChange, TargetKind,
 };
 pub use outbound::{

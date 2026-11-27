@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use clap::Subcommand;
 use tandem_project::{
-    MessageRole, NewService, OutboundLevel, OutboundLimits, OutboundMessage, OutboundRequest,
-    ServiceLocality, ServiceStatus, Verdict,
+    MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits, OutboundMessage,
+    OutboundRequest, ServiceLocality, ServiceStatus, Verdict,
 };
 
 use crate::{Result, Sel, clean, format_ms, local_offset, open, parse};
@@ -79,6 +79,9 @@ pub(crate) enum ServiceCmd {
         /// local (loopback only) or external
         #[arg(long, value_parser = parse::<ServiceLocality>)]
         locality: ServiceLocality,
+        /// API the service speaks: ollama, openai (compatible) or anthropic
+        #[arg(long, value_parser = parse::<ModelProtocol>)]
+        protocol: ModelProtocol,
     },
     List {
         #[command(flatten)]
@@ -210,11 +213,13 @@ fn service_cmd(data: &Path, cmd: ServiceCmd, out: &mut dyn Write) -> Result<()> 
             name,
             endpoint,
             locality,
+            protocol,
         } => {
             let service = open(data, &sel.project)?.add_outbound_service(NewService {
                 name,
                 endpoint,
                 locality,
+                protocol,
             })?;
             writeln!(
                 out,
@@ -227,10 +232,11 @@ fn service_cmd(data: &Path, cmd: ServiceCmd, out: &mut dyn Write) -> Result<()> 
             for s in open(data, &sel.project)?.outbound_services()? {
                 writeln!(
                     out,
-                    "{}  {:<8} {:<8} {:<16} {}",
+                    "{}  {:<8} {:<8} {:<9} {:<16} {}",
                     s.id,
                     s.status,
                     s.locality,
+                    s.protocol,
                     clean(&s.name),
                     clean(&s.endpoint)
                 )?;

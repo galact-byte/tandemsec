@@ -85,6 +85,8 @@ fn services_are_added_listed_disabled_and_enabled() {
         "http://127.0.0.1:11434",
         "--locality",
         "local",
+        "--protocol",
+        "ollama",
     ]);
     data.ok(&[
         "outbound",
@@ -96,6 +98,8 @@ fn services_are_added_listed_disabled_and_enabled() {
         "https://api.model.test/v1",
         "--locality",
         "external",
+        "--protocol",
+        "anthropic",
     ]);
     let err = data
         .run(&[
@@ -108,9 +112,27 @@ fn services_are_added_listed_disabled_and_enabled() {
             "http://api.model.test",
             "--locality",
             "external",
+            "--protocol",
+            "openai",
         ])
         .unwrap_err();
     assert!(err.contains("https"), "{err}");
+    let err = data
+        .run(&[
+            "outbound",
+            "service",
+            "add",
+            "-p",
+            "t",
+            "other",
+            "https://api.model.test/v1",
+            "--locality",
+            "external",
+            "--protocol",
+            "gemini",
+        ])
+        .unwrap_err();
+    assert!(err.contains("gemini"), "{err}");
 
     let list = data.ok(&["outbound", "service", "list", "-p", "t"]);
     assert!(
@@ -119,6 +141,10 @@ fn services_are_added_listed_disabled_and_enabled() {
     );
     assert!(
         list.contains("cloud") && list.contains("api.model.test") && list.contains("external"),
+        "{list}"
+    );
+    assert!(
+        list.contains("ollama ") && list.contains("anthropic"),
         "{list}"
     );
     assert!(!list.contains("plain"), "{list}");
@@ -213,6 +239,8 @@ fn preview_shows_the_redacted_request_and_verdict_without_recording_it() {
         "https://api.model.test/v1",
         "--locality",
         "external",
+        "--protocol",
+        "anthropic",
     ]);
     let system = data.write("system.txt", b"You review HTTP traffic.");
     let user = data.write(
@@ -292,6 +320,8 @@ fn log_lists_decisions_without_message_text() {
         "https://api.model.test/v1",
         "--locality",
         "external",
+        "--protocol",
+        "anthropic",
     ]);
     let mut project = data.project();
     let request = || OutboundRequest {

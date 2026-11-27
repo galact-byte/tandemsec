@@ -581,6 +581,15 @@ str_enum! {
 }
 
 str_enum! {
+    /// The API an outbound service speaks (schema `outbound_service.protocol`).
+    ModelProtocol: "model protocol" {
+        Ollama => "ollama",
+        OpenAi => "openai",
+        Anthropic => "anthropic",
+    }
+}
+
+str_enum! {
     ServiceStatus: "service status" {
         Active => "active",
         Disabled => "disabled",
