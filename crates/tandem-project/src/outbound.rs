@@ -372,14 +372,15 @@ impl Project {
         let (messages, redactions, redaction_version) = match mode {
             None => (request.messages, 0, None),
             Some(mode) => {
+                let sealer = self.sealer.as_ref().ok_or(Error::RedactionLocked)?;
                 let mut hosts = self.project_hosts()?;
                 let now = now_ms();
                 let tx = self.conn.transaction()?;
-                hosts.names.extend(redact::known_hosts(&tx)?);
+                hosts.names.extend(redact::known_hosts(&tx, sealer)?);
                 let mut messages = Vec::with_capacity(request.messages.len());
                 let mut count = 0;
                 for m in request.messages {
-                    let (text, n) = redact::redact(&tx, &m.text, mode, &hosts, now)?;
+                    let (text, n) = redact::redact(&tx, sealer, &m.text, mode, &hosts, now)?;
                     count += n;
                     messages.push(OutboundMessage { role: m.role, text });
                 }
@@ -551,7 +552,7 @@ impl Project {
     /// Maps placeholders in a model reply back to the original values, for
     /// local display only.
     pub fn restore_placeholders(&self, text: &str) -> Result<String> {
-        redact::restore(&self.conn, text)
+        redact::restore(&self.conn, self.sealer.as_ref(), text)
     }
 
     fn outbound_service(&self, name: &str) -> Result<Option<OutboundService>> {
@@ -605,14 +606,25 @@ impl Project {
             || "-".to_owned(),
             |s| format!("{}|{}|{}|{}", s.id, s.endpoint, s.status, s.updated_at),
         );
+        // A reset replaces the key and empties the mapping, so it must void previews.
+        let key: Option<(String, i64)> = self
+            .conn
+            .query_row(
+                "SELECT check_value, created_at FROM redaction_key",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        let key = key.map_or_else(|| "-".to_owned(), |(c, at)| format!("{c}@{at}"));
         Ok(format!(
-            "{}|{}|{}|{}/{}|{}",
+            "{}|{}|{}|{}/{}|{}|{}",
             info.outbound_level,
             info.autonomy_level,
             service,
             limits.per_request_bytes,
             limits.total_bytes,
             self.outbound_used_bytes()?,
+            key,
         ))
     }
 

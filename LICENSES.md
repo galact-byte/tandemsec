@@ -24,6 +24,7 @@
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
 | time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
 | base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |
+| ring（默认特性） | 0.17.14 | Apache-2.0 AND ISC | tandem-project | 脱敏映射原值加密（ChaCha20-Poly1305）、查找键与密钥校验值（HMAC-SHA256）、生成项目数据密钥（系统随机数）；本来就经 rcgen 编译进程序，不新增加密后端，见 ADR 0009 |
 | clap（`derive` 特性） | 4.6.10 | MIT OR Apache-2.0 | tandemsec | 命令行子命令与参数解析 |
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
 | keyring（`v1` 默认特性；经它引入 keyring-core 1.1.0 与各平台存储） | 4.2.0 | MIT OR Apache-2.0 | tandemsec | 把模型服务的 API Key 存进系统凭据存储：Windows 凭据管理器（windows-native-keyring-store 1.1.0）、macOS 钥匙串（apple-native-keyring-store 1.0.3）、Linux Secret Service（zbus-secret-service-keyring-store 1.0.1，纯 Rust 的 zbus 5.19.0，不链接 libdbus） |
@@ -38,7 +39,7 @@
 |---|---|---|---|
 | webpki-roots 0.26 / 1.0 | CDLA-Permissive-2.0 | hudsucker、本项目 | 数据许可；分发时随附协议文本 |
 | aws-lc-rs / aws-lc-sys | ISC、Apache-2.0、MIT、BSD-3-Clause 组合 | rustls 默认加密后端 | 含 C 代码，构建时编译 |
-| ring | Apache-2.0 AND ISC | rcgen 默认特性（经 hudsucker 打开） | 与 aws-lc-rs 同时编译，见下方待办 |
+| ring | Apache-2.0 AND ISC | rcgen 默认特性（经 hudsucker 打开）；tandem-project 直接使用 | 与 aws-lc-rs 同时编译，见下方待办 |
 | rustls-webpki、untrusted | ISC | rustls | |
 | hyper-tungstenite | BSD-2-Clause | hudsucker（WebSocket） | |
 | subtle | BSD-3-Clause | 加密库 | |

@@ -3,7 +3,8 @@
 //! `preview` only shows what would be sent and the policy's verdict; `send`
 //! releases the request through the gateway, which records the decision,
 //! and only then hands it to the model client. API keys go to the system
-//! credential store (see `keys`).
+//! credential store (see `keys`), and so does each project's redaction key
+//! (ADR 0009), which `redaction export` shows for backups.
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
@@ -14,8 +15,8 @@ use ratatui::crossterm::terminal;
 use tandem_model::{ApiKey, ClientOptions, ModelClient, Protocol};
 use tandem_project::{
     Approval, MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits,
-    OutboundMessage, OutboundRequest, OutboundService, Release, ServiceLocality, ServiceStatus,
-    Verdict,
+    OutboundMessage, OutboundRequest, OutboundService, Project, ProjectStatus, RedactionKey,
+    Release, ServiceLocality, ServiceStatus, Verdict,
 };
 
 use crate::keys::{KeyStore, account};
@@ -90,6 +91,32 @@ pub(crate) enum OutboundCmd {
     Log {
         #[command(flatten)]
         sel: Sel,
+    },
+    /// The key that encrypts the redaction mapping
+    #[command(subcommand)]
+    Redaction(RedactionCmd),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum RedactionCmd {
+    /// Show the key as backup text; keep it with backups of the project
+    Export {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    /// Store the key from backup text, e.g. after restoring a project; the
+    /// text is read from standard input (hidden when typed or pasted)
+    Import {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    /// Delete the whole mapping and start over with a new key, when the old
+    /// key is lost; placeholders in earlier replies can no longer be restored
+    Reset {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        reason: String,
     },
 }
 
@@ -194,7 +221,9 @@ pub(crate) fn outbound_cmd(
             user,
         } => {
             let messages = read_messages(system.as_deref(), &user)?;
-            let preview = open(data, &sel.project)?.preview_outbound(OutboundRequest {
+            let mut project = open(data, &sel.project)?;
+            unlock(&mut project, env.keys)?;
+            let preview = project.preview_outbound(OutboundRequest {
                 service,
                 model,
                 messages,
@@ -245,6 +274,109 @@ pub(crate) fn outbound_cmd(
                     clean(r.reason.as_deref().unwrap_or("-"))
                 )?;
             }
+        }
+        OutboundCmd::Redaction(cmd) => redaction_cmd(data, cmd, env, out)?,
+    }
+    Ok(())
+}
+
+fn redaction_account(project: &Project) -> Result<String> {
+    Ok(account(&project.info()?.id, "redaction"))
+}
+
+fn lost_key(project: &Project) -> Result<crate::Error> {
+    let name = clean(&project.info()?.name);
+    Ok(format!(
+        "the redaction key of project {name} is not in the system credential store; \
+         import it from its backup text with `tandemsec outbound redaction import -p {name}`, \
+         or delete the mapping with `tandemsec outbound redaction reset -p {name} --reason ...`"
+    )
+    .into())
+}
+
+/// Supplies the project's redaction key from the credential store. A project
+/// without one gets a new key, stored before it is bound so that a failing
+/// store never leaves a bound key nobody has. A bound key missing from the
+/// store is an error: replacing it silently would orphan the mapping.
+fn unlock(project: &mut Project, keys: &dyn KeyStore) -> Result<()> {
+    let account = redaction_account(project)?;
+    match keys.get(&account)? {
+        Some(text) => match project.unlock_redaction(RedactionKey::from_recovery(&text)?) {
+            Err(tandem_project::Error::RedactionKeyMismatch) => Err(
+                "the redaction key in the system credential store does not belong to this project; \
+                 import the right one with `tandemsec outbound redaction import`"
+                    .into(),
+            ),
+            other => Ok(other?),
+        },
+        None if project.redaction_key_bound()? => Err(lost_key(project)?),
+        // Nothing new can be mapped in an archived project.
+        None if project.info()?.status == ProjectStatus::Archived => Ok(()),
+        None => {
+            let key = RedactionKey::generate()?;
+            keys.set(&account, &key.recovery())?;
+            Ok(project.unlock_redaction(key)?)
+        }
+    }
+}
+
+fn redaction_cmd(data: &Path, cmd: RedactionCmd, env: Env<'_>, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        RedactionCmd::Export { sel } => {
+            let mut project = open(data, &sel.project)?;
+            unlock(&mut project, env.keys)?;
+            let account = redaction_account(&project)?;
+            let text = env.keys.get(&account)?.ok_or_else(|| {
+                "this archived project has no redaction key: nothing was mapped".to_owned()
+            })?;
+            writeln!(
+                out,
+                "redaction key of project {}; keep this text with every backup of the project:",
+                clean(&project.info()?.name)
+            )?;
+            writeln!(out, "{}", RedactionKey::from_recovery(&text)?.recovery())?;
+        }
+        RedactionCmd::Import { sel } => {
+            let mut project = open(data, &sel.project)?;
+            let text = read_secret(env.input, env.interactive, "Redaction key", out)?;
+            let key = RedactionKey::from_recovery(&text)?;
+            let recovery = key.recovery();
+            // Checked (or bound) first, so a wrong key never reaches the store.
+            project.unlock_redaction(key)?;
+            env.keys.set(&redaction_account(&project)?, &recovery)?;
+            writeln!(
+                out,
+                "stored the redaction key of project {} in the system credential store",
+                clean(&project.info()?.name)
+            )?;
+        }
+        RedactionCmd::Reset { sel, reason } => {
+            let mut project = open(data, &sel.project)?;
+            let account = redaction_account(&project)?;
+            let key = RedactionKey::generate()?;
+            let recovery = key.recovery();
+            // Store the new key first: a reset bound to a key that failed to
+            // be stored would lock the new mapping as well. If the reset
+            // fails, the old entry goes back.
+            let old = env.keys.get(&account)?;
+            env.keys.set(&account, &recovery)?;
+            let deleted = match project.reset_redaction(key, &reason) {
+                Ok(deleted) => deleted,
+                Err(e) => {
+                    match old {
+                        Some(old) => env.keys.set(&account, &old)?,
+                        None => {
+                            env.keys.delete(&account)?;
+                        }
+                    }
+                    return Err(e.into());
+                }
+            };
+            writeln!(
+                out,
+                "deleted {deleted} mapped values; new redaction key, keep it with every backup:"
+            )?;
+            writeln!(out, "{recovery}")?;
         }
     }
     Ok(())
@@ -297,7 +429,7 @@ fn service_cmd(data: &Path, cmd: ServiceCmd, env: Env<'_>, out: &mut dyn Write) 
         }
         ServiceCmd::SetKey { sel, name } => {
             let account = key_account(data, &sel, &name)?;
-            let key = read_secret(env.input, env.interactive, out)?;
+            let key = read_secret(env.input, env.interactive, "API key", out)?;
             // Validate as the model client will, so a bad key fails now.
             tandem_model::ApiKey::new(&key).map_err(|e| e.to_string())?;
             env.keys.set(&account, key.trim())?;
@@ -330,13 +462,18 @@ fn key_account(data: &Path, sel: &Sel, name: &str) -> Result<String> {
 }
 
 /// One line from `input`; from a terminal, read without echo.
-fn read_secret(input: &mut dyn BufRead, interactive: bool, out: &mut dyn Write) -> Result<String> {
+fn read_secret(
+    input: &mut dyn BufRead,
+    interactive: bool,
+    prompt: &str,
+    out: &mut dyn Write,
+) -> Result<String> {
     if !interactive {
         let mut line = String::new();
         input.read_line(&mut line)?;
         return Ok(line);
     }
-    write!(out, "API key (input is hidden, Enter to finish): ")?;
+    write!(out, "{prompt} (input is hidden, Enter to finish): ")?;
     out.flush()?;
     terminal::enable_raw_mode()?;
     let key = read_hidden();
@@ -386,6 +523,7 @@ fn send(
     out: &mut dyn Write,
 ) -> Result<()> {
     let mut project = open(data, &sel.project)?;
+    unlock(&mut project, keys)?;
     let found = project
         .outbound_services()?
         .into_iter()

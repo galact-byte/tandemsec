@@ -7,8 +7,10 @@ use std::thread::{self, JoinHandle};
 use common::TempData;
 use tandem_project::{
     Approval, AutonomyLevel, DecidedBy, MessageRole, OutboundDecision, OutboundLevel,
-    OutboundLimits, OutboundMessage, OutboundRequest, Release, ServiceLocality, ServiceStatus,
+    OutboundLimits, OutboundMessage, OutboundRequest, RedactionKey, Release, ServiceLocality,
+    ServiceStatus,
 };
+use tandemsec::KeyStore;
 
 const SECRET: &str = "s3cr3t-Pa55";
 
@@ -327,7 +329,9 @@ fn log_lists_decisions_without_message_text() {
         "--protocol",
         "anthropic",
     ]);
+    let key = exported_key(&data);
     let mut project = data.project();
+    project.unlock_redaction(key).unwrap();
     let request = || OutboundRequest {
         service: "cloud".into(),
         model: "m-1".into(),
@@ -725,4 +729,208 @@ fn a_failed_model_call_reports_the_released_record() {
     assert_eq!(records[0].decision, OutboundDecision::Allowed);
     assert!(err.contains(&records[0].id), "{err}");
     assert!(err.contains("model call failed"), "{err}");
+}
+
+const EXPORT: [&str; 5] = ["outbound", "redaction", "export", "-p", "t"];
+const IMPORT: [&str; 5] = ["outbound", "redaction", "import", "-p", "t"];
+
+/// The project's redaction key, through the backup command.
+fn exported_key(data: &TempData) -> RedactionKey {
+    let out = data.ok(&EXPORT);
+    RedactionKey::from_recovery(out.lines().last().unwrap()).unwrap()
+}
+
+fn add_cloud(data: &TempData) {
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "cloud",
+        "https://api.model.test/v1",
+        "--locality",
+        "external",
+        "--protocol",
+        "openai",
+    ]);
+}
+
+fn preview_cloud(data: &TempData, file: &str) -> Result<String, String> {
+    data.run(&[
+        "outbound",
+        "preview",
+        "-p",
+        "t",
+        "--service",
+        "cloud",
+        "--model",
+        "m-1",
+        file,
+    ])
+}
+
+fn placeholder(preview: &str) -> String {
+    let at = preview.find("SECRET_").expect(preview);
+    let digits = preview[at + 7..]
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .count();
+    preview[at..at + 7 + digits].to_owned()
+}
+
+#[test]
+fn the_redaction_key_is_created_in_the_key_store_on_first_use() {
+    let data = TempData::new();
+    pentest(&data);
+    add_cloud(&data);
+    assert!(data.keys().entries().is_empty());
+    let leak = data.write("leak.txt", format!("password={SECRET}").as_bytes());
+    let first = preview_cloud(&data, &leak).unwrap();
+
+    let id = data.project().info().unwrap().id;
+    let entries = data.keys().entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].0, format!("{id}/redaction"));
+    let key = entries[0].1.clone();
+    assert_eq!(key.len(), 64, "{key}");
+    assert!(data.project().redaction_key_bound().unwrap());
+
+    // The same key comes back from the store: same value, same placeholder.
+    let second = preview_cloud(&data, &leak).unwrap();
+    assert_eq!(placeholder(&first), placeholder(&second));
+    assert_eq!(data.keys().entries(), entries);
+
+    // The input file sits in the data directory; projects/ must stay clean.
+    let everything = all_bytes(data.path());
+    assert!(!contains(&everything, &key));
+    let projects = all_bytes(&data.path().join("projects"));
+    assert!(!projects.is_empty());
+    assert!(!contains(&projects, SECRET));
+
+    // The backup text is the stored key.
+    let out = data.ok(&EXPORT);
+    assert_eq!(out.lines().last().unwrap().trim(), key, "{out}");
+    assert!(out.contains("backup"), "{out}");
+}
+
+#[test]
+fn export_creates_the_key_of_a_new_project() {
+    let data = TempData::new();
+    pentest(&data);
+    let out = data.ok(&EXPORT);
+    let entries = data.keys().entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(out.lines().last().unwrap().trim(), entries[0].1, "{out}");
+    assert!(data.project().redaction_key_bound().unwrap());
+    // Exporting again shows the same key.
+    assert_eq!(data.ok(&EXPORT), out);
+}
+
+#[test]
+fn a_lost_key_is_reported_and_imported_from_the_backup_text() {
+    let data = TempData::new();
+    pentest(&data);
+    add_cloud(&data);
+    let leak = data.write("leak.txt", format!("password={SECRET}").as_bytes());
+    let first = preview_cloud(&data, &leak).unwrap();
+    let (account, key) = data.keys().entries().remove(0);
+
+    // The credential store lost the key: no new key is made behind the
+    // user's back, because that would orphan the existing mapping.
+    assert!(data.keys().delete(&account).unwrap());
+    let err = preview_cloud(&data, &leak).unwrap_err();
+    assert!(err.contains("redaction key"), "{err}");
+    assert!(err.contains("redaction import"), "{err}");
+    assert!(err.contains("redaction reset"), "{err}");
+    assert!(data.keys().entries().is_empty());
+    let err = data.run(&EXPORT).unwrap_err();
+    assert!(err.contains("redaction import"), "{err}");
+    assert!(data.keys().entries().is_empty());
+
+    // A key of another project, or garbage, is refused and stores nothing.
+    let wrong = RedactionKey::generate().unwrap().recovery();
+    let err = data.run_input(&IMPORT, &format!("{wrong}\n")).unwrap_err();
+    assert!(err.contains("does not belong"), "{err}");
+    let err = data.run_input(&IMPORT, "not a key\n").unwrap_err();
+    assert!(err.contains("hexadecimal"), "{err}");
+    assert!(!err.contains("not a key"), "{err}");
+    assert!(data.keys().entries().is_empty());
+
+    let out = data
+        .run_input(&IMPORT, &format!("  {}  \n", key.to_uppercase()))
+        .unwrap();
+    assert!(!out.to_lowercase().contains(&key), "{out}");
+    assert_eq!(data.keys().entries(), vec![(account, key)]);
+    let again = preview_cloud(&data, &leak).unwrap();
+    assert_eq!(placeholder(&first), placeholder(&again));
+}
+
+#[test]
+fn import_binds_the_backup_key_to_a_restored_project_copy() {
+    // A project restored on another machine has a bound key but an empty
+    // credential store; import is the only way back.
+    let data = TempData::new();
+    pentest(&data);
+    let key = exported_key(&data).recovery();
+    let account = data.keys().entries()[0].0.clone();
+    data.keys().delete(&account).unwrap();
+    data.ok_input(&IMPORT, &format!("{key}\n"));
+    assert_eq!(data.keys().entries(), vec![(account, key)]);
+}
+
+#[test]
+fn reset_needs_a_reason_and_stores_and_shows_the_new_key() {
+    let data = TempData::new();
+    pentest(&data);
+    add_cloud(&data);
+    let leak = data.write("leak.txt", format!("password={SECRET}").as_bytes());
+    preview_cloud(&data, &leak).unwrap();
+    let (account, old) = data.keys().entries().remove(0);
+    data.keys().delete(&account).unwrap();
+
+    let reset = ["outbound", "redaction", "reset", "-p", "t", "--reason"];
+    let err = data.run(&[&reset[..], &["  "]].concat()).unwrap_err();
+    assert!(err.contains("confirmation reason"), "{err}");
+    assert!(data.keys().entries().is_empty());
+
+    let out = data.ok(&[&reset[..], &["lost the old key"]].concat());
+    let entries = data.keys().entries();
+    assert_eq!(entries.len(), 1, "{entries:?}");
+    assert_eq!(entries[0].0, account);
+    let new = entries[0].1.clone();
+    assert_ne!(new, old);
+    assert!(out.contains("deleted 1"), "{out}");
+    assert!(out.contains(&new), "{out}");
+    preview_cloud(&data, &leak).unwrap();
+    assert_eq!(data.keys().entries(), entries);
+}
+
+#[test]
+fn a_failed_reset_keeps_the_stored_key() {
+    let data = TempData::new();
+    pentest(&data);
+    let key = exported_key(&data).recovery();
+    data.ok(&["project", "archive", "-p", "t", "--reason", "closed"]);
+    let err = data
+        .run(&["outbound", "redaction", "reset", "-p", "t", "--reason", "x"])
+        .unwrap_err();
+    assert!(err.contains("archived"), "{err}");
+    assert_eq!(data.keys().entries()[0].1, key);
+}
+
+#[test]
+fn a_failing_key_store_binds_no_redaction_key() {
+    let data = TempData::new();
+    pentest(&data);
+    add_cloud(&data);
+    let leak = data.write("leak.txt", format!("password={SECRET}").as_bytes());
+    // Reads work, so the command gets as far as creating a key; only the
+    // write fails, and the project must not be bound to a key nobody kept.
+    data.keys().fail_writes(true);
+    let err = preview_cloud(&data, &leak).unwrap_err();
+    assert!(err.contains("credential store"), "{err}");
+    data.keys().fail_writes(false);
+    assert!(data.keys().entries().is_empty());
+    assert!(!data.project().redaction_key_bound().unwrap());
 }

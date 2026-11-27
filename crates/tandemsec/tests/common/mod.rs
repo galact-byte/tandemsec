@@ -14,6 +14,7 @@ use zip::write::SimpleFileOptions;
 pub struct MemoryKeys {
     keys: RefCell<BTreeMap<String, String>>,
     fail: Cell<bool>,
+    fail_writes: Cell<bool>,
 }
 
 impl MemoryKeys {
@@ -28,8 +29,21 @@ impl MemoryKeys {
         self.fail.set(fail);
     }
 
+    /// Makes later writes and deletes fail while reads still work.
+    pub fn fail_writes(&self, fail: bool) {
+        self.fail_writes.set(fail);
+    }
+
     fn check(&self) -> tandemsec::Result<()> {
         if self.fail.get() {
+            return Err("system credential store: locked".into());
+        }
+        Ok(())
+    }
+
+    fn check_write(&self) -> tandemsec::Result<()> {
+        self.check()?;
+        if self.fail_writes.get() {
             return Err("system credential store: locked".into());
         }
         Ok(())
@@ -43,7 +57,7 @@ impl KeyStore for MemoryKeys {
     }
 
     fn set(&self, account: &str, key: &str) -> tandemsec::Result<()> {
-        self.check()?;
+        self.check_write()?;
         self.keys
             .borrow_mut()
             .insert(account.to_owned(), key.to_owned());
@@ -51,7 +65,7 @@ impl KeyStore for MemoryKeys {
     }
 
     fn delete(&self, account: &str) -> tandemsec::Result<bool> {
-        self.check()?;
+        self.check_write()?;
         Ok(self.keys.borrow_mut().remove(account).is_some())
     }
 }

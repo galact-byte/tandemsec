@@ -14,6 +14,7 @@ use crate::model::{
     Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, FieldWrite, NewAsset, NewRule,
     Operation, OutboundLevel, ProjectInfo, ProjectStatus, Rule, RuleStatus, StateChange,
 };
+use crate::redaction::Sealer;
 use crate::rules::{
     Decision, ScopeSnapshot, normalize_rule, operations_from_json, operations_to_json,
 };
@@ -25,8 +26,9 @@ pub(crate) const SCHEMA_SQL: &str = include_str!("../../../docs/schema/project-v
 pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../../docs/schema/project-v1.sql"),
     include_str!("../../../docs/schema/project-v2.sql"),
+    include_str!("../../../docs/schema/project-v3.sql"),
 ];
-const SCHEMA_VERSION: &str = "2";
+const SCHEMA_VERSION: &str = "3";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()
@@ -43,6 +45,8 @@ pub struct Project {
     pub(crate) conn: Connection,
     id: String,
     path: PathBuf,
+    /// Present once the redaction data key has been supplied this session.
+    pub(crate) sealer: Option<Sealer>,
 }
 
 impl std::fmt::Debug for Project {
@@ -62,6 +66,9 @@ impl Project {
             OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
         conn.pragma_update(None, "foreign_keys", true)?;
+        // Zero freed pages and cells, so plaintext replaced by ciphertext
+        // (redaction entries sealed during migration) does not linger on disk.
+        conn.pragma_update(None, "secure_delete", true)?;
         conn.busy_timeout(Duration::from_secs(5))?;
 
         let version: Option<String> = conn
@@ -88,6 +95,7 @@ impl Project {
             conn,
             id: found,
             path,
+            sealer: None,
         })
     }
 

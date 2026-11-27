@@ -4,8 +4,8 @@ use common::{TempRoot, new_project};
 use tandem_project::{
     Actor, Approval, AssetKind, AuditStatus, AutonomyLevel, DecidedBy, Error, MessageRole,
     ModelProtocol, NewAsset, NewRule, NewService, OutboundDecision, OutboundLevel, OutboundLimits,
-    OutboundMessage, OutboundRequest, Project, Release, RuleEffect, Scenario, ServiceLocality,
-    ServiceStatus, TargetKind, Verdict,
+    OutboundMessage, OutboundRequest, Project, RedactionKey, Release, RuleEffect, Scenario,
+    ServiceLocality, ServiceStatus, TargetKind, Verdict,
 };
 
 const SECRET: &str = "s3cr3t-Pa55";
@@ -36,6 +36,8 @@ fn copilot(root: &TempRoot) -> Project {
         "example.com",
     ))
     .unwrap();
+    p.unlock_redaction(RedactionKey::generate().unwrap())
+        .unwrap();
     p
 }
 

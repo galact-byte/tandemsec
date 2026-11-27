@@ -4,6 +4,7 @@
 //! mapping lives in `redaction_entry` inside the project database, so the same
 //! value always gets the same placeholder and model replies can be mapped back
 //! locally. Detection is pattern based and errs towards replacing too much.
+//! Original values are stored encrypted; see `redaction.rs` (ADR 0009).
 
 use std::collections::HashSet;
 use std::net::{Ipv4Addr, Ipv6Addr};
@@ -12,7 +13,8 @@ use std::sync::LazyLock;
 use regex::Regex;
 use rusqlite::{Connection, OptionalExtension};
 
-use crate::error::Result;
+use crate::error::{Error, Result};
+use crate::redaction::Sealer;
 
 /// How much to replace.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,6 +41,12 @@ impl Kind {
             Self::Ip => "ip",
             Self::Host => "host",
         }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        [Self::Secret, Self::Email, Self::Ip, Self::Host]
+            .into_iter()
+            .find(|k| k.as_str() == s)
     }
 
     fn prefix(self) -> &'static str {
@@ -223,18 +231,25 @@ fn stored_value(kind: Kind, raw: &str) -> String {
 }
 
 /// The placeholder for `value`, allocating the next number on first use.
-fn placeholder(conn: &Connection, kind: Kind, value: &str, now: i64) -> Result<String> {
+fn placeholder(
+    conn: &Connection,
+    sealer: &Sealer,
+    kind: Kind,
+    value: &str,
+    now: i64,
+) -> Result<String> {
+    let lookup = sealer.lookup(kind.as_str(), value);
     let existing: Option<String> = conn
         .query_row(
-            "SELECT placeholder FROM redaction_entry WHERE kind = ?1 AND value = ?2",
-            (kind.as_str(), value),
+            "SELECT placeholder FROM redaction_entry WHERE kind = ?1 AND lookup = ?2",
+            (kind.as_str(), &lookup),
             |row| row.get(0),
         )
         .optional()?;
     if let Some(p) = existing {
         return Ok(p);
     }
-    // Entries are never deleted, so the count is the last number used.
+    // Entries are only deleted all at once (reset), so the count is the last number used.
     let used: i64 = conn.query_row(
         "SELECT count(*) FROM redaction_entry WHERE kind = ?1",
         [kind.as_str()],
@@ -242,8 +257,15 @@ fn placeholder(conn: &Connection, kind: Kind, value: &str, now: i64) -> Result<S
     )?;
     let p = format!("{}_{:03}", kind.prefix(), used + 1);
     conn.execute(
-        "INSERT INTO redaction_entry (placeholder, kind, value, created_at) VALUES (?1, ?2, ?3, ?4)",
-        (&p, kind.as_str(), value, now),
+        "INSERT INTO redaction_entry (placeholder, kind, lookup, sealed, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5)",
+        (
+            &p,
+            kind.as_str(),
+            &lookup,
+            sealer.seal(&p, kind.as_str(), value)?,
+            now,
+        ),
     )?;
     Ok(p)
 }
@@ -252,6 +274,7 @@ fn placeholder(conn: &Connection, kind: Kind, value: &str, now: i64) -> Result<S
 /// values were replaced. Call inside a transaction.
 pub(crate) fn redact(
     conn: &Connection,
+    sealer: &Sealer,
     text: &str,
     mode: Mode,
     hosts: &ProjectHosts,
@@ -263,7 +286,7 @@ pub(crate) fn redact(
     for span in &spans {
         out.push_str(&text[at..span.start]);
         let value = stored_value(span.kind, &text[span.start..span.end]);
-        out.push_str(&placeholder(conn, span.kind, &value, now)?);
+        out.push_str(&placeholder(conn, sealer, span.kind, &value, now)?);
         at = span.end;
     }
     out.push_str(&text[at..]);
@@ -271,20 +294,77 @@ pub(crate) fn redact(
 }
 
 /// Host names already replaced once; later bare mentions get the same placeholder.
-pub(crate) fn known_hosts(conn: &Connection) -> Result<Vec<String>> {
-    let mut stmt = conn.prepare("SELECT value FROM redaction_entry WHERE kind = 'host'")?;
-    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-    Ok(rows.collect::<std::result::Result<_, _>>()?)
+pub(crate) fn known_hosts(conn: &Connection, sealer: &Sealer) -> Result<Vec<String>> {
+    let mut stmt =
+        conn.prepare("SELECT placeholder, value, sealed FROM redaction_entry WHERE kind = 'host'")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    rows.map(|row| {
+        let (placeholder, value, sealed) = row?;
+        reveal(Some(sealer), &placeholder, Kind::Host, value, sealed)
+    })
+    .collect()
+}
+
+/// The original value of one entry: legacy plaintext as is, sealed values
+/// only with the key.
+fn reveal(
+    sealer: Option<&Sealer>,
+    placeholder: &str,
+    kind: Kind,
+    value: Option<String>,
+    sealed: Option<Vec<u8>>,
+) -> Result<String> {
+    match (value, sealed) {
+        (Some(value), _) => Ok(value),
+        (None, Some(sealed)) => {
+            sealer
+                .ok_or(Error::RedactionLocked)?
+                .open(placeholder, kind.as_str(), &sealed)
+        }
+        (None, None) => Err(Error::RedactionCorrupt(placeholder.to_owned())),
+    }
+}
+
+/// Encrypts the plaintext entries left by schema v2; returns how many.
+pub(crate) fn seal_plaintext(conn: &Connection, sealer: &Sealer) -> Result<u64> {
+    let rows: Vec<(String, String, String)> = {
+        let mut stmt = conn.prepare(
+            "SELECT placeholder, kind, value FROM redaction_entry WHERE value IS NOT NULL",
+        )?;
+        let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+        rows.collect::<std::result::Result<_, _>>()?
+    };
+    let mut update = conn.prepare(
+        "UPDATE redaction_entry SET value = NULL, lookup = ?2, sealed = ?3 WHERE placeholder = ?1",
+    )?;
+    for (placeholder, kind, value) in &rows {
+        update.execute((
+            placeholder,
+            sealer.lookup(kind, value),
+            sealer.seal(placeholder, kind, value)?,
+        ))?;
+    }
+    Ok(rows.len() as u64)
 }
 
 /// Maps placeholders back to their values; unknown placeholders stay as they are.
-pub(crate) fn restore(conn: &Connection, text: &str) -> Result<String> {
-    let mut stmt = conn.prepare("SELECT value FROM redaction_entry WHERE placeholder = ?1")?;
+pub(crate) fn restore(conn: &Connection, sealer: Option<&Sealer>, text: &str) -> Result<String> {
+    let mut stmt =
+        conn.prepare("SELECT kind, value, sealed FROM redaction_entry WHERE placeholder = ?1")?;
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for m in PLACEHOLDER.find_iter(text) {
-        let value: Option<String> = stmt.query_row([m.as_str()], |row| row.get(0)).optional()?;
-        if let Some(value) = value {
+        let row: Option<(String, Option<String>, Option<Vec<u8>>)> = stmt
+            .query_row([m.as_str()], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })
+            .optional()?;
+        if let Some((kind, value, sealed)) = row {
+            let kind =
+                Kind::parse(&kind).ok_or_else(|| Error::RedactionCorrupt(m.as_str().to_owned()))?;
+            let value = reveal(sealer, m.as_str(), kind, value, sealed)?;
             out.push_str(&text[at..m.start()]);
             out.push_str(&value);
             at = m.end();

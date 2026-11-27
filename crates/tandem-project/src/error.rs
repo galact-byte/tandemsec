@@ -52,6 +52,21 @@ pub enum Error {
     #[error("project is archived; reactivate it before making changes")]
     Archived,
 
+    /// ADR 0009: mapped values are encrypted; external requests and restoring
+    /// sealed placeholders need the project's redaction key.
+    #[error("the redaction key for this project has not been supplied")]
+    RedactionLocked,
+
+    #[error("this redaction key does not belong to the project")]
+    RedactionKeyMismatch,
+
+    /// A sealed entry failed authentication: tampered with or damaged.
+    #[error("redaction entry {0} is damaged and cannot be decrypted")]
+    RedactionCorrupt(String),
+
+    #[error("cryptography error: {0}")]
+    Crypto(&'static str),
+
     /// PLAN §9.6: traffic bodies are purged only once the engagement is over.
     #[error("archive the project before purging traffic bodies")]
     NotArchived,

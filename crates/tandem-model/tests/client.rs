@@ -17,8 +17,8 @@ use serde_json::{Value, json};
 use tandem_model::{ApiKey, ClientOptions, ModelClient, ModelError, Protocol, prepare};
 use tandem_project::{
     Approval, AutonomyLevel, MessageRole, ModelProtocol, NewProject, NewRule, NewService,
-    OutboundMessage, OutboundRequest, Project, Release, RuleEffect, Scenario, Sendable,
-    ServiceLocality, TargetKind, Workspace,
+    OutboundMessage, OutboundRequest, Project, RedactionKey, Release, RuleEffect, Scenario,
+    Sendable, ServiceLocality, TargetKind, Workspace,
 };
 use tokio::net::TcpListener;
 
@@ -317,6 +317,8 @@ fn endpoints_with_a_query_are_refused() {
 fn external_request_carries_only_the_released_redacted_text() {
     let root = TempRoot::new();
     let mut p = root.project();
+    p.unlock_redaction(RedactionKey::generate().unwrap())
+        .unwrap();
     p.add_outbound_service(NewService {
         name: "cloud".into(),
         endpoint: "https://api.model.test/v1".into(),

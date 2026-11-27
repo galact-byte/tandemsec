@@ -11,6 +11,7 @@ mod outbound;
 mod project;
 mod purge;
 mod redact;
+mod redaction;
 mod rules;
 mod storage;
 mod target;
@@ -35,6 +36,7 @@ pub use outbound::{
 };
 pub use project::Project;
 pub use purge::BodyPurge;
+pub use redaction::RedactionKey;
 pub use rules::{Decision, Denial, ScopeSnapshot};
 pub use storage::StorageUsage;
 pub use target::Target;
