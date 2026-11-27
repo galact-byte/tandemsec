@@ -150,7 +150,9 @@ fn scan_imports_results_from_the_snapshot() {
         .map(|a| a.as_str().unwrap())
         .collect();
     assert_eq!(args[0], "scan");
-    for flag in ["--sarif", "--dataflow-traces"] {
+    // Without this, Opengrep prefixes rule ids with the rules directory path,
+    // which leaks local paths into observations and changes with the checkout.
+    for flag in ["--sarif", "--dataflow-traces", "--no-rewrite-rule-ids"] {
         assert!(args.contains(&flag), "{args:?}");
     }
     let config_arg = args[args.iter().position(|a| *a == "--config").unwrap() + 1];

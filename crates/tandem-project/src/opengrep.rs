@@ -52,7 +52,13 @@ impl Project {
         let configs = local_configs(&scan.configs)?;
 
         let mut command = Command::new(&scan.binary);
-        command.arg("scan").arg("--sarif").arg("--dataflow-traces");
+        // Keep rule ids as written: by default Opengrep prefixes them with the
+        // rules directory path, leaking local paths into imported observations.
+        command
+            .arg("scan")
+            .arg("--sarif")
+            .arg("--dataflow-traces")
+            .arg("--no-rewrite-rule-ids");
         for config in &configs {
             command.arg("--config").arg(config);
         }
