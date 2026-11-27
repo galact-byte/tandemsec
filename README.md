@@ -96,7 +96,20 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 
 项目超过 1024 MiB 时，`project usage` 和启动代理时会给出提醒（只提醒，不阻止写入）；阈值的依据见 [ADR 0004](docs/adr/0004-storage-usage.md)。
 
-**7. 项目结束后释放空间**
+**7. 外发设置（为接入 AI 做准备）**
+
+```sh
+tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量
+tandemsec outbound level -p demo strict               # strict 时不向外部服务发送任何项目数据
+tandemsec project autonomy -p demo copilot            # AI 提出、人工确认后执行
+tandemsec outbound service add -p demo local-model http://127.0.0.1:11434 --locality local
+tandemsec outbound preview -p demo --service local-model --model m-1 问题.txt   # 只看待发内容与判定，不发送
+tandemsec outbound log -p demo                        # 外发决定记录，不含正文
+```
+
+调高外发级别或字节上限需要 `--reason` 说明原因。外部服务必须使用 https，发往外部服务的内容会先把密钥、IP、目标域名等替换成占位符，受控级别下还需要人工审批；本地服务（只允许 127.0.0.1 等回环地址）的内容不离开本机，不做替换。自主级别目前只有 `manual` 和 `copilot`。目前还没有接入模型，`preview` 只展示会发送的内容，不会真的发出。设计说明见 [ADR 0006](docs/adr/0006-outbound-gateway.md)。
+
+**8. 项目结束后释放空间**
 
 ```sh
 tandemsec project archive -p demo --reason "测试结束"          # 归档后项目只读

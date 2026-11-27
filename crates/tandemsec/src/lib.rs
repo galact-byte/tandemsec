@@ -4,6 +4,7 @@
 //! lives in `<data>/ca`. Target content (URLs, headers, bodies, tool titles)
 //! is untrusted and printed with control characters escaped.
 
+mod outbound;
 pub mod tui;
 
 use std::ffi::OsString;
@@ -14,11 +15,12 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use outbound::{OutboundCmd, outbound_cmd};
 use tandem_project::{
-    Actor, AssetKind, AuditStatus, BodyRef, Exchange, ExchangeFilter, FieldWrite, FindingField,
-    FindingStatus, HttpLocation, NewAsset, NewEvidence, NewObservation, NewProject, NewRule,
-    ObservationStatus, Operation, Operations, Project, RuleEffect, Scenario, Severity, TargetKind,
-    ToolFormat, Workspace,
+    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
+    FindingField, FindingStatus, HttpLocation, NewAsset, NewEvidence, NewObservation, NewProject,
+    NewRule, ObservationStatus, Operation, Operations, Project, RuleEffect, Scenario, Severity,
+    TargetKind, ToolFormat, Workspace,
 };
 use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
 
@@ -147,6 +149,9 @@ enum Command {
         #[arg(long)]
         insecure: bool,
     },
+    /// Outbound gateway: level, limits, model services, previews and log
+    #[command(subcommand)]
+    Outbound(OutboundCmd),
     /// Show the proxy CA certificate and how to trust it
     Ca,
     /// Open the terminal UI
@@ -176,6 +181,15 @@ enum ProjectCmd {
         sel: Sel,
         #[arg(long)]
         reason: String,
+    },
+    /// Set how much the AI may do: manual or copilot (autonomous comes later)
+    Autonomy {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(value_parser = parse::<AutonomyLevel>)]
+        level: AutonomyLevel,
+        #[arg(long)]
+        reason: Option<String>,
     },
     /// Make an archived project writable again
     Reactivate {
@@ -407,6 +421,7 @@ where
             block,
             insecure,
         } => proxy(&data, &sel, port, seconds, block, insecure, out),
+        Command::Outbound(cmd) => outbound_cmd(&data, cmd, out),
         Command::Ca => {
             let ca = LocalCa::load_or_create(&data.join("ca"))?;
             let path = ca.cert_path();
@@ -513,6 +528,18 @@ fn project_cmd(data: &Path, cmd: ProjectCmd, out: &mut dyn Write) -> Result<()> 
         ProjectCmd::Archive { sel, reason } => {
             open(data, &sel.project)?.archive(&reason)?;
             writeln!(out, "archived {}", sel.project)?;
+        }
+        ProjectCmd::Autonomy { sel, level, reason } => {
+            // There is no autonomous agent loop yet (PLAN M4); accepting the level
+            // would suggest the AI may act on its own.
+            if level == AutonomyLevel::Autonomous {
+                return Err(
+                    "autonomous is not available yet (planned for M4); use manual or copilot"
+                        .into(),
+                );
+            }
+            open(data, &sel.project)?.set_autonomy_level(level, reason.as_deref())?;
+            writeln!(out, "AI autonomy {level}")?;
         }
         ProjectCmd::Reactivate { sel, reason } => {
             open(data, &sel.project)?.reactivate(&reason)?;
