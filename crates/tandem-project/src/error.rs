@@ -37,8 +37,9 @@ pub enum Error {
     #[error("unsupported project schema version {0:?}")]
     UnsupportedSchema(String),
 
-    /// PLAN §5.3: raising the outbound level needs an explicit, recorded human confirmation.
-    #[error("raising the outbound level requires a confirmation reason")]
+    /// PLAN §5.3: loosening a control (outbound level, limits, budget, prices)
+    /// needs an explicit, recorded human confirmation.
+    #[error("this change loosens a control and requires a confirmation reason")]
     ConfirmationRequired,
 
     /// PLAN §5.2: in a controlled project, external requests wait for a human.

@@ -14,9 +14,9 @@ use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers
 use ratatui::crossterm::terminal;
 use tandem_model::{ApiKey, ClientOptions, ModelClient, Protocol};
 use tandem_project::{
-    Approval, MessageRole, ModelProtocol, NewService, OutboundLevel, OutboundLimits,
-    OutboundMessage, OutboundRequest, OutboundService, Project, ProjectStatus, RedactionKey,
-    Release, ServiceLocality, ServiceStatus, Verdict,
+    Approval, MessageRole, ModelPrice, ModelProtocol, NewService, NewUsage, OutboundLevel,
+    OutboundLimits, OutboundMessage, OutboundRequest, OutboundService, Project, ProjectStatus,
+    RedactionKey, Release, ServiceLocality, ServiceStatus, Verdict,
 };
 
 use crate::keys::{KeyStore, account};
@@ -95,6 +95,85 @@ pub(crate) enum OutboundCmd {
     /// The key that encrypts the redaction mapping
     #[command(subcommand)]
     Redaction(RedactionCmd),
+    /// Model prices used to work out the cost of each call
+    #[command(subcommand)]
+    Price(PriceCmd),
+    /// Set the cost budget, or `none`; raising or removing it needs --reason
+    Budget {
+        #[command(flatten)]
+        sel: Sel,
+        /// Amount in the currency the prices are set in, e.g. 2.50, or `none`
+        #[arg(value_parser = parse_budget)]
+        budget: Budget,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Tokens and cost so far, per service and model
+    Usage {
+        #[command(flatten)]
+        sel: Sel,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum PriceCmd {
+    /// Set a model's price per million tokens; lowering either needs --reason
+    Set {
+        #[command(flatten)]
+        sel: Sel,
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        model: String,
+        /// Price per million input tokens, e.g. 1.50
+        #[arg(long, value_name = "AMOUNT", value_parser = parse_money)]
+        input: u64,
+        /// Price per million output tokens
+        #[arg(long, value_name = "AMOUNT", value_parser = parse_money)]
+        output: u64,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+}
+
+/// A budget in millionths of the currency unit; `None` means no budget.
+#[derive(Clone, Copy)]
+pub(crate) struct Budget(Option<u64>);
+
+fn parse_budget(s: &str) -> std::result::Result<Budget, String> {
+    if s.trim().eq_ignore_ascii_case("none") {
+        return Ok(Budget(None));
+    }
+    parse_money(s).map(|m| Budget(Some(m)))
+}
+
+/// Parses a non-negative amount with at most six decimals into millionths.
+fn parse_money(s: &str) -> std::result::Result<u64, String> {
+    let bad = || format!("not an amount (e.g. 2.50, at most 6 decimals): {s:?}");
+    let s = s.trim();
+    let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
+    let digits = |p: &str| p.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !digits(whole) || !digits(frac) || frac.len() > 6 {
+        return Err(bad());
+    }
+    let frac: u64 = format!("{frac:0<6}").parse().map_err(|_| bad())?;
+    whole
+        .parse::<u64>()
+        .ok()
+        .and_then(|w| w.checked_mul(1_000_000))
+        .and_then(|w| w.checked_add(frac))
+        .ok_or_else(bad)
+}
+
+/// Millionths as an amount: at least two decimals, trailing zeros dropped.
+pub(crate) fn money(micros: u64) -> String {
+    let text = format!("{}.{:06}", micros / 1_000_000, micros % 1_000_000);
+    let keep = text.trim_end_matches('0').len().max(text.len() - 4);
+    text[..keep].to_owned()
 }
 
 #[derive(Subcommand)]
@@ -188,6 +267,8 @@ pub(crate) fn outbound_cmd(
                 project.outbound_used_bytes()?,
                 limits.total_bytes
             )?;
+            let usage = project.usage_summary()?;
+            writeln!(out, "budget          {}", budget_line(&usage))?;
         }
         OutboundCmd::Level { sel, level, reason } => {
             open(data, &sel.project)?.set_outbound_level(level, reason.as_deref())?;
@@ -276,6 +357,88 @@ pub(crate) fn outbound_cmd(
             }
         }
         OutboundCmd::Redaction(cmd) => redaction_cmd(data, cmd, env, out)?,
+        OutboundCmd::Price(cmd) => price_cmd(data, cmd, out)?,
+        OutboundCmd::Budget {
+            sel,
+            budget: Budget(budget),
+            reason,
+        } => {
+            open(data, &sel.project)?.set_cost_budget(budget, reason.as_deref())?;
+            writeln!(out, "budget {}", budget.map_or("none".to_owned(), money))?;
+        }
+        OutboundCmd::Usage { sel } => {
+            let usage = open(data, &sel.project)?.usage_summary()?;
+            writeln!(out, "spent {}", budget_line(&usage))?;
+            for r in &usage.rows {
+                let unpriced = if r.unpriced_calls > 0 {
+                    format!("  ({} calls without a price)", r.unpriced_calls)
+                } else {
+                    String::new()
+                };
+                writeln!(
+                    out,
+                    "{} / {}  {} calls  {} in, {} out  {}{unpriced}",
+                    clean(&r.service),
+                    clean(&r.model),
+                    r.calls,
+                    r.input_tokens,
+                    r.output_tokens,
+                    money(r.cost_micros)
+                )?;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn budget_line(usage: &tandem_project::UsageSummary) -> String {
+    match usage.budget_micros {
+        Some(b) => format!("{} of {}", money(usage.spent_micros), money(b)),
+        None => format!("{} (no budget)", money(usage.spent_micros)),
+    }
+}
+
+fn price_cmd(data: &Path, cmd: PriceCmd, out: &mut dyn Write) -> Result<()> {
+    match cmd {
+        PriceCmd::Set {
+            sel,
+            service,
+            model,
+            input,
+            output,
+            reason,
+        } => {
+            let price = ModelPrice {
+                input_micros_per_mtok: input,
+                output_micros_per_mtok: output,
+            };
+            open(data, &sel.project)?.set_model_price(
+                &service,
+                &model,
+                price,
+                reason.as_deref(),
+            )?;
+            writeln!(
+                out,
+                "price {} / {}  {} in, {} out per million tokens",
+                clean(&service),
+                clean(&model),
+                money(input),
+                money(output)
+            )?;
+        }
+        PriceCmd::List { sel } => {
+            for p in open(data, &sel.project)?.model_prices()? {
+                writeln!(
+                    out,
+                    "{} / {}  {} in, {} out per million tokens",
+                    clean(&p.service),
+                    clean(&p.model),
+                    money(p.price.input_micros_per_mtok),
+                    money(p.price.output_micros_per_mtok)
+                )?;
+            }
+        }
     }
     Ok(())
 }
@@ -535,6 +698,8 @@ pub(crate) struct Answer {
     pub(crate) service: String,
     /// The reply text still holds redaction placeholders.
     pub(crate) completion: tandem_model::Completion,
+    /// `None` when the model has no price or the service reported no tokens.
+    pub(crate) cost_micros: Option<u64>,
 }
 
 /// Previews `messages`, releases them through the gateway (which records the
@@ -589,6 +754,7 @@ pub(crate) fn ask_model(
     };
     let record_id = sendable.record_id().to_owned();
     let protocol = protocol(found.protocol);
+    let started = std::time::Instant::now();
     let completion = runtime()?
         .block_on(async {
             ModelClient::new(ClientOptions::default())?
@@ -596,10 +762,17 @@ pub(crate) fn ask_model(
                 .await
         })
         .map_err(|e| format!("request {record_id} was released, but the model call failed: {e}"))?;
+    let usage = project.record_usage(NewUsage {
+        outbound_record_id: record_id,
+        input_tokens: completion.input_tokens,
+        output_tokens: completion.output_tokens,
+        duration_ms: u64::try_from(started.elapsed().as_millis()).ok(),
+    })?;
     Ok(Answer {
         decision,
         service: found.name,
         completion,
+        cost_micros: usage.cost_micros,
     })
 }
 
@@ -610,6 +783,9 @@ pub(crate) fn write_answer_head(out: &mut dyn Write, answer: &Answer) -> Result<
     writeln!(out, "service     {}", clean(&answer.service))?;
     if let (Some(input), Some(output)) = (c.input_tokens, c.output_tokens) {
         writeln!(out, "tokens      {input} in, {output} out")?;
+    }
+    if let Some(cost) = answer.cost_micros {
+        writeln!(out, "cost        {}", money(cost))?;
     }
     Ok(())
 }

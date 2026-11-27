@@ -391,7 +391,8 @@ impl Project {
             }
         };
         let bytes = messages.iter().map(|m| m.text.len() as u64).sum();
-        let verdict = self.verdict(service.as_ref(), level, bytes)?;
+        let verdict = self.verdict(service.as_ref(), &model, level, bytes)?;
+        let fingerprint = self.fingerprint(service.as_ref(), &model)?;
         Ok(OutboundPreview {
             project_id: self.id().to_owned(),
             service: request.service.trim().to_owned(),
@@ -403,7 +404,7 @@ impl Project {
             redaction_version,
             bytes,
             verdict,
-            fingerprint: self.fingerprint(service.as_ref())?,
+            fingerprint,
         })
     }
 
@@ -418,7 +419,7 @@ impl Project {
         self.ensure_active()?;
         let service = self.outbound_service(&preview.service)?;
         if preview.project_id != self.id()
-            || preview.fingerprint != self.fingerprint(service.as_ref())?
+            || preview.fingerprint != self.fingerprint(service.as_ref(), &preview.model)?
         {
             return Err(Error::PreviewStale);
         }
@@ -555,7 +556,7 @@ impl Project {
         redact::restore(&self.conn, self.sealer.as_ref(), text)
     }
 
-    fn outbound_service(&self, name: &str) -> Result<Option<OutboundService>> {
+    pub(crate) fn outbound_service(&self, name: &str) -> Result<Option<OutboundService>> {
         self.conn
             .query_row(
                 &format!("SELECT {SERVICE_COLUMNS} FROM outbound_service WHERE name = ?1"),
@@ -570,6 +571,7 @@ impl Project {
     fn verdict(
         &self,
         service: Option<&OutboundService>,
+        model: &str,
         level: OutboundLevel,
         bytes: u64,
     ) -> Result<Verdict> {
@@ -591,6 +593,9 @@ impl Project {
         if external && self.outbound_used_bytes()?.saturating_add(bytes) > limits.total_bytes {
             return deny("request would exceed the total outbound limit");
         }
+        if let Some(reason) = self.budget_denial(service, model)? {
+            return deny(reason);
+        }
         Ok(if external && level == OutboundLevel::Controlled {
             Verdict::NeedsApproval
         } else {
@@ -599,9 +604,10 @@ impl Project {
     }
 
     /// Everything a verdict depends on except the request itself.
-    fn fingerprint(&self, service: Option<&OutboundService>) -> Result<String> {
+    fn fingerprint(&self, service: Option<&OutboundService>, model: &str) -> Result<String> {
         let info = self.info()?;
         let limits = self.outbound_limits()?;
+        let service_ref = service;
         let service = service.map_or_else(
             || "-".to_owned(),
             |s| format!("{}|{}|{}|{}", s.id, s.endpoint, s.status, s.updated_at),
@@ -617,7 +623,7 @@ impl Project {
             .optional()?;
         let key = key.map_or_else(|| "-".to_owned(), |(c, at)| format!("{c}@{at}"));
         Ok(format!(
-            "{}|{}|{}|{}/{}|{}|{}",
+            "{}|{}|{}|{}/{}|{}|{}|{}",
             info.outbound_level,
             info.autonomy_level,
             service,
@@ -625,6 +631,7 @@ impl Project {
             limits.total_bytes,
             self.outbound_used_bytes()?,
             key,
+            self.cost_fingerprint(service_ref, model)?,
         ))
     }
 

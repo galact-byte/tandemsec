@@ -18,6 +18,7 @@ mod storage;
 mod target;
 mod tools;
 mod traffic;
+mod usage;
 mod workspace;
 
 pub use agent::{
@@ -46,4 +47,5 @@ pub use rules::{Decision, Denial, ScopeSnapshot};
 pub use storage::StorageUsage;
 pub use target::Target;
 pub use tools::{ToolFormat, ToolImport};
+pub use usage::{ModelPrice, NewUsage, PricedModel, UsageRecord, UsageRow, UsageSummary};
 pub use workspace::Workspace;

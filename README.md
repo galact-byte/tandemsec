@@ -99,7 +99,7 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 **7. 外发设置与模型调用**
 
 ```sh
-tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量
+tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量、费用预算
 tandemsec outbound level -p demo strict               # strict 时不向外部服务发送任何项目数据
 tandemsec project autonomy -p demo copilot            # AI 提出、人工确认后执行
 tandemsec outbound service add -p demo local-model http://127.0.0.1:11434 --locality local --protocol ollama
@@ -110,11 +110,16 @@ tandemsec outbound preview -p demo --service local-model --model m-1 问题.txt 
 tandemsec outbound send -p demo --service local-model --model m-1 问题.txt      # 经网关放行后发送，显示还原后的回复
 tandemsec outbound send -p demo --service cloud --model m-1 --approve "已核对预览" 问题.txt   # 受控级别下的外部请求需人工批准
 tandemsec outbound log -p demo                        # 外发决定记录，不含正文
+tandemsec outbound price set -p demo --service cloud --model m-1 --input 2.5 --output 10   # 每百万 token 的单价
+tandemsec outbound budget -p demo 20                  # 费用预算，none 表示不设
+tandemsec outbound usage -p demo                      # 按服务和模型统计 token 与费用
 tandemsec outbound redaction export -p demo           # 显示脱敏映射密钥的恢复文本，和项目备份放在一起
 tandemsec outbound redaction import -p demo           # 恢复项目后粘贴恢复文本，存回系统凭据存储
 ```
 
 调高外发级别或字节上限需要 `--reason` 说明原因。外部服务必须使用 https，发往外部服务的内容会先把密钥、IP、目标域名等替换成占位符，受控级别下还需要人工审批；本地服务（只允许 127.0.0.1 等回环地址）的内容不离开本机，不做替换。自主级别目前只有 `manual` 和 `copilot`。API Key 保存在系统凭据存储里（Windows 凭据管理器、macOS 钥匙串、Linux 的 Secret Service，如 GNOME 钥匙环或 KWallet），不写进项目数据库、审计日志或配置文件；也可以用管道传入，例如 `echo $KEY | tandemsec outbound service set-key -p demo cloud`。Linux 上没有运行 Secret Service 时（常见于无图形界面的服务器）无法保存 Key，命令会报错，不会退回明文保存。说明见 [ADR 0008](docs/adr/0008-api-key-storage.md)。`send` 先做与 `preview` 相同的脱敏和判定，被策略拒绝时记一条拒绝记录并报错；需要人工审批而没有 `--approve` 原因、外部服务没有存 API Key 时直接报错，不写记录、不发送。放行后才发出请求，回复里的占位符只在本机还原后显示，回复本身不写入项目。发送失败时会给出已放行记录的编号。设计说明见 [ADR 0006](docs/adr/0006-outbound-gateway.md)。
+
+费用按人工登记的单价计算，金额不带币种，请自行统一使用同一币种。每次收到回复后记下 token 数和费用，`send` 的回复头会显示本次费用；没有单价或服务未返回 token 数的调用不计费用，`usage` 中单独列出。设了预算后，已花费达到预算时，发往已定价模型的请求会被拒绝并记录；外部服务的模型没有单价时也会被拒绝，因为无法核算，本地服务的未定价模型不受限制。发送前只按已花费判断，最后一次请求可能略超出预算。调高或取消预算、下调单价需要 `--reason`。说明见 [ADR 0011](docs/adr/0011-model-cost-budget.md)。
 
 占位符与原值的对应关系（脱敏映射）只存在本机项目库里，并用每个项目单独的密钥加密；密钥在第一次向外部服务脱敏时生成，存进系统凭据存储，不写进项目目录。把项目目录复制或恢复到另一台机器时，凭据存储里没有这把密钥，外部预览、发送和占位符还原会报错并提示导入，所以备份项目时请用 `redaction export` 记下恢复文本；拿到恢复文本和项目库的人就能读出映射，请和备份同等保管。密钥确实丢失时，`tandemsec outbound redaction reset -p demo --reason "..."` 会删除整张映射并换新密钥，之前回复里的占位符从此无法还原。说明见 [ADR 0009](docs/adr/0009-redaction-mapping-encryption.md)。
 
