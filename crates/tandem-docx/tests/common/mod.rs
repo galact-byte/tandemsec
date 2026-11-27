@@ -1,3 +1,5 @@
+#![allow(dead_code)]
+
 use std::io::{Cursor, Read, Write};
 
 use zip::write::SimpleFileOptions;

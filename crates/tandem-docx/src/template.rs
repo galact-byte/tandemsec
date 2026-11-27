@@ -223,7 +223,7 @@ fn merge_paragraph(p: &mut Element) {
     }
 }
 
-fn set_text(t: &mut Element, s: String) {
+pub(crate) fn set_text(t: &mut Element, s: String) {
     t.children = if s.is_empty() {
         Vec::new()
     } else {
@@ -233,7 +233,7 @@ fn set_text(t: &mut Element, s: String) {
 }
 
 /// `w:t` elements of a paragraph, excluding nested paragraphs (text boxes).
-fn collect_t<'a>(el: &'a mut Element, out: &mut Vec<&'a mut Element>) {
+pub(crate) fn collect_t<'a>(el: &'a mut Element, out: &mut Vec<&'a mut Element>) {
     for child in el.child_elements_mut() {
         if child.name == "w:t" {
             out.push(child);
@@ -243,7 +243,7 @@ fn collect_t<'a>(el: &'a mut Element, out: &mut Vec<&'a mut Element>) {
     }
 }
 
-fn para_text(el: &Element) -> String {
+pub(crate) fn para_text(el: &Element) -> String {
     let mut out = String::new();
     para_text_into(el, &mut out);
     out

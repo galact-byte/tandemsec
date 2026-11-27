@@ -3,8 +3,14 @@
 //! Fills a Word template with JSON data: `{{path}}` values, `{{%path}}`
 //! images, and `{{#each}}` / `{{#if}}` blocks over paragraphs or table rows.
 //! Parts other than the document body, headers and footers are copied as-is.
+//!
+//! [`outline`] and [`edit`] turn a finished sample report into a template by
+//! inserting tags at addressed paragraphs and rows; [`custom_property`]
+//! reads and writes document properties such as a draft marker.
 
+mod edit;
 mod image;
+mod props;
 mod template;
 mod xml;
 
@@ -15,7 +21,9 @@ use serde_json::Value;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
+pub use edit::{Block, Edit, EditError, edit, outline};
 pub use image::{Image, Images};
+pub use props::{custom_property, set_custom_property};
 use template::Ctx;
 use xml::{Document, Element, Node};
 
@@ -53,9 +61,12 @@ const NS_R: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relati
 const NS_WP: &str = "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing";
 const NS_RELS: &str = "http://schemas.openxmlformats.org/package/2006/relationships";
 
-pub fn render(template: &[u8], data: &Value, images: &Images) -> Result<Vec<u8>, RenderError> {
-    let mut archive =
-        ZipArchive::new(Cursor::new(template)).map_err(|e| RenderError::Package(e.to_string()))?;
+type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+/// Opens a package and lists its entries; the main document must exist.
+fn open(docx: &[u8]) -> Result<(Archive<'_>, Vec<String>), RenderError> {
+    let archive =
+        ZipArchive::new(Cursor::new(docx)).map_err(|e| RenderError::Package(e.to_string()))?;
     let names: Vec<String> = (0..archive.len())
         .map(|i| match archive.name_for_index(i) {
             Some(Ok(n)) => Ok(n.into_owned()),
@@ -66,6 +77,11 @@ pub fn render(template: &[u8], data: &Value, images: &Images) -> Result<Vec<u8>,
     if !names.iter().any(|n| n == "word/document.xml") {
         return Err(RenderError::Package("word/document.xml not found".into()));
     }
+    Ok((archive, names))
+}
+
+pub fn render(template: &[u8], data: &Value, images: &Images) -> Result<Vec<u8>, RenderError> {
+    let (mut archive, names) = open(template)?;
 
     let mut ctx = Ctx::new(images);
     let document = xml::parse(&read_part(&mut archive, "word/document.xml")?)?;
@@ -266,7 +282,7 @@ impl Media {
 }
 
 fn write_package(
-    archive: &mut ZipArchive<Cursor<&[u8]>>,
+    archive: &mut Archive<'_>,
     names: &[String],
     mut replaced: HashMap<String, Vec<u8>>,
     media: &Media,
