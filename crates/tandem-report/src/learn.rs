@@ -35,7 +35,7 @@ Placeholder syntax:
 - `{{#each findings}}` ... `{{/each}}` repeats the enclosed rows or paragraphs for every finding; inside, write the item's fields directly, such as `{{title}}`. `{{#each evidence}}` works the same inside a finding.
 - `{{#if path}}` ... `{{/if}}` keeps the enclosed content only when the value is not empty.
 
-Available fields (inside `findings` and `evidence` loops use the short names):
+Available fields with example values (inside `findings` and `evidence` loops use the short names):
 {FIELDS}
 
 Reply with one JSON object and nothing else:
@@ -50,6 +50,7 @@ Rules:
 - Keep the first finding's rows or paragraphs, turn their values into fields and wrap them in an `each` loop; `remove` the other findings.
 - `wrap_*` and `remove` ranges are siblings in one table or one body; ranges may nest but must not overlap.
 - Do not change wording, headings or boilerplate that is the same for every report.
+- Pick a field only when it holds the same kind of value as the text; keep the text as it is when no field above holds it.
 - Use only the fields listed above."#;
 
 /// The messages asking a model to turn `sample` into a template.
@@ -105,7 +106,9 @@ fn field_list(v: &Value, prefix: &str, out: &mut String) {
                     out.push('\n');
                 }
             }
-            _ => out.push_str(&format!("- `{prefix}{k}`\n")),
+            Value::Null => out.push_str(&format!("- `{prefix}{k}`\n")),
+            Value::String(s) => out.push_str(&format!("- `{prefix}{k}`, e.g. `{s}`\n")),
+            _ => out.push_str(&format!("- `{prefix}{k}`, e.g. `{v}`\n")),
         }
     }
 }

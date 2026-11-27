@@ -67,6 +67,12 @@ fn the_prompt_lists_the_outline_and_the_documented_fields() {
         assert!(system.contains(field), "{field} missing from\n{system}");
     }
     assert!(!system.contains("{FIELDS}"));
+    // Example values tell the model what a field holds.
+    assert!(
+        system.contains("- `project.scenario_label`, e.g. `渗透测试`"),
+        "{system}"
+    );
+    assert!(system.contains("when no field above holds it"), "{system}");
     let user = &messages[1].text;
     assert!(user.contains("p0\t靶场演练 渗透测试报告\n"), "{user}");
     assert!(user.contains("t0.r2.c1.p0\tSQL 注入\n"), "{user}");
