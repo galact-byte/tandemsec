@@ -90,7 +90,8 @@ tandemsec report -p demo --template 模板.docx --out 报告.docx
 手上只有一份填好内容的旧报告时，可以让模型把它改成模板（需先按第 7 步配置外发服务）：
 
 ```sh
-tandemsec report learn -p demo --sample 旧报告.docx --out 模板.docx --service deepseek --model deepseek-chat
+tandemsec report learn -p demo --sample 旧报告.docx --out 模板.docx --service cloud --model m-1 --preview   # 只看将发出的内容和判定
+tandemsec report learn -p demo --sample 旧报告.docx --out 模板.docx --service cloud --model m-1 --approve "已核对预览"
 # 在 Word 里检查占位符和循环位置，改好后：
 tandemsec report accept 模板.docx
 ```

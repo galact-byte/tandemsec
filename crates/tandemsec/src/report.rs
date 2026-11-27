@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use clap::Subcommand;
 use tandem_project::OutboundMessage;
 
-use crate::outbound::{ask_model, write_answer_head};
+use crate::outbound::{ask_model, write_answer_head, write_preview};
 use crate::{Env, Result, Sel, clean, open};
 
 /// Longest part of an unusable reply shown in the error.
@@ -37,6 +37,9 @@ pub(crate) enum ReportCmd {
         /// Overwrite an existing output file
         #[arg(long)]
         force: bool,
+        /// Show what would be sent and the gateway's verdict; send and write nothing
+        #[arg(long)]
+        preview: bool,
     },
     /// Mark a reviewed draft template as ready; it must still render
     Accept {
@@ -60,7 +63,13 @@ pub(crate) fn report_cmd(
             model,
             approve,
             force,
+            preview,
         } => {
+            if preview {
+                let messages = tandem_report::learn_messages(&read(&sample)?)?;
+                let mut project = open(data, &sel.project)?;
+                return write_preview(&mut project, service, model, messages, env.keys, out);
+            }
             if path.exists() && !force {
                 return Err(
                     format!("{} exists; pass --force to overwrite it", path.display()).into(),

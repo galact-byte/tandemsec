@@ -303,29 +303,7 @@ pub(crate) fn outbound_cmd(
         } => {
             let messages = read_messages(system.as_deref(), &user)?;
             let mut project = open(data, &sel.project)?;
-            unlock(&mut project, env.keys)?;
-            let preview = project.preview_outbound(OutboundRequest {
-                service,
-                model,
-                messages,
-            })?;
-            let verdict = match preview.verdict() {
-                Verdict::Allow => "allowed".to_owned(),
-                Verdict::NeedsApproval => "needs approval".to_owned(),
-                Verdict::Deny(reason) => format!("denied ({reason})"),
-            };
-            writeln!(out, "verdict     {verdict}")?;
-            writeln!(out, "service     {}", clean(preview.service()))?;
-            writeln!(
-                out,
-                "size        {} bytes, {} values replaced",
-                preview.bytes(),
-                preview.redactions()
-            )?;
-            for m in preview.messages() {
-                writeln!(out, "\n--- {} ---", m.role)?;
-                writeln!(out, "{}", clean(&m.text))?;
-            }
+            write_preview(&mut project, service, model, messages, env.keys, out)?;
         }
         OutboundCmd::Send {
             sel,
@@ -700,6 +678,42 @@ pub(crate) struct Answer {
     pub(crate) completion: tandem_model::Completion,
     /// `None` when the model has no price or the service reported no tokens.
     pub(crate) cost_micros: Option<u64>,
+}
+
+/// Shows what the gateway would send for `messages` and its verdict, without
+/// sending or recording anything.
+pub(crate) fn write_preview(
+    project: &mut Project,
+    service: String,
+    model: String,
+    messages: Vec<OutboundMessage>,
+    keys: &dyn KeyStore,
+    out: &mut dyn Write,
+) -> Result<()> {
+    unlock(project, keys)?;
+    let preview = project.preview_outbound(OutboundRequest {
+        service,
+        model,
+        messages,
+    })?;
+    let verdict = match preview.verdict() {
+        Verdict::Allow => "allowed".to_owned(),
+        Verdict::NeedsApproval => "needs approval".to_owned(),
+        Verdict::Deny(reason) => format!("denied ({reason})"),
+    };
+    writeln!(out, "verdict     {verdict}")?;
+    writeln!(out, "service     {}", clean(preview.service()))?;
+    writeln!(
+        out,
+        "size        {} bytes, {} values replaced",
+        preview.bytes(),
+        preview.redactions()
+    )?;
+    for m in preview.messages() {
+        writeln!(out, "\n--- {} ---", m.role)?;
+        writeln!(out, "{}", clean(&m.text))?;
+    }
+    Ok(())
 }
 
 /// Previews `messages`, releases them through the gateway (which records the

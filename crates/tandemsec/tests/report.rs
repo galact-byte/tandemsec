@@ -141,6 +141,21 @@ fn an_existing_output_is_refused_before_anything_is_sent() {
 }
 
 #[test]
+fn preview_shows_the_request_without_sending_or_writing() {
+    let data = TempData::new();
+    // Nothing listens here; a send attempt would fail.
+    project(&data, "http://127.0.0.1:9/");
+    let sample = sample(&data);
+    let draft = data.path().join("draft.docx").display().to_string();
+
+    let shown = learn(&data, &sample, &draft, &["--preview"]).unwrap();
+    assert!(shown.contains("verdict     allowed"), "{shown}");
+    assert!(shown.contains("p0	靶场演练 渗透测试报告"), "{shown}");
+    assert!(!std::path::Path::new(&draft).exists());
+    assert!(data.project().outbound_records().unwrap().is_empty());
+}
+
+#[test]
 fn an_unusable_reply_writes_nothing() {
     let bad = [
         // Not one of the allowed edits.
