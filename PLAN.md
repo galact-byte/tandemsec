@@ -453,7 +453,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 ### M2：Copilot 与外发网关
 
 - 模型适配层（云端与本地）。（自写，不采用 rig，见 ADR 0007；`crates/tandem-model` 已实现 Ollama、OpenAI 兼容与 Anthropic 三种接口的非流式与流式调用，只接受外发网关放行的内容；API Key 存入系统凭据存储，`tandemsec outbound service set-key|clear-key`，见 ADR 0008；命令行发送尚未接入）
-- Agent 循环：AI 提出命令或请求，人工确认后执行；所有动作经授权校验。
+- Agent 循环：AI 提出命令或请求，人工确认后执行；所有动作经授权校验。（`tandemsec agent ask|list|show|approve|reject` 已实现，见 ADR 0010：每一轮经外发网关放行后发送，回复中的请求记为待确认提议，批准后经重放按 `active_scan` 授权发送，来源记为 `ai`；分析记为 AI Observation，需人工提升。目前只提议 HTTP 请求，不提议外部工具命令。）
 - 外发网关：可逆脱敏、预览、审批、累计量限制、审计。（库层与 `tandemsec outbound` 命令已实现，见 ADR 0006；`outbound send` 已接入模型客户端；脱敏映射加密存储见 ADR 0009）
 - AI 分析结果写入共享项目状态，人工可修正。
 - 报告模板第二档：AI 从样本报告识别结构，转成第一档模板，经人工确认后使用。

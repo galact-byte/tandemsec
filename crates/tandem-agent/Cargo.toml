@@ -1,0 +1,15 @@
+[package]
+name = "tandem-agent"
+description = "Copilot agent loop: model context and reply parsing"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+tandem-project = { path = "../tandem-project" }
+
+[lints]
+workspace = true

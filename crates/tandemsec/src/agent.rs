@@ -1,0 +1,410 @@
+//! `tandemsec agent`: the copilot loop of ADR 0010.
+//!
+//! One turn is one gateway release: the scope, the chosen traffic and the
+//! earlier turns go to the model, its reply is recorded with the requests it
+//! proposes, and nothing reaches the target until a person approves a
+//! proposal. An approved proposal goes through replay, which checks scope.
+
+use std::io::Write;
+use std::path::Path;
+
+use clap::Subcommand;
+use tandem_agent::{Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, parse_reply};
+use tandem_project::{
+    Actor, AgentProposal, AutonomyLevel, NewAgentTurn, Project, ProposalOutcome, RuleStatus,
+};
+use tandem_proxy::{ProxyError, ReplayRequest};
+
+use crate::outbound::{ask_model, write_answer_head};
+use crate::{Env, Result, Sel, clean, format_ms, local_offset, open, operations, send_replay};
+
+/// Characters of the first question kept as the session title.
+const TITLE_CHARS: usize = 80;
+
+#[derive(Subcommand)]
+pub(crate) enum AgentCmd {
+    /// Ask the model; its proposed requests wait for approval
+    Ask {
+        #[command(flatten)]
+        sel: Sel,
+        /// Outbound service to ask
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        model: String,
+        /// Continue this session instead of starting a new one
+        #[arg(long)]
+        session: Option<String>,
+        /// Recorded exchange to show the model (repeatable)
+        #[arg(long = "exchange", value_name = "ID")]
+        exchanges: Vec<String>,
+        /// Approve the release when the outbound level requires it
+        #[arg(long, value_name = "REASON")]
+        approve: Option<String>,
+        question: String,
+    },
+    /// List agent sessions
+    List {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    /// Show a session's turns and proposals
+    Show {
+        #[command(flatten)]
+        sel: Sel,
+        session: String,
+    },
+    /// Send a pending proposal through replay (scope is still checked)
+    Approve {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+        /// Accept invalid upstream certificates
+        #[arg(long)]
+        insecure: bool,
+        /// Seconds to wait for the target
+        #[arg(long, default_value_t = 30)]
+        timeout: u64,
+    },
+    /// Reject a pending proposal; nothing is sent
+    Reject {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+pub(crate) fn agent_cmd(
+    data: &Path,
+    cmd: AgentCmd,
+    env: Env<'_>,
+    out: &mut dyn Write,
+) -> Result<()> {
+    match cmd {
+        AgentCmd::Ask {
+            sel,
+            service,
+            model,
+            session,
+            exchanges,
+            approve,
+            question,
+        } => {
+            let mut project = open(data, &sel.project)?;
+            let turn = Turn {
+                service,
+                model,
+                session,
+                exchanges,
+                approve,
+                question,
+            };
+            ask(&mut project, turn, env, out)
+        }
+        AgentCmd::List { sel } => {
+            let project = open(data, &sel.project)?;
+            let offset = local_offset();
+            for s in project.agent_sessions()? {
+                writeln!(
+                    out,
+                    "{}  {}  {}",
+                    s.id,
+                    format_ms(s.updated_at, offset),
+                    clean(&s.title)
+                )?;
+            }
+            Ok(())
+        }
+        AgentCmd::Show { sel, session } => {
+            let project = open(data, &sel.project)?;
+            show(&project, &session, out)
+        }
+        AgentCmd::Approve {
+            sel,
+            id,
+            reason,
+            insecure,
+            timeout,
+        } => {
+            let mut project = open(data, &sel.project)?;
+            approve(&mut project, &id, reason.as_deref(), insecure, timeout, out)
+        }
+        AgentCmd::Reject { sel, id, reason } => {
+            open(data, &sel.project)?.reject_proposal(&id, reason.as_deref())?;
+            writeln!(out, "rejected {id}")?;
+            Ok(())
+        }
+    }
+}
+
+struct Turn {
+    service: String,
+    model: String,
+    session: Option<String>,
+    exchanges: Vec<String>,
+    approve: Option<String>,
+    question: String,
+}
+
+fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> Result<()> {
+    // Refuse before the release, so a manual project records nothing.
+    if project.info()?.autonomy_level == AutonomyLevel::Manual {
+        return Err(tandem_project::Error::AgentDisabled.into());
+    }
+    let question = turn.question.trim().to_owned();
+    if question.is_empty() {
+        return Err("the question is empty".into());
+    }
+    if let Some(id) = &turn.session
+        && !project.agent_sessions()?.iter().any(|s| &s.id == id)
+    {
+        return Err(format!("agent session not found: {}", clean(id)).into());
+    }
+    let context = Context {
+        question: question.clone(),
+        rules: scope(project)?,
+        exchanges: summaries(project, turn.session.as_deref(), &turn.exchanges)?,
+        history: match &turn.session {
+            Some(id) => history(project, id)?,
+            None => Vec::new(),
+        },
+    };
+    let answer = ask_model(
+        project,
+        turn.service,
+        turn.model,
+        context.messages(),
+        turn.approve,
+        env.keys,
+    )?;
+    write_answer_head(out, &answer)?;
+    let record_id = answer.completion.record_id.clone();
+    let session_id = match turn.session {
+        Some(id) => id,
+        None => {
+            let title: String = question.chars().take(TITLE_CHARS).collect();
+            project.start_agent_session(&title)?.id
+        }
+    };
+    let parsed = parse_reply(&answer.completion.text);
+    let recorded = project.record_agent_turn(NewAgentTurn {
+        session_id: session_id.clone(),
+        outbound_record_id: record_id.clone(),
+        prompt: question,
+        reply: answer.completion.text.clone(),
+        requests: parsed.requests,
+        observations: parsed.observations,
+    });
+    let reply = project.restore_placeholders(&answer.completion.text)?;
+    writeln!(out, "session     {session_id}")?;
+    writeln!(out, "\n{}\n", clean(&reply))?;
+    let recorded = recorded.map_err(|e| {
+        format!("the reply to release {record_id} was shown but could not be recorded: {e}")
+    })?;
+    for id in &recorded.proposals {
+        let p = project.agent_proposal(id)?;
+        writeln!(
+            out,
+            "proposal    {id}  {} {}",
+            clean(&p.request.method),
+            clean(&p.request.url)
+        )?;
+    }
+    for id in &recorded.observations {
+        writeln!(out, "observation {id}")?;
+    }
+    for dropped in &parsed.dropped {
+        writeln!(out, "ignored     {}", clean(dropped))?;
+    }
+    if !recorded.proposals.is_empty() {
+        writeln!(
+            out,
+            "\napprove with `tandemsec agent approve <id>`, or reject with `tandemsec agent reject <id>`"
+        )?;
+    }
+    Ok(())
+}
+
+/// Active rules, as the model is told the scope.
+fn scope(project: &Project) -> Result<Vec<ScopeRule>> {
+    Ok(project
+        .rules()?
+        .into_iter()
+        .filter(|r| r.status == RuleStatus::Active)
+        .map(|r| ScopeRule {
+            effect: r.effect.to_string(),
+            kind: r.target_kind.to_string(),
+            target: r.target,
+            operations: operations(&r.operations),
+        })
+        .collect())
+}
+
+/// Exchanges the person named, then those the session's proposals produced.
+fn summaries(
+    project: &Project,
+    session: Option<&str>,
+    named: &[String],
+) -> Result<Vec<ExchangeSummary>> {
+    let mut ids: Vec<String> = named.iter().map(|id| id.trim().to_owned()).collect();
+    if let Some(session) = session {
+        for p in project.agent_proposals(session)? {
+            ids.extend(p.exchange_id);
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let mut summaries = Vec::new();
+    for id in ids {
+        if !seen.insert(id.clone()) {
+            continue;
+        }
+        let e = project.exchange(&id)?;
+        let response_start = match e.response_body.as_ref().and_then(|b| b.sha256.as_deref()) {
+            Some(sha) => Some(String::from_utf8_lossy(&project.read_blob(sha)?).into_owned()),
+            None => None,
+        };
+        summaries.push(ExchangeSummary {
+            id: e.id,
+            method: e.method,
+            url: e.url,
+            status: e.status,
+            error: e.error,
+            response_start,
+        });
+    }
+    Ok(summaries)
+}
+
+fn history(project: &Project, session: &str) -> Result<Vec<PastTurn>> {
+    let proposals = project.agent_proposals(session)?;
+    Ok(project
+        .agent_turns(session)?
+        .into_iter()
+        .map(|t| PastTurn {
+            proposals: proposals
+                .iter()
+                .filter(|p| p.turn_id == t.id)
+                .map(past_proposal)
+                .collect(),
+            question: t.prompt,
+            reply: t.reply,
+        })
+        .collect())
+}
+
+fn past_proposal(p: &AgentProposal) -> PastProposal {
+    PastProposal {
+        id: p.id.clone(),
+        method: p.request.method.clone(),
+        url: p.request.url.clone(),
+        status: p.status.to_string(),
+        result: match (&p.exchange_id, &p.error) {
+            (_, Some(error)) => Some(error.clone()),
+            (Some(exchange), None) => Some(format!("exchange {exchange}")),
+            (None, None) => p.reason.clone(),
+        },
+    }
+}
+
+fn show(project: &Project, session: &str, out: &mut dyn Write) -> Result<()> {
+    if !project.agent_sessions()?.iter().any(|s| s.id == session) {
+        return Err(format!("agent session not found: {}", clean(session)).into());
+    }
+    let proposals = project.agent_proposals(session)?;
+    let offset = local_offset();
+    for t in project.agent_turns(session)? {
+        writeln!(out, "turn {}  {}", t.id, format_ms(t.created_at, offset))?;
+        writeln!(out, "record      {}", t.outbound_record_id)?;
+        writeln!(out, "question    {}", clean(&t.prompt))?;
+        writeln!(out, "\n{}\n", clean(&t.reply))?;
+        for p in proposals.iter().filter(|p| p.turn_id == t.id) {
+            write!(
+                out,
+                "proposal    {}  {}  {} {}",
+                p.id,
+                p.status,
+                clean(&p.request.method),
+                clean(&p.request.url)
+            )?;
+            if let Some(exchange) = &p.exchange_id {
+                write!(out, "  exchange {exchange}")?;
+            }
+            if let Some(error) = &p.error {
+                write!(out, "  ({})", clean(error))?;
+            }
+            writeln!(out)?;
+        }
+    }
+    Ok(())
+}
+
+fn approve(
+    project: &mut Project,
+    id: &str,
+    reason: Option<&str>,
+    insecure: bool,
+    timeout: u64,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let request = project.approve_proposal(id, reason)?;
+    let request = ReplayRequest {
+        method: request.method,
+        url: request.url,
+        headers: request.headers,
+        body: request.body.into_bytes(),
+    };
+    // Whatever replay does, the proposal leaves `approved`, so it never runs twice.
+    let (outcome, result) = match send_replay(project, request, insecure, timeout, Actor::Ai) {
+        Ok(Ok(replayed)) => match (replayed.status, replayed.error) {
+            (Some(status), _) => {
+                let line = format!("executed {id} as {}: {status}", replayed.exchange_id);
+                let outcome = ProposalOutcome::Sent {
+                    exchange_id: replayed.exchange_id,
+                };
+                (outcome, Ok(line))
+            }
+            (None, error) => {
+                let error = error.unwrap_or_else(|| "no response".to_owned());
+                let message = format!("sent as {}, but failed: {error}", replayed.exchange_id);
+                let outcome = ProposalOutcome::Failed {
+                    exchange_id: Some(replayed.exchange_id),
+                    error,
+                };
+                (outcome, Err(message))
+            }
+        },
+        Ok(Err(ProxyError::Denied {
+            exchange_id,
+            reason,
+        })) => {
+            let error = ProxyError::Denied {
+                exchange_id: exchange_id.clone(),
+                reason,
+            }
+            .to_string();
+            let outcome = ProposalOutcome::Failed {
+                exchange_id: Some(exchange_id),
+                error: error.clone(),
+            };
+            (outcome, Err(error))
+        }
+        Ok(Err(e)) => failed(e.to_string()),
+        Err(e) => failed(e.to_string()),
+    };
+    project.finish_proposal(id, outcome)?;
+    let line = result.map_err(|e| format!("proposal {id}: {}", clean(&e)))?;
+    writeln!(out, "{line}")?;
+    Ok(())
+}
+
+fn failed(error: String) -> (ProposalOutcome, std::result::Result<String, String>) {
+    let outcome = ProposalOutcome::Failed {
+        exchange_id: None,
+        error: error.clone(),
+    };
+    (outcome, Err(error))
+}

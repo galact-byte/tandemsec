@@ -4,6 +4,7 @@
 //! lives in `<data>/ca`. Target content (URLs, headers, bodies, tool titles)
 //! is untrusted and printed with control characters escaped.
 
+mod agent;
 mod keys;
 mod outbound;
 pub mod tui;
@@ -15,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::time::Duration;
 
+use agent::{AgentCmd, agent_cmd};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd};
@@ -154,6 +156,9 @@ enum Command {
     /// Outbound gateway: level, limits, model services, previews and log
     #[command(subcommand)]
     Outbound(OutboundCmd),
+    /// Copilot: ask the model, then approve or reject the requests it proposes
+    #[command(subcommand)]
+    Agent(AgentCmd),
     /// Show the proxy CA certificate and how to trust it
     Ca,
     /// Open the terminal UI
@@ -448,6 +453,7 @@ where
             insecure,
         } => proxy(&data, &sel, port, seconds, block, insecure, out),
         Command::Outbound(cmd) => outbound_cmd(&data, cmd, env, out),
+        Command::Agent(cmd) => agent_cmd(&data, cmd, env, out),
         Command::Ca => {
             let ca = LocalCa::load_or_create(&data.join("ca"))?;
             let path = ca.cert_path();
@@ -867,13 +873,31 @@ pub(crate) fn replay_request(
     insecure: bool,
     timeout: u64,
 ) -> Result<tandem_proxy::Replayed> {
+    Ok(send_replay(
+        project,
+        request,
+        insecure,
+        timeout,
+        Actor::Human,
+    )??)
+}
+
+/// Replay with the proxy's own error, so callers can tell a scope denial
+/// (which was recorded) from other failures.
+pub(crate) fn send_replay(
+    project: &mut Project,
+    request: ReplayRequest,
+    insecure: bool,
+    timeout: u64,
+    origin: Actor,
+) -> Result<std::result::Result<tandem_proxy::Replayed, tandem_proxy::ProxyError>> {
     let options = ReplayOptions {
         upstream_tls: upstream(insecure),
         max_body_bytes: MAX_BODY_BYTES,
         timeout: Duration::from_secs(timeout),
-        origin: Actor::Human,
+        origin,
     };
-    Ok(runtime()?.block_on(tandem_proxy::replay(project, request, &options))?)
+    Ok(runtime()?.block_on(tandem_proxy::replay(project, request, &options)))
 }
 
 fn obs_cmd(data: &Path, cmd: ObsCmd, out: &mut dyn Write) -> Result<()> {

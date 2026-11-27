@@ -509,8 +509,7 @@ fn read_hidden() -> Result<String> {
     }
 }
 
-/// Preview, release, send, restore. Every check that can refuse runs before
-/// the release, so a recorded release is one that actually went out.
+/// Preview, release, send, restore.
 #[allow(clippy::too_many_arguments)]
 fn send(
     data: &Path,
@@ -523,7 +522,33 @@ fn send(
     out: &mut dyn Write,
 ) -> Result<()> {
     let mut project = open(data, &sel.project)?;
-    unlock(&mut project, keys)?;
+    let answer = ask_model(&mut project, service, model, messages, approve, keys)?;
+    let reply = project.restore_placeholders(&answer.completion.text)?;
+    write_answer_head(out, &answer)?;
+    writeln!(out, "\n{}", clean(&reply))?;
+    Ok(())
+}
+
+/// A model reply that went out through the gateway.
+pub(crate) struct Answer {
+    pub(crate) decision: &'static str,
+    pub(crate) service: String,
+    /// The reply text still holds redaction placeholders.
+    pub(crate) completion: tandem_model::Completion,
+}
+
+/// Previews `messages`, releases them through the gateway (which records the
+/// decision) and calls the model. Every check that can refuse runs before
+/// the release, so a recorded release is one that actually went out.
+pub(crate) fn ask_model(
+    project: &mut Project,
+    service: String,
+    model: String,
+    messages: Vec<OutboundMessage>,
+    approve: Option<String>,
+    keys: &dyn KeyStore,
+) -> Result<Answer> {
+    unlock(project, keys)?;
     let found = project
         .outbound_services()?
         .into_iter()
@@ -571,14 +596,21 @@ fn send(
                 .await
         })
         .map_err(|e| format!("request {record_id} was released, but the model call failed: {e}"))?;
-    let reply = project.restore_placeholders(&completion.text)?;
-    writeln!(out, "verdict     {decision}")?;
-    writeln!(out, "record      {record_id}")?;
-    writeln!(out, "service     {}", clean(&found.name))?;
-    if let (Some(input), Some(output)) = (completion.input_tokens, completion.output_tokens) {
+    Ok(Answer {
+        decision,
+        service: found.name,
+        completion,
+    })
+}
+
+pub(crate) fn write_answer_head(out: &mut dyn Write, answer: &Answer) -> Result<()> {
+    let c = &answer.completion;
+    writeln!(out, "verdict     {}", answer.decision)?;
+    writeln!(out, "record      {}", c.record_id)?;
+    writeln!(out, "service     {}", clean(&answer.service))?;
+    if let (Some(input), Some(output)) = (c.input_tokens, c.output_tokens) {
         writeln!(out, "tokens      {input} in, {output} out")?;
     }
-    writeln!(out, "\n{}", clean(&reply))?;
     Ok(())
 }
 

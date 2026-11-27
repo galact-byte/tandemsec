@@ -255,3 +255,40 @@ pub fn document_xml(docx: &[u8]) -> String {
         .unwrap();
     s
 }
+
+/// Answers one HTTP request on 127.0.0.1 with `200 OK` and `body`; the
+/// handle returns the request as received. Returns `host:port`.
+pub fn serve_once(
+    content_type: &'static str,
+    body: String,
+) -> (String, std::thread::JoinHandle<String>) {
+    use std::io::BufRead;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap().to_string();
+    let handle = std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut reader = std::io::BufReader::new(stream);
+        let mut head = String::new();
+        let mut length = 0;
+        loop {
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            if let Some(v) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap();
+            }
+            head.push_str(&line);
+            if line == "\r\n" || line.is_empty() {
+                break;
+            }
+        }
+        let mut request = vec![0; length];
+        reader.read_exact(&mut request).unwrap();
+        let response = format!(
+            "HTTP/1.1 200 OK\r\ncontent-type: {content_type}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        reader.get_mut().write_all(response.as_bytes()).unwrap();
+        head + &String::from_utf8_lossy(&request)
+    });
+    (addr, handle)
+}
