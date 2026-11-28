@@ -337,9 +337,11 @@ fn afrog_runs_through_the_proxy_and_imports_results() {
     // -json <file>: results go to a file we read back.
     let out = PathBuf::from(flag(&args, "-json"));
     assert!(!out.exists(), "the output file is cleaned up");
-    for required in ["-silent", "-doh", "-disable-update-check", "-no-color"] {
+    for required in ["-silent", "-doh", "-disable-update-check"] {
         assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
     }
+    // afrog has no -no-color flag and would reject it.
+    assert!(!args.iter().any(|a| a == "-no-color"), "{args:?}");
     // A user config could re-enable OOB callbacks or another proxy.
     let config = PathBuf::from(flag(&args, "-config"));
     assert!(!config.exists(), "the empty config is cleaned up");

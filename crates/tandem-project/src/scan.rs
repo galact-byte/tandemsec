@@ -159,7 +159,8 @@ impl Project {
             ScanTool::Afrog => {
                 // afrog writes its JSON to a file, so -json points at one we
                 // read back. -doh keeps it from also writing an HTML report.
-                command.args(["-silent", "-no-color", "-disable-update-check", "-doh"]);
+                // afrog has no -no-color flag; -silent already suppresses colour.
+                command.args(["-silent", "-disable-update-check", "-doh"]);
                 command.arg("-json").arg(output.as_ref().unwrap().path());
             }
             ScanTool::Nmap => {
