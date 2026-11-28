@@ -335,6 +335,16 @@ function locationPairs(l) {
   return [["URL", l.url], ["Method", l.method], ["Parameter", l.parameter]];
 }
 
+// Source lines of a code location, read from the local snapshot by the server.
+function sourceBlock(source) {
+  if (!source) return [];
+  if (source.error) return [el("h2", { text: "Source" }), el("p", { class: "muted", text: `Source unavailable: ${source.error}` })];
+  const head = `${source.file_path}:${source.start_line}-${source.end_line}`
+    + (source.symbol ? ` (${source.symbol})` : "") + (source.truncated ? " [truncated]" : "");
+  const lines = source.text.split("\n").map((t, i) => `${String(source.start_line + i).padStart(4)} | ${t}`);
+  return [el("h2", { text: "Source" }), el("p", { class: "mono", text: head }), el("pre", { text: lines.join("\n") })];
+}
+
 function observationDetail(box, o, reload) {
   const actions = el("div", { class: "toolbar" });
   if (o.status === "new") {
@@ -360,6 +370,14 @@ function observationDetail(box, o, reload) {
     ...locationPairs(o.location),
     ["Created", time(o.created_at)],
   ]), ...(o.detail ? [el("h2", { text: "Detail" }), el("pre", { text: o.detail })] : []));
+  if (o.location && o.location.kind === "code") {
+    // Another row may be selected before the source arrives; drop stale replies.
+    const shown = box.firstChild;
+    const append = (source) => { if (box.firstChild === shown) box.append(...sourceBlock(source)); };
+    api(projectPath(`observations/${encodeURIComponent(o.id)}`))
+      .then((full) => append(full.source))
+      .catch((err) => append({ error: err.message }));
+  }
 }
 
 async function findingDetail(box, id, reload) {
@@ -387,6 +405,7 @@ async function findingDetail(box, id, reload) {
         ...locationPairs(f.location),
         ["Updated", time(f.updated_at)],
       ]),
+      ...sourceBlock(f.source),
       ...(f.description ? [el("h2", { text: "Description" }), el("pre", { text: f.description })] : []),
       ...(f.remediation ? [el("h2", { text: "Remediation" }), el("pre", { text: f.remediation })] : []),
       el("h2", { text: `Evidence (${f.evidence.length})` }),

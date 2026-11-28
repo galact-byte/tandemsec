@@ -300,6 +300,7 @@ async fn project_route(
             let findings = open()?.promote_observations(&ids, text(&body, "reason")?)?;
             Ok(json_response(&json!({ "findings": findings })))
         }
+        ["observations", id] => get_only(&method, || observation(&open()?, id)),
         ["observations", id, "dismiss"] => {
             let id = (*id).to_owned();
             let body = read_json(req).await?;
@@ -717,6 +718,29 @@ fn observation_json(o: &Observation) -> Value {
     })
 }
 
+/// Lines around a code location, or why they could not be read.
+fn source(project: &Project, location: &Option<Location>) -> Value {
+    match crate::location_source(project, location.as_ref()) {
+        None => Value::Null,
+        Some(Ok(s)) => json!({
+            "file_path": s.file_path,
+            "start_line": s.start_line,
+            "end_line": s.end_line,
+            "symbol": s.symbol.as_ref().map(|y| format!("{} {}", y.kind, crate::qualified_name(y))),
+            "truncated": s.truncated,
+            "text": s.text,
+        }),
+        Some(Err(e)) => json!({ "error": e.to_string() }),
+    }
+}
+
+fn observation(project: &Project, id: &str) -> Reply {
+    let o = project.observation(id)?;
+    let mut value = observation_json(&o);
+    value["source"] = source(project, &o.location);
+    Ok(json_response(&value))
+}
+
 fn observations(project: &Project, query: &Query) -> Reply {
     let all = query.flag("all")?.unwrap_or(false);
     let list: Vec<Value> = project
@@ -754,6 +778,7 @@ fn finding(project: &Project, id: &str) -> Reply {
     let f = project.finding(id)?;
     let mut value = finding_json(&f);
     value["evidence"] = evidence(&project.finding_evidence(id)?);
+    value["source"] = source(project, &f.location);
     Ok(json_response(&value))
 }
 

@@ -24,9 +24,9 @@ pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd, unlock};
 use report::{ReportCmd, report_cmd};
 use tandem_project::{
-    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSymbol, Exchange, ExchangeFilter,
-    FieldWrite, FindingField, FindingStatus, GitleaksScan, HttpLocation, Location, NewAsset,
-    NewEvidence, NewObservation, NewProject, NewRepository, NewRule, ObservationStatus,
+    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSnippet, CodeSymbol, Exchange,
+    ExchangeFilter, FieldWrite, FindingField, FindingStatus, GitleaksScan, HttpLocation, Location,
+    NewAsset, NewEvidence, NewObservation, NewProject, NewRepository, NewRule, ObservationStatus,
     OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, Scenario, Severity,
     TargetKind, ToolFormat, ToolImport, Workspace,
 };
@@ -402,6 +402,12 @@ enum ObsCmd {
         ids: Vec<String>,
         #[arg(long)]
         reason: String,
+    },
+    /// Show one observation; code locations come with their source lines
+    Show {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
     },
     /// Dismiss an observation
     Dismiss {
@@ -945,23 +951,7 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, keys: &dyn KeyStore, out: &mut dyn Write)
             line,
         } => {
             let snippet = open(data, &sel.project)?.code_snippet(&repository, &file, line)?;
-            write!(
-                out,
-                "{}:{}-{}",
-                clean(&snippet.file_path),
-                snippet.start_line,
-                snippet.end_line
-            )?;
-            if let Some(s) = &snippet.symbol {
-                write!(out, " ({} {})", s.kind, clean(&qualified_name(s)))?;
-            }
-            if snippet.truncated {
-                write!(out, " [truncated]")?;
-            }
-            writeln!(out)?;
-            for (n, text) in (snippet.start_line..).zip(snippet.text.split('\n')) {
-                writeln!(out, "{n:>4} | {}", clean(text))?;
-            }
+            out.write_all(snippet_text(&snippet).as_bytes())?;
         }
         RepoCmd::List { sel } => {
             for r in open(data, &sel.project)?.repositories()? {
@@ -977,6 +967,52 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, keys: &dyn KeyStore, out: &mut dyn Write)
         }
     }
     Ok(())
+}
+
+/// Heading line (`file:start-end (kind name)`) and numbered source lines.
+fn snippet_text(snippet: &CodeSnippet) -> String {
+    let mut s = format!(
+        "{}:{}-{}",
+        clean(&snippet.file_path),
+        snippet.start_line,
+        snippet.end_line
+    );
+    if let Some(sym) = &snippet.symbol {
+        s.push_str(&format!(" ({} {})", sym.kind, clean(&qualified_name(sym))));
+    }
+    if snippet.truncated {
+        s.push_str(" [truncated]");
+    }
+    s.push('\n');
+    for (n, text) in (snippet.start_line..).zip(snippet.text.split('\n')) {
+        s.push_str(&format!("{n:>4} | {}\n", clean(text)));
+    }
+    s
+}
+
+/// The enclosing function of a code location, read from the local snapshot.
+/// Locations without a line start at the top of the file.
+pub(crate) fn location_source(
+    project: &Project,
+    location: Option<&Location>,
+) -> Option<Result<CodeSnippet>> {
+    match location {
+        Some(Location::Code(c)) => Some(
+            project
+                .code_snippet(&c.repository_id, &c.file_path, c.start_line.unwrap_or(1))
+                .map_err(Into::into),
+        ),
+        _ => None,
+    }
+}
+
+/// `source:` block for a detail view; empty for locations without code.
+pub(crate) fn source_text(project: &Project, location: Option<&Location>) -> String {
+    match location_source(project, location) {
+        None => String::new(),
+        Some(Ok(snippet)) => format!("source:      {}", snippet_text(&snippet)),
+        Some(Err(e)) => format!("source unavailable: {}\n", clean(&e.to_string())),
+    }
 }
 
 pub(crate) fn qualified_name(s: &CodeSymbol) -> String {
@@ -1309,6 +1345,10 @@ fn obs_cmd(data: &Path, cmd: ObsCmd, out: &mut dyn Write) -> Result<()> {
                 writeln!(out, "{obs} -> finding {finding}")?;
             }
         }
+        ObsCmd::Show { sel, id } => {
+            let project = open(data, &sel.project)?;
+            out.write_all(observation_text(&project, &id)?.as_bytes())?;
+        }
         ObsCmd::Dismiss { sel, id, reason } => {
             open(data, &sel.project)?.dismiss_observation(&id, &reason)?;
             writeln!(out, "dismissed {id}")?;
@@ -1397,6 +1437,47 @@ fn write_text(write: FieldWrite) -> &'static str {
     }
 }
 
+fn observation_text(project: &Project, id: &str) -> Result<String> {
+    use std::fmt::Write as _;
+    let o = project.observation(id)?;
+    let mut s = String::new();
+    writeln!(s, "observation {}", o.id)?;
+    writeln!(s, "title:       {}", clean(&o.title))?;
+    writeln!(s, "status:      {}", o.status)?;
+    writeln!(s, "severity:    {}", o.severity.map_or("-", |v| v.as_str()))?;
+    writeln!(
+        s,
+        "class:       {}",
+        clean(o.vuln_class.as_deref().unwrap_or("-"))
+    )?;
+    match &o.location {
+        Some(Location::Http(l)) => writeln!(
+            s,
+            "location:    {} {}",
+            clean(l.method.as_deref().unwrap_or("")),
+            clean(&l.url)
+        )?,
+        Some(l @ Location::Code(c)) => writeln!(
+            s,
+            "location:    {}  repository: {}",
+            clean(&l.label()),
+            c.repository_id
+        )?,
+        None => {}
+    }
+    s.push_str(&source_text(project, o.location.as_ref()));
+    writeln!(s, "origin:      {}", o.origin)?;
+    if let Some(f) = &o.finding_id {
+        writeln!(s, "finding:     {f}")?;
+    }
+    writeln!(
+        s,
+        "detail:      {}",
+        clean(o.detail.as_deref().unwrap_or(""))
+    )?;
+    Ok(s)
+}
+
 pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
     use std::fmt::Write as _;
     let f = project.finding(id)?;
@@ -1424,6 +1505,7 @@ pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
         )?,
         None => {}
     }
+    s.push_str(&source_text(project, f.location.as_ref()));
     writeln!(s, "origin:      {}", f.origin)?;
     writeln!(
         s,

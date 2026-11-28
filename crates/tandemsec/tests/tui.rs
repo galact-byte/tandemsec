@@ -81,6 +81,14 @@ fn open_first_project(data: &TempData) -> App {
     app
 }
 
+fn open_first_project_named(data: &TempData, name: &str) -> App {
+    let mut app = App::new(data.path()).unwrap();
+    let s = screen(&mut app);
+    assert!(s.contains(name), "{s}");
+    keys(&mut app, &[KeyCode::Enter]);
+    app
+}
+
 #[test]
 fn project_picker_lists_projects_and_opens_the_selected_one() {
     let data = sample();
@@ -222,6 +230,34 @@ fn dismissing_an_observation_needs_a_reason_and_can_be_cancelled() {
         data.project().observations().unwrap()[0].status,
         ObservationStatus::Dismissed
     );
+}
+
+#[test]
+fn code_observations_show_their_source() {
+    let data = TempData::new();
+    common::whitebox(&data, "白盒");
+    let mut app = open_first_project_named(&data, "白盒");
+    keys(&mut app, &[KeyCode::Tab]);
+    let s = screen(&mut app);
+    assert!(s.contains("java.sqli") && s.contains("java.stale"), "{s}");
+    let titles: Vec<String> = data
+        .project()
+        .observations()
+        .unwrap()
+        .into_iter()
+        .map(|o| o.title)
+        .collect();
+    for title in &titles {
+        keys(&mut app, &[KeyCode::Enter]);
+        let s = screen(&mut app);
+        if title == "java.sqli" {
+            assert!(s.contains("source:"), "{s}");
+            assert!(s.contains("3 |         run(u);"), "{s}");
+        } else {
+            assert!(s.contains("source unavailable"), "{s}");
+        }
+        keys(&mut app, &[KeyCode::Esc, KeyCode::Down]);
+    }
 }
 
 #[test]

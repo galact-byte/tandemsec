@@ -20,7 +20,7 @@ use tandem_proxy::ReplayRequest;
 
 use crate::{
     Result, audit_text, clean, exchange_text, finding_text, format_ms, open, replay_request,
-    scope_mark, status_text,
+    scope_mark, source_text, status_text,
 };
 
 /// Traffic list size; older exchanges are reached with the URL filter.
@@ -425,7 +425,9 @@ impl Opened {
                 }),
                 None => None,
             },
-            Tab::Observations => self.selected(&self.observations, 1).map(observation_text),
+            Tab::Observations => self
+                .selected(&self.observations, 1)
+                .map(|o| observation_text(&self.project, o)),
             Tab::Findings => match self.selected(&self.findings, 2) {
                 Some(f) => Some(Detail {
                     title: format!(" finding {} ", f.id),
@@ -685,7 +687,7 @@ impl Opened {
     }
 }
 
-fn observation_text(o: &Observation) -> Detail {
+fn observation_text(project: &Project, o: &Observation) -> Detail {
     let mut s = format!(
         "title:    {}\nstatus:   {}\nseverity: {}\nclass:    {}\norigin:   {}\n",
         clean(&o.title),
@@ -703,6 +705,7 @@ fn observation_text(o: &Observation) -> Detail {
         Some(l) => s.push_str(&format!("location: {}\n", clean(&l.label()))),
         None => {}
     }
+    s.push_str(&source_text(project, o.location.as_ref()));
     if let Some(f) = &o.finding_id {
         s.push_str(&format!("finding:  {f}\n"));
     }

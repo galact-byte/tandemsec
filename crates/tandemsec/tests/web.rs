@@ -336,6 +336,48 @@ fn unknown_or_malformed_projects_are_errors() {
 }
 
 #[test]
+fn code_locations_come_with_their_source() {
+    let data = TempData::new();
+    common::whitebox(&data, "t");
+    let sqli = common::observation_id(&data, "java.sqli");
+    let stale = common::observation_id(&data, "java.stale");
+    let web = Web::start(data);
+    let pid = web.project_id();
+
+    let obs = web
+        .get(&format!("/api/projects/{pid}/observations/{sqli}"))
+        .json();
+    assert_eq!(obs["title"], "java.sqli");
+    let source = &obs["source"];
+    assert_eq!(source["start_line"], 2, "{obs}");
+    assert_eq!(source["end_line"], 4, "{obs}");
+    assert_eq!(source["symbol"], "method Login.q", "{obs}");
+    assert!(
+        source["text"].as_str().unwrap().contains("run(u);"),
+        "{obs}"
+    );
+    let obs = web
+        .get(&format!("/api/projects/{pid}/observations/{stale}"))
+        .json();
+    assert!(obs["source"]["error"].is_string(), "{obs}");
+    assert_eq!(
+        web.get(&format!("/api/projects/{pid}/observations/missing"))
+            .status,
+        404
+    );
+
+    let reply = web.post(
+        &format!("/api/projects/{pid}/observations/promote"),
+        &format!(r#"{{"ids":["{sqli}"],"reason":"read it"}}"#),
+    );
+    let fid = reply.json()["findings"][0].as_str().unwrap().to_owned();
+    let finding = web
+        .get(&format!("/api/projects/{pid}/findings/{fid}"))
+        .json();
+    assert_eq!(finding["source"]["symbol"], "method Login.q", "{finding}");
+}
+
+#[test]
 fn promotes_an_observation_with_a_reason() {
     let web = Web::new();
     let pid = web.project_id();

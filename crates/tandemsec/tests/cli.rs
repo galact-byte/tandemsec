@@ -532,6 +532,32 @@ fn code_outlines_and_snippets_are_read_from_a_snapshot() {
 }
 
 #[test]
+fn code_locations_are_shown_with_their_source() {
+    let data = TempData::new();
+    common::whitebox(&data, "t");
+    let sqli = common::observation_id(&data, "java.sqli");
+    let out = data.ok(&["obs", "show", "-p", "t", &sqli]);
+    assert!(out.contains("src/Login.java:3"), "{out}");
+    assert!(
+        out.contains("source:      src/Login.java:2-4 (method Login.q)"),
+        "{out}"
+    );
+    assert!(out.contains("   3 |         run(u);"), "{out}");
+    assert!(!out.contains("class Login {"), "{out}");
+
+    let stale = common::observation_id(&data, "java.stale");
+    let out = data.ok(&["obs", "show", "-p", "t", &stale]);
+    assert!(out.contains("source unavailable"), "{out}");
+    assert!(data.run(&["obs", "show", "-p", "t", "no-such-id"]).is_err());
+
+    let promoted = data.ok(&["obs", "promote", "-p", "t", &sqli, "--reason", "read it"]);
+    let fid = data.project().findings().unwrap()[0].id.clone();
+    assert!(promoted.contains(&fid), "{promoted}");
+    let out = data.ok(&["finding", "show", "-p", "t", &fid]);
+    assert!(out.contains("   3 |         run(u);"), "{out}");
+}
+
+#[test]
 fn sarif_results_are_imported_against_a_repository() {
     let data = TempData::new();
     data.ok(&["project", "new", "t", "--scenario", "whitebox"]);

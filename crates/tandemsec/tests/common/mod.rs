@@ -152,6 +152,59 @@ impl Drop for TempData {
     }
 }
 
+/// Whitebox project `project` with a snapshot of `Login.java` and two
+/// SARIF results: one inside `Login.q` (line 3) and one past the end of the
+/// file (line 99). Returns the repository id.
+pub fn whitebox(data: &TempData, project: &str) -> String {
+    data.ok(&["project", "new", project, "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Login.java"),
+        "class Login {\n    void q(String u) {\n        run(u);\n    }\n}\n",
+    )
+    .unwrap();
+    data.ok(&["repo", "import", "-p", project, src.to_str().unwrap()]);
+    let ws = Workspace::open(data.path()).unwrap();
+    let info = ws
+        .list_projects()
+        .unwrap()
+        .into_iter()
+        .find(|p| p.name == project)
+        .unwrap();
+    let repo = ws.open_project(&info.id).unwrap().repositories().unwrap()[0]
+        .id
+        .clone();
+    let result = |rule: &str, line: u32| {
+        serde_json::json!({"ruleId": rule, "message": {"text": rule},
+            "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/Login.java"},
+                "region": {"startLine": line}}}]})
+    };
+    let doc = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "Opengrep", "rules": [
+                {"id": "java.sqli", "properties": {"tags": ["CWE-89: SQL Injection"]}},
+                {"id": "java.stale", "properties": {"tags": ["CWE-20"]}}]}},
+            "results": [result("java.sqli", 3), result("java.stale", 99)]
+        }]
+    });
+    let sarif = data.write("scan.sarif", &serde_json::to_vec(&doc).unwrap());
+    data.ok(&["repo", "sarif", "-p", project, &repo, &sarif]);
+    repo
+}
+
+/// Id of the observation whose title is `title`.
+pub fn observation_id(data: &TempData, title: &str) -> String {
+    data.project()
+        .observations()
+        .unwrap()
+        .into_iter()
+        .find(|o| o.title == title)
+        .unwrap()
+        .id
+}
+
 pub const NUCLEI_LOG4J: &str = r#"{"template-id":"CVE-2021-44228","info":{"name":"Apache Log4j2 RCE","author":["pdteam"],"severity":"critical"},"type":"http","host":"shop.example.com","port":"443","scheme":"https","url":"https://shop.example.com","matched-at":"https://shop.example.com/api/login?u=x","request":"GET /api/login?u=x HTTP/1.1\r\nHost: shop.example.com\r\n\r\n","response":"HTTP/1.1 200 OK\r\n\r\n","ip":"203.0.113.10","timestamp":"2026-11-26T10:00:00.123+08:00","matcher-status":true}"#;
 
 pub const HAR: &str = r#"{
