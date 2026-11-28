@@ -5,28 +5,37 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
 <title>tandemsec</title>
-<link rel="icon" href="data:,">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%230f766e'/%3E%3Cpath d='M8 10l6 6-6 6M16 10l6 6-6 6' fill='none' stroke='%23fff' stroke-width='3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
 <link rel="stylesheet" href="app.css">
 <script src="app.js" defer></script>
 </head>
 <body>
+<svg class="sprite" aria-hidden="true" focusable="false">
+  <symbol id="i-mark" viewBox="0 0 32 32"><rect width="32" height="32" rx="8" fill="#0f766e"/><path d="M8 10l6 6-6 6M16 10l6 6-6 6" fill="none" stroke="#ffffff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/></symbol>
+  <symbol id="i-traffic" viewBox="0 0 24 24"><path d="M4 7h13l-3-3M20 17H7l3 3"/></symbol>
+  <symbol id="i-observations" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
+  <symbol id="i-findings" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-rules" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></symbol>
+  <symbol id="i-assets" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.2 3.5 5 3.5 8s-1 5.8-3.5 8c-2.5-2.2-3.5-5-3.5-8s1-5.8 3.5-8"/></symbol>
+  <symbol id="i-audit" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></symbol>
+</svg>
 <a class="skip" href="#main">Skip to content</a>
 <header class="bar">
-  <span class="brand">tandemsec</span>
+  <span class="brand"><svg class="mark" aria-hidden="true"><use href="#i-mark"/></svg>tandemsec</span>
   <label class="project-pick">
-    <span>Project</span>
+    <span class="visually-hidden">Project</span>
     <select id="project" aria-label="Project"></select>
   </label>
   <span id="project-meta" class="meta"></span>
 </header>
 <div class="shell">
   <nav class="side" aria-label="Sections">
-    <a href="#traffic" data-view="traffic">Traffic</a>
-    <a href="#observations" data-view="observations">Observations</a>
-    <a href="#findings" data-view="findings">Findings</a>
-    <a href="#rules" data-view="rules">Scope rules</a>
-    <a href="#assets" data-view="assets">Assets</a>
-    <a href="#audit" data-view="audit">Audit log</a>
+    <a href="#traffic" data-view="traffic"><svg aria-hidden="true"><use href="#i-traffic"/></svg><span>Traffic</span><span class="count" data-count="traffic"></span></a>
+    <a href="#observations" data-view="observations"><svg aria-hidden="true"><use href="#i-observations"/></svg><span>Observations</span><span class="count" data-count="observations"></span></a>
+    <a href="#findings" data-view="findings"><svg aria-hidden="true"><use href="#i-findings"/></svg><span>Findings</span><span class="count" data-count="findings"></span></a>
+    <a href="#rules" data-view="rules"><svg aria-hidden="true"><use href="#i-rules"/></svg><span>Scope rules</span><span class="count" data-count="rules"></span></a>
+    <a href="#assets" data-view="assets"><svg aria-hidden="true"><use href="#i-assets"/></svg><span>Assets</span><span class="count" data-count="assets"></span></a>
+    <a href="#audit" data-view="audit"><svg aria-hidden="true"><use href="#i-audit"/></svg><span>Audit log</span></a>
   </nav>
   <main id="main" tabindex="-1">
     <div id="status" class="status" role="status" aria-live="polite"></div>
