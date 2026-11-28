@@ -122,12 +122,44 @@ fn code_requests_are_read_and_invalid_ones_dropped() {
         vec![CodeRequest {
             repository: "r-1".into(),
             file_path: "src/Db.java".into(),
-            line: 12,
+            line: Some(12),
+            symbol: None,
             why: Some("the caller".into()),
         }]
     );
     assert_eq!(parsed.dropped.len(), 4, "{:?}", parsed.dropped);
     assert!(parsed.requests.is_empty() && parsed.observations.is_empty());
+}
+
+#[test]
+fn code_requests_may_name_a_function_instead_of_a_line() {
+    let parsed = parse_reply(&reply(
+        r#"{"code": [{"repository": "r-1", "file": "src/Req.java", "symbol": " getTheValue ", "why": "helper"},
+            {"repository": "r-1", "file": "src/Req.java", "symbol": "Req.get", "line": 40},
+            {"repository": "r-1", "file": "src/Req.java"},
+            {"repository": "r-1", "file": "src/Req.java", "symbol": ""},
+            {"repository": "r-1", "file": "src/Req.java", "symbol": 3}]}"#,
+    ));
+    assert_eq!(
+        parsed.code,
+        vec![
+            CodeRequest {
+                repository: "r-1".into(),
+                file_path: "src/Req.java".into(),
+                line: None,
+                symbol: Some("getTheValue".into()),
+                why: Some("helper".into()),
+            },
+            CodeRequest {
+                repository: "r-1".into(),
+                file_path: "src/Req.java".into(),
+                line: Some(40),
+                symbol: Some("Req.get".into()),
+                why: None,
+            },
+        ]
+    );
+    assert_eq!(parsed.dropped.len(), 3, "{:?}", parsed.dropped);
 }
 
 #[test]

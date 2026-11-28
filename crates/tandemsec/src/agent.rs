@@ -14,8 +14,8 @@ use tandem_agent::{
     RecordedObservation, ScopeRule, UrlCheck, parse_reply,
 };
 use tandem_project::{
-    Actor, AgentProposal, AutonomyLevel, Location, NewAgentTurn, Operation, Project,
-    ProposalOutcome, RuleStatus, Target,
+    Actor, AgentProposal, AutonomyLevel, CodeSymbol, Location, NewAgentTurn, Operation, Project,
+    ProposalOutcome, RuleStatus, SymbolKind, Target,
 };
 use tandem_proxy::{ProxyError, ReplayRequest};
 
@@ -229,6 +229,7 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
     };
     let mut parsed = parse_reply(&answer.completion.text);
     drop_missing_code(project, &mut parsed)?;
+    locate_code_requests(project, &mut parsed)?;
     let recorded = project.record_agent_turn(NewAgentTurn {
         session_id: session_id.clone(),
         outbound_record_id: record_id.clone(),
@@ -261,8 +262,11 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
             "code        {} {}:{}",
             clean(&c.repository),
             clean(&c.file_path),
-            c.line
+            c.line.unwrap_or(1)
         )?;
+        if let Some(symbol) = &c.symbol {
+            write!(out, " {}", clean(symbol))?;
+        }
         if let Some(why) = &c.why {
             write!(out, " ({})", clean(why))?;
         }
@@ -278,7 +282,7 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
 the model asks for more code; to send it, ask again with e.g. `--code {}:{}:{}`",
             clean(&c.repository),
             clean(&c.file_path),
-            c.line
+            c.line.unwrap_or(1)
         )?;
     }
     if !recorded.proposals.is_empty() {
@@ -335,6 +339,55 @@ fn drop_missing_code(project: &Project, parsed: &mut ParsedReply) -> Result<()> 
     }
     parsed.observations = kept;
     Ok(())
+}
+
+/// Turns a function named in a code request into the line where it
+/// starts, so the suggested `--code` shows that function. A name that is
+/// not in the file falls back to the line given with it; without one the
+/// request is left out.
+fn locate_code_requests(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
+    let mut kept = Vec::with_capacity(parsed.code.len());
+    for mut c in std::mem::take(&mut parsed.code) {
+        let Some(symbol) = c.symbol.clone() else {
+            kept.push(c);
+            continue;
+        };
+        let file = project.restore_placeholders(&c.file_path)?;
+        let wanted = project.restore_placeholders(&symbol)?;
+        let found = match project.code_outline(&c.repository, Some(&file)) {
+            Ok(outline) => outline
+                .symbols
+                .iter()
+                .find(|s| s.kind != SymbolKind::Class && symbol_matches(s, &wanted))
+                .map(|s| s.start_line),
+            Err(e) => {
+                parsed.dropped.push(format!("code {file} {wanted}: {e}"));
+                continue;
+            }
+        };
+        match found.or(c.line) {
+            Some(line) => {
+                c.line = Some(line);
+                kept.push(c);
+            }
+            None => parsed.dropped.push(format!(
+                "code {file} {wanted}: no such function in the file"
+            )),
+        }
+    }
+    parsed.code = kept;
+    Ok(())
+}
+
+/// `name`, `Class.name`, `Class::name` or `Class#name`, with or without
+/// a parameter list.
+fn symbol_matches(s: &CodeSymbol, wanted: &str) -> bool {
+    let wanted = wanted.split('(').next().unwrap_or_default().trim();
+    let mut parts = wanted.rsplitn(2, ['.', '#', ':']);
+    let name = parts.next().unwrap_or_default();
+    let owner = parts.next().map(|o| o.trim_end_matches(':'));
+    let owner = owner.map(|o| o.rsplit(['.', ':']).next().unwrap_or(o));
+    s.name == name && owner.is_none_or(|o| s.container.as_deref() == Some(o))
 }
 
 fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>> {

@@ -20,11 +20,14 @@ pub struct ParsedReply {
 
 /// Source the model asks to see next. Nothing is read or sent until the
 /// person attaches it to a later turn.
+/// The model often knows a helper only by name, so it may name the
+/// function instead of, or as well as, a line; at least one is present.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeRequest {
     pub repository: String,
     pub file_path: String,
-    pub line: u32,
+    pub line: Option<u32>,
+    pub symbol: Option<String>,
     pub why: Option<String>,
 }
 
@@ -87,14 +90,20 @@ fn code(entry: &Value) -> Checked<CodeRequest> {
             .as_u64()
             .and_then(|n| u32::try_from(n).ok())
             .filter(|n| *n > 0)
+            .map(Some)
             .ok_or_else(|| format!("line {n} is not a line number"))?,
-        None | Some(Value::Null) => return Err("no line".into()),
+        None | Some(Value::Null) => None,
         Some(_) => return Err("line is not a number".into()),
     };
+    let symbol = text(obj, "symbol")?;
+    if line.is_none() && symbol.is_none() {
+        return Err("no line and no symbol".into());
+    }
     Ok(CodeRequest {
         repository,
         file_path,
         line,
+        symbol,
         why: text(obj, "why")?,
     })
 }
@@ -183,11 +192,13 @@ fn observation(entry: &Value) -> Checked<NewObservation> {
     let location = match text(obj, "url")? {
         None if obj.contains_key("repository") || obj.contains_key("file") => {
             let c = code(entry)?;
+            // An observation states where the flaw is, so it needs the line.
+            let line = c.line.ok_or("no line")?;
             Some(
                 CodeLocation {
                     repository_id: c.repository,
                     file_path: c.file_path,
-                    start_line: Some(c.line),
+                    start_line: Some(line),
                     start_column: None,
                     end_line: None,
                     end_column: None,

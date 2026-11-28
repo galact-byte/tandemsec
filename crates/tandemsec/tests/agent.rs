@@ -491,6 +491,70 @@ fn selected_code_is_shown_as_untrusted_data_and_code_requests_are_listed() {
 }
 
 #[test]
+fn code_requested_by_function_name_is_listed_at_the_line_where_it_starts() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Req.java"),
+        "class Req {
+    String id;
+
+    String getTheValue(String p) {
+        return \"bar\";
+    }
+}
+",
+    )
+    .unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap()[0].id.clone();
+    let content = format!(
+        "Need the helper.
+```json
+{{\"code\": [         {{\"repository\": \"{repo}\", \"file\": \"src/Req.java\", \"symbol\": \"Req.getTheValue\",          \"line\": 1, \"why\": \"is it a pass-through?\"}},          {{\"repository\": \"{repo}\", \"file\": \"src/Req.java\", \"symbol\": \"nope\"}},          {{\"repository\": \"{repo}\", \"file\": \"src/Gone.java\", \"symbol\": \"getTheValue\"}}]}}
+```"
+    );
+    let (endpoint, server) = fake_ollama(&content);
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "ollama",
+    ]);
+
+    let out = ask(&data, &[], "where does the value come from?").unwrap();
+    let seen = server.join().unwrap();
+    assert!(
+        seen.contains("\\\"symbol\\\""),
+        "the model is told it may name a function: {seen}"
+    );
+    assert!(
+        out.contains(&format!(
+            "code        {repo} src/Req.java:4 Req.getTheValue (is it a pass-through?)"
+        )),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("--code {repo}:src/Req.java:4`")),
+        "{out}"
+    );
+    assert_eq!(out.matches("code        ").count(), 1, "{out}");
+    assert_eq!(out.matches("ignored     code").count(), 2, "{out}");
+    assert!(out.contains("nope"), "{out}");
+    assert!(out.contains("src/Gone.java"), "{out}");
+}
+
+#[test]
 fn named_observations_are_shown_with_their_code_to_a_local_model_under_strict() {
     let data = TempData::new();
     data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
