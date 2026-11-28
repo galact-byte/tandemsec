@@ -34,4 +34,4 @@
 - 用户需要自行安装扫描器；程序不打包、不链接它们，许可证登记见 [第三方许可](../third-party-licenses.md) 的“外部工具”一节。
 - 扫描中被代理拒绝的请求会让工具报告连接错误，结果可能少于直接运行工具时的结果。
 - nmap 的流量不经过代理，不出现在流量历史中，其范围控制只依赖启动前的目标判定与 `-n`。
-- Windows 实机验证：nuclei 3.4.10（本地模板）经自动代理扫描本地靶站并导入 1 条结果，流量历史记录了请求；nmap 7.95 导入开放端口；范围外目标被拒绝且未启动工具；httpx 1.12.0 经自动代理探测得到 200 / 302，跟随到范围外的重定向被代理以 403 拒绝、未到达目标。nuclei / httpx / nmap 另在真实靶场（VM 上 pikachu、shiro 容器）跑通，nuclei 用本机 nuclei-templates 命中 30 条。afrog 3.1.7 在 VM 靶场（pikachu 容器）经自动代理扫描命中 3 条（含一条 high 的 .git 泄露），流量进历史、范围外目标被拒、审计完整；初次实机还暴露 afrog 不接受 `-no-color`（已移除）。macOS / Linux 未实机验证。
+- Windows 实机验证：nuclei 3.4.10（本地模板）经自动代理扫描本地靶站并导入 1 条结果，流量历史记录了请求；nmap 7.95 导入开放端口；范围外目标被拒绝且未启动工具；httpx 1.12.0 经自动代理探测得到 200 / 302，跟随到范围外的重定向被代理以 403 拒绝、未到达目标。nuclei / httpx / nmap 另在真实靶场（VM 上 pikachu、shiro 容器）跑通，nuclei 用本机 nuclei-templates 命中 30 条。afrog 3.1.7 在 VM 靶场（pikachu 容器）经自动代理扫描命中 3 条（含一条 high 的 .git 泄露），流量进历史、范围外目标被拒、审计完整；初次实机还暴露 afrog 不接受 `-no-color`（已移除）。naabu 2.7.0、subfinder 2.17.0、kscan 1.85 在 VM 靶场实机跑通（naabu 4 个端口、kscan 8 条服务指纹含 ssh/mysql/http、subfinder 被动枚举 example.com 子域）；masscan 1.0.6 启动与范围判定正确，但本机无 Npcap 原始套接字权限、SYN 扫描命中 0（环境限制，非程序缺陷）。macOS / Linux 未实机验证。
