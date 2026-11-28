@@ -1,5 +1,7 @@
 <div align="center">
 
+<img src="docs/images/logo.png" alt="" width="84">
+
 # tandemsec
 
 **本地运行的人机协同安全测试工作台**
@@ -52,7 +54,7 @@ tandemsec 把这些放进同一个本地项目里：
 | 方向 | 已实现 |
 |---|---|
 | 黑盒 | HTTPS 拦截代理（本地根证书）、历史搜索与过滤、按范围标记或拦截、重放、HAR 导入 |
-| 工具结果 | nuclei、httpx、nmap（`-oX`）、dddd-next 导入；同一资产、同一漏洞类别的结果归并到已有漏洞 |
+| 工具启动与导入 | 由程序直接启动 nuclei、httpx、afrog、nmap、naabu、masscan、subfinder、kscan、fscan（启动前过授权判定，HTTP 工具经代理拦截范围外请求），也可导入它们与 dddd-next 的结果；同一资产、同一漏洞类别的结果归并到已有漏洞 |
 | 白盒 | 代码只读快照、Opengrep 扫描与 SARIF 导入、Gitleaks 密钥识别、Java / Python / JavaScript 结构提取，结果关联到文件与行号 |
 | 漏洞整理 | 原始结果 → 漏洞、证据（流量、截图、代码位置）、状态流转与理由、人工锁定字段 |
 | 报告 | DOCX 模板填充（占位符、表格行循环、条件段落、截图）；从旧报告学习模板 |
@@ -77,7 +79,8 @@ tandemsec rule add -p demo deny url_prefix https://example.com/admin
 # 2. 抓包：浏览器代理设为 127.0.0.1:8899，HTTPS 需先按 `tandemsec ca` 的提示信任根证书
 tandemsec proxy -p demo
 
-# 3. 导入工具结果，或扫描代码
+# 3. 直接跑扫描器（结果自动入库），或导入已有结果、扫描代码
+tandemsec scan -p demo nuclei https://example.com/ --bin D:/CTF/nuclei.exe
 tandemsec import -p demo nuclei nuclei.jsonl
 tandemsec repo import -p demo ./shop-src
 tandemsec repo scan -p demo --config ./rules <仓库编号>
@@ -113,7 +116,7 @@ tandemsec report -p demo --template 模板.docx --out 报告.docx
 | M1 人工工作台 | 项目与授权、代理、工具导入、漏洞整理、报告、审计日志、终端界面 | 已完成，Windows 实机验收 |
 | M2 Copilot 与外发网关 | 模型接入、Agent 循环、脱敏与审批、费用预算、Web 界面、报告模板学习 | 已完成，Windows 实机验收 |
 | M3 白盒审计 | 代码快照、Opengrep / SARIF、结构提取、密钥识别、代码上下文外发 | 已完成，OWASP Benchmark 验收 |
-| M4 受控自动化 | 任务目标、预算、停止条件、人工接管与紧急停止 | 已完成，本地靶场验收 |
+| M4 受控自动化与桌面端 | 任务目标、预算、停止条件、人工接管与紧急停止；Tauri 桌面窗口复用同一套 Web 界面 | 已完成，本地靶场验收 |
 
 设计目标、架构与路线见[设计文档](docs/design.md)，具体决策见[架构决策记录](docs/adr)。
 
