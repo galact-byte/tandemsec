@@ -3,22 +3,28 @@
    anything from the network (CSP default-src 'self'). Severity colours match
    the HTML report (tandem-report/src/report.css). */
 :root {
-  --color-bg: #f4f6f8;
+  --color-bg: #f5f8f7;
   --color-surface: #ffffff;
-  --color-sunken: #f1f4f7;
-  --color-text: #0f172a;
-  --color-muted: #5b6878;
-  --color-line: #dde3ea;
-  --color-line-strong: #c5cfda;
-  --color-primary: #0f766e;
+  --color-sunken: #f3f7f6;
+  --color-text: #24323b;
+  --color-muted: #6b7a85;
+  --color-line: #e3eae8;
+  --color-line-strong: #cfdad7;
+  --color-primary: #1f7f73;
   --color-primary-text: #ffffff;
-  --color-primary-soft: #e3f4f1;
-  --color-row-hover: #f3f6f9;
-  --color-row-active: #e3f4f1;
-  --color-side: #0f1b24;
-  --color-side-text: #b8c4cf;
-  --color-side-active: #ffffff;
-  --color-side-hover: #18293a;
+  --color-primary-soft: #e7f4f1;
+  --color-row-hover: #f5f9f8;
+  --color-row-active: #e7f4f1;
+  --color-side: #fbfdfc;
+  --color-side-text: #52626c;
+  --color-side-active: #1f7f73;
+  --color-side-hover: #edf5f3;
+  --color-side-line: #e3eae8;
+  --color-side-accent: #2a9d8f;
+  --color-bar: #ffffff;
+  --color-bar-text: #24323b;
+  --color-pill: #f3f7f6;
+  --color-pill-line: #e3eae8;
   --sev-critical: #9f1239;
   --sev-high: #c2410c;
   --sev-medium: #a16207;
@@ -28,9 +34,9 @@
   --bad: #be123c;
   --warn: #a16207;
   --info: #1d4ed8;
-  --font-ui: "IBM Plex Sans", "Noto Sans", "Source Han Sans SC", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+  --font-ui: "IBM Plex Sans", "HarmonyOS Sans SC", "MiSans", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Source Han Sans SC", sans-serif;
   --font-mono: "JetBrains Mono", "Cascadia Mono", "IBM Plex Mono", Consolas, Menlo, monospace;
-  --radius: 8px;
+  --radius: 10px;
   --s1: 4px;
   --s2: 8px;
   --s3: 12px;
@@ -38,7 +44,7 @@
   --s5: 24px;
   --side-w: 216px;
   --bar-h: 52px;
-  --shadow: 0 1px 2px rgba(15, 23, 42, 0.06), 0 1px 3px rgba(15, 23, 42, 0.04);
+  --shadow: 0 1px 2px rgba(36, 50, 59, 0.04), 0 2px 8px rgba(36, 50, 59, 0.04);
 }
 
 @media (prefers-color-scheme: dark) {
@@ -56,7 +62,15 @@
     --color-row-hover: #16212b;
     --color-row-active: #11302d;
     --color-side: #080d12;
+    --color-side-text: #b8c4cf;
+    --color-side-active: #ffffff;
     --color-side-hover: #121c26;
+    --color-side-line: rgba(255, 255, 255, 0.06);
+    --color-side-accent: #2dd4bf;
+    --color-bar: #080d12;
+    --color-bar-text: #ffffff;
+    --color-pill: rgba(255, 255, 255, 0.07);
+    --color-pill-line: rgba(255, 255, 255, 0.1);
     --sev-critical: #fb7185;
     --sev-high: #fb923c;
     --sev-medium: #facc15;
@@ -117,9 +131,9 @@ body {
   align-items: center;
   gap: var(--s4);
   padding: 0 var(--s4);
-  background: var(--color-side);
-  color: var(--color-side-active);
-  border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+  background: var(--color-bar);
+  color: var(--color-bar-text);
+  border-bottom: 1px solid var(--color-side-line);
 }
 
 .brand {
@@ -137,9 +151,9 @@ body {
 
 .project-pick select {
   min-width: 200px;
-  background: rgba(255, 255, 255, 0.08);
-  color: var(--color-side-active);
-  border-color: rgba(255, 255, 255, 0.16);
+  background: var(--color-pill);
+  color: var(--color-bar-text);
+  border-color: var(--color-pill-line);
 }
 
 .project-pick select option { color: var(--color-text); background: var(--color-surface); }
@@ -151,11 +165,11 @@ body {
   border-radius: 999px;
   font-size: 12px;
   color: var(--color-side-text);
-  background: rgba(255, 255, 255, 0.07);
-  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: var(--color-pill);
+  border: 1px solid var(--color-pill-line);
 }
 
-.meta .pill b { color: var(--color-side-active); font-weight: 600; }
+.meta .pill b { color: var(--color-bar-text); font-weight: 600; }
 
 /* Shell */
 
@@ -171,6 +185,7 @@ body {
   gap: 2px;
   padding: var(--s3) var(--s2);
   background: var(--color-side);
+  border-right: 1px solid var(--color-side-line);
   overflow: auto;
 }
 
@@ -201,7 +216,7 @@ body {
 .side a[aria-current="page"] {
   background: var(--color-side-hover);
   color: var(--color-side-active);
-  box-shadow: inset 3px 0 0 #2dd4bf;
+  box-shadow: inset 3px 0 0 var(--color-side-accent);
   font-weight: 600;
 }
 
@@ -620,7 +635,7 @@ dialog h2 { margin-top: 0; font-size: 16px; text-transform: none; letter-spacing
   .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .side { flex-direction: row; align-items: center; overflow-x: auto; padding: var(--s2); }
   .side a { flex: none; }
-  .side a[aria-current="page"] { box-shadow: inset 0 -3px 0 #2dd4bf; }
+  .side a[aria-current="page"] { box-shadow: inset 0 -3px 0 var(--color-side-accent); }
   .side .count { margin-left: var(--s1); }
   main { padding: var(--s3); }
   input[type="search"] { min-width: 0; flex: 1; }

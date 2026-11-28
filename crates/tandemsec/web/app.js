@@ -9,6 +9,28 @@ const FINDING_STATUSES = [
   "insufficient_evidence", "fixed", "pending_retest",
 ];
 
+// Display names for the enum values the API returns; unknown values fall back to the raw text.
+const LABELS = {
+  critical: "严重", high: "高", medium: "中", low: "低", info: "信息",
+  triage: "待分析", pending_review: "待复核", confirmed: "已确认", false_positive: "误报",
+  not_applicable: "不适用", insufficient_evidence: "证据不足", fixed: "已修复", pending_retest: "待复测",
+  new: "新", merged: "已合并", dismissed: "已忽略",
+  active: "生效", disabled: "停用", out_of_scope: "范围外", retired: "已退役", archived: "已归档",
+  allow: "允许", deny: "拒绝",
+  host: "主机", domain: "域名", url: "URL", url_prefix: "URL 前缀", cidr: "网段", repository: "代码仓库",
+  passive: "被动", active_scan: "主动扫描", exploit: "利用验证", all: "全部",
+  tool: "工具", ai: "AI", human: "人工",
+  proxy: "代理", replay: "重放", har_import: "HAR 导入",
+  http_exchange: "HTTP 流量", screenshot: "截图", code_snippet: "代码片段", tool_output: "工具输出", file: "文件",
+  pentest: "渗透测试", src: "SRC", whitebox: "白盒审计", research: "研究",
+  strict: "严格", controlled: "受控", open: "开放",
+};
+
+function label(value) {
+  if (value === null || value === undefined) return "";
+  return LABELS[value] || String(value).replaceAll("_", " ");
+}
+
 const state = { projects: [], pid: null, view: "traffic" };
 
 function el(tag, attrs, ...children) {
@@ -65,17 +87,17 @@ function time(ms) {
 }
 
 function scopeTag(inScope) {
-  if (inScope === true) return el("span", { class: "tag in", text: "in scope" });
-  if (inScope === false) return el("span", { class: "tag out", text: "out of scope" });
-  return el("span", { class: "tag", text: "unchecked" });
+  if (inScope === true) return el("span", { class: "tag in", text: "范围内" });
+  if (inScope === false) return el("span", { class: "tag out", text: "范围外" });
+  return el("span", { class: "tag", text: "未判定" });
 }
 
 function severityTag(severity) {
-  return severity ? el("span", { class: `tag ${severity}`, text: severity }) : "";
+  return severity ? el("span", { class: `tag ${severity}`, text: label(severity) }) : "";
 }
 
 function statusTag(status) {
-  return status ? el("span", { class: "tag plain", text: status.replaceAll("_", " ") }) : "";
+  return status ? el("span", { class: "tag plain", text: label(status) }) : "";
 }
 
 function methodText(method) {
@@ -132,11 +154,11 @@ function tabs(entries) {
 }
 
 function originText(origin, trusted) {
-  return trusted === false ? `${origin} (untrusted)` : origin;
+  return trusted === false ? `${label(origin)}（不可信）` : label(origin);
 }
 
 function table(columns, rows, onSelect, paneClass = "pane list") {
-  if (rows.length === 0) return el("div", { class: paneClass }, el("div", { class: "empty", text: "Nothing here yet." }));
+  if (rows.length === 0) return el("div", { class: paneClass }, el("div", { class: "empty", text: "暂无数据。" }));
   const head = el("tr", {}, columns.map((c) => el("th", { scope: "col", class: c.cls ? c.cls.split(" ").filter((k) => k.startsWith("hide")).join(" ") || null : null, text: c.label })));
   const body = el("tbody");
   for (const row of rows) {
@@ -169,14 +191,14 @@ function kv(pairs) {
 }
 
 function headersBlock(headers) {
-  if (!headers || headers.length === 0) return el("p", { class: "muted", text: "(no headers)" });
+  if (!headers || headers.length === 0) return el("p", { class: "muted", text: "（无请求头）" });
   return el("pre", { text: headers.map(([name, value]) => `${name}: ${value}`).join("\n") });
 }
 
 function bodyBlock(body) {
-  if (!body || body.size === 0) return el("p", { class: "muted", text: "(no body)" });
-  if (body.missing) return el("p", { class: "muted", text: `[body of ${body.size} bytes not stored]` });
-  if (body.binary || body.text === null) return el("p", { class: "muted", text: `[binary body, ${body.size} bytes]` });
+  if (!body || body.size === 0) return el("p", { class: "muted", text: "（无正文）" });
+  if (body.missing) return el("p", { class: "muted", text: `［正文 ${body.size} 字节，未保存］` });
+  if (body.binary || body.text === null) return el("p", { class: "muted", text: `［二进制正文，${body.size} 字节］` });
   return el("pre", { text: body.text });
 }
 
@@ -190,7 +212,7 @@ function ask({ title, text, choices, initial }) {
   document.getElementById("ask-text").textContent = text || "";
   reason.value = "";
   choiceLabel.hidden = !choices;
-  choice.replaceChildren(...(choices || []).map((c) => el("option", { value: c, text: c })));
+  choice.replaceChildren(...(choices || []).map((c) => el("option", { value: c, text: label(c) })));
   if (initial) choice.value = initial;
   return new Promise((resolve) => {
     const form = document.getElementById("ask-form");
@@ -222,21 +244,21 @@ const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 function severityCards(rows) {
   return el("div", { class: "cards" }, SEVERITIES.map((s) => {
     const n = rows.filter((r) => r.severity === s).length;
-    return el("div", { class: `card ${n ? s : "zero"}` }, el("div", { class: "n", text: String(n) }), el("div", { class: "l", text: s }));
+    return el("div", { class: `card ${n ? s : "zero"}` }, el("div", { class: "n", text: String(n) }), el("div", { class: "l", text: label(s) }));
   }));
 }
 
 const views = {
   async traffic(root) {
-    const search = el("input", { type: "search", placeholder: "Filter by URL", "aria-label": "Filter by URL" });
-    const scope = el("select", { "aria-label": "Scope filter" },
-      el("option", { value: "", text: "All traffic" }),
-      el("option", { value: "true", text: "In scope" }),
-      el("option", { value: "false", text: "Out of scope" }));
+    const search = el("input", { type: "search", placeholder: "按 URL 筛选", "aria-label": "按 URL 筛选" });
+    const scope = el("select", { "aria-label": "范围筛选" },
+      el("option", { value: "", text: "全部流量" }),
+      el("option", { value: "true", text: "范围内" }),
+      el("option", { value: "false", text: "范围外" }));
     const count = el("span", { class: "muted" });
     let list = el("div", { class: "pane list" });
-    const detail = detailPane("Select a request to see headers and bodies.");
-    root.append(heading("Traffic", "Requests captured by the proxy, imported from HAR, or sent by tools and the copilot.", search, scope, count),
+    const detail = detailPane("选择一条请求，查看请求头与正文。");
+    root.append(heading("流量", "代理抓到的请求、HAR 导入的记录，以及工具和 AI 助手发出的请求。", search, scope, count),
       el("div", { class: "split" }, list, detail));
 
     const load = async (keep) => {
@@ -244,13 +266,13 @@ const views = {
       if (search.value) query.set("url", search.value);
       if (scope.value) query.set("in_scope", scope.value);
       const rows = await api(projectPath(`exchanges?${query}`));
-      count.textContent = rows.length >= 500 ? "Showing the latest 500" : `${rows.length} exchanges`;
+      count.textContent = rows.length >= 500 ? "仅显示最近 500 条" : `共 ${rows.length} 条`;
       list.replaceWith(list = table([
-        { label: "Time", cls: "num hide-sm", cell: (r) => time(r.started_at) },
-        { label: "Method", cls: "tight", cell: (r) => methodText(r.method) },
+        { label: "时间", cls: "num hide-sm", cell: (r) => time(r.started_at) },
+        { label: "方法", cls: "tight", cell: (r) => methodText(r.method) },
         { label: "URL", cls: "url", cell: (r) => urlLine(r.url) },
-        { label: "Status", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "error" }) : statusCode(r.status) },
-        { label: "Scope", cls: "tight hide-sm", cell: (r) => scopeTag(r.in_scope) },
+        { label: "状态码", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(r.status) },
+        { label: "范围", cls: "tight hide-sm", cell: (r) => scopeTag(r.in_scope) },
       ], rows, (r) => exchangeDetail(detailBox(detail), r.id, load)));
       detail.reset();
       reselect(list, rows, keep);
@@ -263,12 +285,12 @@ const views = {
 
   async observations(root) {
     const all = el("input", { type: "checkbox", id: "obs-all" });
-    const promote = el("button", { class: "primary", type: "button", disabled: true, text: "Promote selected to finding" });
+    const promote = el("button", { class: "primary", type: "button", disabled: true, text: "把选中项转为发现" });
     let list = el("div", { class: "pane list" });
-    const detail = detailPane("Select an observation to review it.");
+    const detail = detailPane("选择一条观察结果进行查看。");
     const picked = new Set();
-    root.append(heading("Observations", "Leads from tools and the copilot. Only you can turn them into findings.",
-      el("label", {}, all, " Show handled ones too"), promote),
+    root.append(heading("观察结果", "来自工具和 AI 助手的线索，只有人工才能把它们转为发现。",
+      el("label", {}, all, " 显示已处理的"), promote),
     el("div", { class: "split" }, list, detail));
 
     const load = async () => {
@@ -277,22 +299,22 @@ const views = {
       const rows = await api(projectPath(`observations${all.checked ? "?all=true" : ""}`));
       list.replaceWith(list = table([
         { label: "", cls: "pick", cell: (r) => r.status !== "new" ? "" : el("input", {
-          type: "checkbox", "aria-label": `Select ${r.title}`,
+          type: "checkbox", "aria-label": `选择：${r.title}`,
           onchange: (e) => { if (e.target.checked) picked.add(r.id); else picked.delete(r.id); promote.disabled = picked.size === 0; },
         }) },
-        { label: "Title", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
-        { label: "Severity", cls: "tight", cell: (r) => severityTag(r.severity) },
-        { label: "Status", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "Source", cls: "tight hide-sm", cell: (r) => originText(r.origin, r.trusted) },
+        { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
+        { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
+        { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
+        { label: "来源", cls: "tight hide-sm", cell: (r) => originText(r.origin, r.trusted) },
       ], rows, (r) => observationDetail(detailBox(detail), r, load)));
       detail.reset();
     };
     promote.addEventListener("click", async () => {
-      const answer = await ask({ title: "Promote to finding", text: `${picked.size} observation(s) will become one finding.` });
+      const answer = await ask({ title: "转为发现", text: `${picked.size} 条观察结果将合并为一条发现。` });
       if (!answer) return;
       try {
         await api(projectPath("observations/promote"), { ids: [...picked], reason: answer.reason });
-        show("Promoted. The new finding is under Findings.");
+        show("已转为发现，可在「发现」中查看。");
         await load();
         refreshCounts();
       } catch (e) { show(e.message, true); }
@@ -304,16 +326,16 @@ const views = {
   async findings(root) {
     let list = el("div", { class: "pane list" });
     let cards = el("div");
-    const detail = detailPane("Select a finding to see evidence and change its status.");
-    root.append(heading("Findings", "Confirmed by a person. These go into the report."), cards, el("div", { class: "split" }, list, detail));
+    const detail = detailPane("选择一条发现，查看证据或修改状态。");
+    root.append(heading("发现", "经人工确认的问题，会写入报告。"), cards, el("div", { class: "split" }, list, detail));
     const load = async (keep) => {
       const rows = await api(projectPath("findings"));
       cards.replaceWith(cards = severityCards(rows));
       list.replaceWith(list = table([
-        { label: "Title", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
-        { label: "Severity", cls: "tight", cell: (r) => severityTag(r.severity) },
-        { label: "Status", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "Updated", cls: "num hide-sm", cell: (r) => time(r.updated_at) },
+        { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
+        { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
+        { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
+        { label: "更新时间", cls: "num hide-sm", cell: (r) => time(r.updated_at) },
       ], rows, (r) => findingDetail(detailBox(detail), r.id, load)));
       detail.reset();
       reselect(list, rows, keep);
@@ -323,25 +345,25 @@ const views = {
 
   async rules(root) {
     const rows = await api(projectPath("rules"));
-    root.append(heading("Scope rules", "Every active request is checked against these. Read-only here; change them with tandemsec rule on the command line."),
+    root.append(heading("授权范围", "每个主动请求都会先按这些规则判定。此处只读，修改请用命令行 tandemsec rule。"),
       table([
-        { label: "Effect", cls: "tight", cell: (r) => el("span", { class: `tag ${r.effect === "deny" ? "out" : "in"}`, text: r.effect }) },
-        { label: "Kind", cls: "tight", cell: (r) => r.target_kind },
-        { label: "Target", cls: "mono", cell: (r) => r.target },
-        { label: "Operations", cell: (r) => r.operations },
-        { label: "Window", cls: "num", cell: (r) => r.window_start || r.window_end ? `${time(r.window_start)} – ${time(r.window_end)}` : "any time" },
-        { label: "Rate", cls: "num", cell: (r) => r.rate_limit_rps ? `${r.rate_limit_rps}/s` : "" },
-        { label: "Status", cls: "tight", cell: (r) => statusTag(r.status) },
+        { label: "效果", cls: "tight", cell: (r) => el("span", { class: `tag ${r.effect === "deny" ? "out" : "in"}`, text: label(r.effect) }) },
+        { label: "类型", cls: "tight", cell: (r) => label(r.target_kind) },
+        { label: "目标", cls: "mono", cell: (r) => r.target },
+        { label: "允许操作", cell: (r) => String(r.operations || "").split(",").map(label).join("、") },
+        { label: "时间窗口", cls: "num", cell: (r) => r.window_start || r.window_end ? `${time(r.window_start)} – ${time(r.window_end)}` : "不限" },
+        { label: "速率", cls: "num", cell: (r) => r.rate_limit_rps ? `${r.rate_limit_rps}/s` : "" },
+        { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
       ], rows, null, "pane fill"));
   },
 
   async assets(root) {
     const rows = await api(projectPath("assets"));
-    root.append(heading("Assets", "Hosts, URLs and repositories known to this project."), table([
-      { label: "Kind", cls: "tight", cell: (r) => r.kind },
-      { label: "Value", cls: "mono", cell: (r) => r.value },
-      { label: "Status", cls: "tight", cell: (r) => statusTag(r.status) },
-      { label: "Source", cls: "tight", cell: (r) => originText(r.origin, r.trusted) },
+    root.append(heading("资产", "本项目已知的主机、URL 和代码仓库。"), table([
+      { label: "类型", cls: "tight", cell: (r) => label(r.kind) },
+      { label: "值", cls: "mono", cell: (r) => r.value },
+      { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
+      { label: "来源", cls: "tight", cell: (r) => originText(r.origin, r.trusted) },
     ], rows, null, "pane fill"));
   },
 
@@ -349,32 +371,32 @@ const views = {
     const result = await api(projectPath("audit"));
     let summary;
     if (result.status === "intact") {
-      summary = el("p", {}, el("span", { class: "tag in", text: "intact" }),
-        ` ${result.entries} entries verified`, result.uncommitted ? `, ${result.uncommitted} written after the last anchor` : "");
+      summary = el("p", {}, el("span", { class: "tag in", text: "完整" }),
+        ` 已校验 ${result.entries} 条`, result.uncommitted ? `，另有 ${result.uncommitted} 条写于最后一个锚点之后` : "");
     } else if (result.status === "broken") {
-      summary = el("p", {}, el("span", { class: "tag out", text: "broken" }), ` at line ${result.line}: ${result.reason}`);
+      summary = el("p", {}, el("span", { class: "tag out", text: "已损坏" }), ` 第 ${result.line} 行：${result.reason}`);
     } else {
-      summary = el("p", {}, el("span", { class: "tag out", text: "truncated" }),
-        ` anchored ${result.anchored} bytes, found ${result.found}`);
+      summary = el("p", {}, el("span", { class: "tag out", text: "被截断" }),
+        ` 锚点记录 ${result.anchored} 字节，实际 ${result.found} 字节`);
     }
-    root.append(heading("Audit log", "Every status change, approval and outbound send is chained into a hash-checked log."),
+    root.append(heading("审计日志", "每次状态变更、审批和外发都会写入带哈希链校验的日志。"),
       el("div", { class: "pane panel" }, summary,
-        el("p", { class: "muted" }, "Run ", el("code", { text: "tandemsec audit -p <project>" }), " for the same check on the command line.")));
+        el("p", { class: "muted" }, "命令行中运行 ", el("code", { text: "tandemsec audit -p <project>" }), " 可做同样的校验。")));
   },
 };
 
 async function exchangeDetail(box, id, reload) {
-  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
   try {
     const e = await api(projectPath(`exchanges/${encodeURIComponent(id)}`));
-    const replay = el("button", { type: "button", class: "primary", text: "Replay" });
+    const replay = el("button", { type: "button", class: "primary", text: "重放" });
     replay.addEventListener("click", async () => {
       replay.disabled = true;
       try {
         const r = await api(projectPath(`exchanges/${encodeURIComponent(id)}/replay`), {});
         // The user may have moved to another view while the request was in flight.
         if (!replay.isConnected) return;
-        show(r.error ? `Replay failed: ${r.error}` : `Replayed, status ${r.status}.`, Boolean(r.error));
+        show(r.error ? `重放失败：${r.error}` : `已重放，状态码 ${r.status}。`, Boolean(r.error));
         await reload(r.exchange_id);
       } catch (err) {
         if (replay.isConnected) show(err.message, true);
@@ -385,20 +407,20 @@ async function exchangeDetail(box, id, reload) {
     box.replaceChildren(
       el("div", { class: "detail-head" },
         el("div", { class: "detail-title mono" }, methodText(e.method), e.url),
-        el("div", { class: "chips" }, e.error ? el("span", { class: "tag warn", text: "error" }) : statusCode(e.status),
-          scopeTag(e.in_scope), replay, el("span", { class: "muted", text: "Sent again only if the scope rules allow it." }))),
+        el("div", { class: "chips" }, e.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(e.status),
+          scopeTag(e.in_scope), replay, el("span", { class: "muted", text: "仅在授权范围允许时才会重新发送。" }))),
       kv([
-        ["Error", e.error],
-        ["Started", time(e.started_at)],
-        ["Duration", e.duration_ms === null ? "" : `${e.duration_ms} ms`],
-        ["Source", `${e.source} / ${e.origin}`],
-        ["Note", e.origin_detail],
+        ["错误", e.error],
+        ["开始时间", time(e.started_at)],
+        ["耗时", e.duration_ms === null ? "" : `${e.duration_ms} ms`],
+        ["来源", `${label(e.source)} / ${label(e.origin)}`],
+        ["备注", e.origin_detail],
       ]),
       ...tabs([
-        ["Request", () => [el("h2", { text: "Request headers" }), headersBlock(e.request_headers),
-          el("h2", { text: "Request body" }), bodyBlock(e.request_body)]],
-        ["Response", () => [el("h2", { text: "Response headers" }), headersBlock(e.response_headers),
-          el("h2", { text: "Response body" }), bodyBlock(e.response_body)]],
+        ["请求", () => [el("h2", { text: "请求头" }), headersBlock(e.request_headers),
+          el("h2", { text: "请求正文" }), bodyBlock(e.request_body)]],
+        ["响应", () => [el("h2", { text: "响应头" }), headersBlock(e.response_headers),
+          el("h2", { text: "响应正文" }), bodyBlock(e.response_body)]],
       ]));
   } catch (err) {
     box.replaceChildren(el("p", { class: "muted", text: err.message }));
@@ -409,31 +431,31 @@ function locationPairs(l) {
   if (!l) return [];
   if (l.kind === "code") {
     const line = l.start_line ? `:${l.start_line}` : "";
-    return [["File", `${l.file_path}${line}`], ["Repository", l.repository_id]];
+    return [["文件", `${l.file_path}${line}`], ["代码仓库", l.repository_id]];
   }
-  return [["URL", l.url], ["Method", l.method], ["Parameter", l.parameter]];
+  return [["URL", l.url], ["方法", l.method], ["参数", l.parameter]];
 }
 
 // Source lines of a code location, read from the local snapshot by the server.
 function sourceBlock(source) {
   if (!source) return [];
-  if (source.error) return [el("h2", { text: "Source" }), el("p", { class: "muted", text: `Source unavailable: ${source.error}` })];
+  if (source.error) return [el("h2", { text: "源码" }), el("p", { class: "muted", text: `无法读取源码：${source.error}` })];
   const head = `${source.file_path}:${source.start_line}-${source.end_line}`
     + (source.symbol ? ` (${source.symbol})` : "") + (source.truncated ? " [truncated]" : "");
   const lines = source.text.split("\n").map((t, i) => `${String(source.start_line + i).padStart(4)} | ${t}`);
-  return [el("h2", { text: "Source" }), el("p", { class: "mono", text: head }), el("pre", { text: lines.join("\n") })];
+  return [el("h2", { text: "源码" }), el("p", { class: "mono", text: head }), el("pre", { text: lines.join("\n") })];
 }
 
 function observationDetail(box, o, reload) {
   const chips = el("div", { class: "chips" }, severityTag(o.severity), statusTag(o.status));
   if (o.status === "new") {
-    const dismiss = el("button", { type: "button", text: "Dismiss" });
+    const dismiss = el("button", { type: "button", text: "忽略" });
     dismiss.addEventListener("click", async () => {
-      const answer = await ask({ title: "Dismiss observation", text: o.title });
+      const answer = await ask({ title: "忽略观察结果", text: o.title });
       if (!answer) return;
       try {
         await api(projectPath(`observations/${encodeURIComponent(o.id)}/dismiss`), { reason: answer.reason });
-        show("Dismissed.");
+        show("已忽略。");
         await reload();
         refreshCounts();
       } catch (e) { show(e.message, true); }
@@ -441,12 +463,12 @@ function observationDetail(box, o, reload) {
     chips.append(dismiss);
   }
   box.replaceChildren(el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: o.title }), chips), kv([
-    ["Class", o.vuln_class],
-    ["Confidence", o.confidence],
-    ["Source", originText(o.origin, o.trusted)],
+    ["漏洞类型", o.vuln_class],
+    ["可信度", label(o.confidence)],
+    ["来源", originText(o.origin, o.trusted)],
     ...locationPairs(o.location),
-    ["Created", time(o.created_at)],
-  ]), ...(o.detail ? [el("h2", { text: "Detail" }), el("pre", { class: "prose", text: o.detail })] : []));
+    ["创建时间", time(o.created_at)],
+  ]), ...(o.detail ? [el("h2", { text: "详情" }), el("pre", { class: "prose", text: o.detail })] : []));
   if (o.location && o.location.kind === "code") {
     // Another row may be selected before the source arrives; drop stale replies.
     const shown = box.firstChild;
@@ -458,16 +480,16 @@ function observationDetail(box, o, reload) {
 }
 
 async function findingDetail(box, id, reload) {
-  box.replaceChildren(el("p", { class: "muted", text: "Loading…" }));
+  box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
   try {
     const f = await api(projectPath(`findings/${encodeURIComponent(id)}`));
-    const change = el("button", { type: "button", class: "primary", text: "Change status" });
+    const change = el("button", { type: "button", class: "primary", text: "修改状态" });
     change.addEventListener("click", async () => {
-      const answer = await ask({ title: "Change finding status", text: f.title, choices: FINDING_STATUSES, initial: f.status });
+      const answer = await ask({ title: "修改发现状态", text: f.title, choices: FINDING_STATUSES, initial: f.status });
       if (!answer) return;
       try {
         await api(projectPath(`findings/${encodeURIComponent(id)}/status`), { status: answer.choice, reason: answer.reason });
-        show(`Status set to ${answer.choice}.`);
+        show(`状态已改为「${label(answer.choice)}」。`);
         await reload(id);
       } catch (e) { show(e.message, true); }
     });
@@ -475,17 +497,17 @@ async function findingDetail(box, id, reload) {
       el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: f.title }),
         el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), change)),
       kv([
-        ["Class", f.vuln_class],
-        ["Source", originText(f.origin, f.trusted)],
+        ["漏洞类型", f.vuln_class],
+        ["来源", originText(f.origin, f.trusted)],
         ...locationPairs(f.location),
-        ["Updated", time(f.updated_at)],
+        ["更新时间", time(f.updated_at)],
       ]),
       ...sourceBlock(f.source),
-      ...(f.description ? [el("h2", { text: "Description" }), el("pre", { class: "prose", text: f.description })] : []),
-      ...(f.remediation ? [el("h2", { text: "Remediation" }), el("pre", { class: "prose", text: f.remediation })] : []),
-      el("h2", { text: `Evidence (${f.evidence.length})` }),
-      f.evidence.length === 0 ? el("p", { class: "muted", text: "No evidence attached." })
-        : el("ul", { class: "evidence" }, f.evidence.map((ev) => el("li", {}, `${ev.kind}: ${ev.caption || ev.http_exchange_id || ev.id}`))));
+      ...(f.description ? [el("h2", { text: "问题描述" }), el("pre", { class: "prose", text: f.description })] : []),
+      ...(f.remediation ? [el("h2", { text: "修复建议" }), el("pre", { class: "prose", text: f.remediation })] : []),
+      el("h2", { text: `证据（${f.evidence.length}）` }),
+      f.evidence.length === 0 ? el("p", { class: "muted", text: "暂无证据。" })
+        : el("ul", { class: "evidence" }, f.evidence.map((ev) => el("li", {}, `${label(ev.kind)}：${ev.caption || ev.http_exchange_id || ev.id}`))));
   } catch (err) {
     box.replaceChildren(el("p", { class: "muted", text: err.message }));
   }
@@ -519,7 +541,7 @@ async function render() {
   root.replaceChildren();
   show("");
   if (!state.pid) {
-    root.append(el("div", { class: "empty", text: "No projects yet. Create one with `tandemsec project new`." }));
+    root.append(el("div", { class: "empty", text: "还没有项目，请先用 `tandemsec project new` 创建。" }));
     return;
   }
   try {
@@ -533,7 +555,7 @@ function updateMeta() {
   const p = state.projects.find((x) => x.id === state.pid);
   const pill = (label, value) => el("span", { class: "pill" }, `${label} `, el("b", { text: value }));
   document.getElementById("project-meta").replaceChildren(...(p
-    ? [pill("scenario", p.scenario), pill("outbound", p.outbound_level), pill("status", p.status)]
+    ? [pill("场景", label(p.scenario)), pill("外发", label(p.outbound_level)), pill("状态", label(p.status))]
     : []));
 }
 
