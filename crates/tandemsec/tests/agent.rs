@@ -489,3 +489,93 @@ fn selected_code_is_shown_as_untrusted_data_and_code_requests_are_listed() {
     assert!(out.contains("past the end"), "{out}");
     assert_eq!(out.matches("ignored     observation").count(), 2, "{out}");
 }
+
+#[test]
+fn named_observations_are_shown_with_their_code_to_a_local_model_under_strict() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Login.java"),
+        "class Login {\n    void q(String u) {\n        run(u);\n    }\n}\n",
+    )
+    .unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap()[0].id.clone();
+    let sarif = data.path().join("scan.sarif");
+    let doc = serde_json::json!({
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {"driver": {"name": "Opengrep", "rules": [{"id": "java.sqli",
+                "properties": {"tags": ["CWE-89: SQL Injection"]}}]}},
+            "results": [{"ruleId": "java.sqli", "message": {"text": "SQL injection via u"},
+                "locations": [{"physicalLocation": {"artifactLocation": {"uri": "src/Login.java"},
+                    "region": {"startLine": 3}}}]}]
+        }]
+    });
+    std::fs::write(&sarif, serde_json::to_vec(&doc).unwrap()).unwrap();
+    data.ok(&["repo", "sarif", "-p", "t", &repo, sarif.to_str().unwrap()]);
+    let id = data.project().observations().unwrap()[0].id.clone();
+
+    let (endpoint, server) = fake_ollama("Looks real: u reaches run() unchecked.");
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    data.ok(&["outbound", "level", "-p", "t", "strict"]);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "ollama",
+    ]);
+
+    // Unknown ids and too much source are refused before anything is released.
+    let err = ask(&data, &["--observation", "no-such-id"], "false positive?").unwrap_err();
+    assert!(!err.is_empty());
+    let mut too_many = vec!["--observation", id.as_str()];
+    let line_one = format!("{repo}:src/Login.java:1");
+    for _ in 0..tandem_agent::MAX_CODE_EXCERPTS {
+        too_many.extend(["--code", line_one.as_str()]);
+    }
+    let err = ask(&data, &too_many, "false positive?").unwrap_err();
+    assert!(err.contains("excerpts"), "{err}");
+    let mut repeated = Vec::new();
+    for _ in 0..=tandem_agent::MAX_CODE_EXCERPTS {
+        repeated.extend(["--observation", id.as_str()]);
+    }
+    let err = ask(&data, &repeated, "false positive?").unwrap_err();
+    assert!(err.contains("--observation"), "{err}");
+    assert!(data.project().outbound_records().unwrap().is_empty());
+
+    // The same function asked for by --code too is sent once.
+    let line_three = format!("{repo}:src/Login.java:3");
+    ask(
+        &data,
+        &["--observation", &id, "--code", &line_three],
+        "false positive?",
+    )
+    .unwrap();
+    let seen = server.join().unwrap();
+    let open = seen.find("<untrusted-data>").expect(&seen);
+    let close = seen.rfind("</untrusted-data>").expect(&seen);
+    let head = seen
+        .find(&format!("[{id}] SQL injection via u"))
+        .expect(&seen);
+    assert!(open < head && head < close, "{seen}");
+    assert!(
+        seen.contains(&format!("at {repo} src/Login.java:3")),
+        "{seen}"
+    );
+    let code = seen
+        .find(&format!("[{repo} src/Login.java:2-4 (method Login.q)]"))
+        .expect(&seen);
+    assert!(open < code && code < close, "{seen}");
+    assert_eq!(seen.matches("   3 |         run(u);").count(), 1, "{seen}");
+    assert_eq!(data.project().outbound_records().unwrap().len(), 1);
+}

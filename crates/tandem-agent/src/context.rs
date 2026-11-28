@@ -19,6 +19,9 @@ pub const MAX_CHECKED_URLS: usize = 20;
 /// copy a whole repository out a little at a time without noticing.
 pub const MAX_CODE_EXCERPTS: usize = 5;
 
+/// Characters of an observation's detail shown to the model.
+pub const MAX_DETAIL_CHARS: usize = 1000;
+
 const OPEN: &str = "<untrusted-data>";
 const CLOSE: &str = "</untrusted-data>";
 
@@ -65,6 +68,21 @@ pub struct CodeExcerpt {
     pub text: String,
     /// Lines or characters were left out.
     pub truncated: bool,
+}
+
+/// An observation the person names so the model can explain or judge it,
+/// e.g. a scanner result.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedObservation {
+    pub id: String,
+    pub title: String,
+    /// Who recorded it: `tool`, `human` or `ai`.
+    pub origin: String,
+    pub severity: Option<String>,
+    pub vuln_class: Option<String>,
+    /// Where it points, e.g. a URL or `<repository> <file>:<line>`.
+    pub location: Option<String>,
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -118,6 +136,7 @@ pub struct Context {
     /// Filled by the caller from [`Context::mentioned_urls`].
     pub checked: Vec<UrlCheck>,
     pub code: Vec<CodeExcerpt>,
+    pub observations: Vec<RecordedObservation>,
 }
 
 impl Context {
@@ -224,6 +243,24 @@ impl Context {
                     s.push_str("\n[truncated]");
                 }
                 s.push('\n');
+            }
+        }
+        if !self.observations.is_empty() {
+            s.push_str("Recorded observations:\n");
+        }
+        for o in &self.observations {
+            let _ = writeln!(s, "[{}] {}", o.id, o.title.trim());
+            let mut facts = vec![format!("from {}", o.origin)];
+            facts.extend(o.severity.as_ref().map(|v| format!("severity {v}")));
+            facts.extend(o.vuln_class.as_ref().map(|v| format!("class {v}")));
+            facts.extend(o.location.as_ref().map(|v| format!("at {v}")));
+            let _ = writeln!(s, "  {}", facts.join("; "));
+            if let Some(detail) = &o.detail {
+                let shown: String = detail.chars().take(MAX_DETAIL_CHARS).collect();
+                let _ = writeln!(s, "  {}", shown.trim());
+                if shown.len() < detail.len() {
+                    s.push_str("[truncated]\n");
+                }
             }
         }
         if !self.code.is_empty() {

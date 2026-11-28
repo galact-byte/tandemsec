@@ -11,7 +11,7 @@ use std::path::Path;
 use clap::Subcommand;
 use tandem_agent::{
     CodeExcerpt, Context, ExchangeSummary, MAX_CODE_EXCERPTS, ParsedReply, PastProposal, PastTurn,
-    ScopeRule, UrlCheck, parse_reply,
+    RecordedObservation, ScopeRule, UrlCheck, parse_reply,
 };
 use tandem_project::{
     Actor, AgentProposal, AutonomyLevel, Location, NewAgentTurn, Operation, Project,
@@ -48,6 +48,10 @@ pub(crate) enum AgentCmd {
         /// (repeatable)
         #[arg(long = "code", value_name = "REPO:FILE:LINE")]
         code: Vec<String>,
+        /// Recorded observation to show the model, with the source at its
+        /// line when it points at code (repeatable)
+        #[arg(long = "observation", value_name = "ID")]
+        observations: Vec<String>,
         /// Approve the release when the outbound level requires it
         #[arg(long, value_name = "REASON")]
         approve: Option<String>,
@@ -102,6 +106,7 @@ pub(crate) fn agent_cmd(
             session,
             exchanges,
             code,
+            observations,
             approve,
             question,
         } => {
@@ -112,6 +117,7 @@ pub(crate) fn agent_cmd(
                 session,
                 exchanges,
                 code,
+                observations,
                 approve,
                 question,
             };
@@ -159,6 +165,7 @@ struct Turn {
     session: Option<String>,
     exchanges: Vec<String>,
     code: Vec<String>,
+    observations: Vec<String>,
     approve: Option<String>,
     question: String,
 }
@@ -177,6 +184,19 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
     {
         return Err(format!("agent session not found: {}", clean(id)).into());
     }
+    let (observations, located) = recorded_observations(project, &turn.observations)?;
+    let mut code = excerpts(project, &turn.code)?;
+    for e in located {
+        if !code.contains(&e) {
+            code.push(e);
+        }
+    }
+    if code.len() > MAX_CODE_EXCERPTS {
+        return Err(format!(
+            "at most {MAX_CODE_EXCERPTS} code excerpts per turn, those of --observation included"
+        )
+        .into());
+    }
     let mut context = Context {
         question: question.clone(),
         rules: scope(project)?,
@@ -186,7 +206,8 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
             None => Vec::new(),
         },
         checked: Vec::new(),
-        code: excerpts(project, &turn.code)?,
+        code,
+        observations,
     };
     context.checked = check_urls(project, &context.mentioned_urls())?;
     let answer = ask_model(
@@ -331,20 +352,68 @@ fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>
         let Ok(line) = line.parse::<u32>() else {
             return Err(format!("--code {}: the line is not a number", clean(selection)).into());
         };
-        let snippet = project.code_snippet(repo, file, line)?;
-        excerpts.push(CodeExcerpt {
-            repository: snippet.repository_id,
-            file_path: snippet.file_path,
-            start_line: snippet.start_line,
-            end_line: snippet.end_line,
-            symbol: snippet
-                .symbol
-                .map(|s| format!("{} {}", s.kind, qualified_name(&s))),
-            text: snippet.text,
-            truncated: snippet.truncated,
-        });
+        excerpts.push(excerpt(project, repo, file, line)?);
     }
     Ok(excerpts)
+}
+
+/// The function holding `line`, as the model is shown it.
+fn excerpt(project: &Project, repo: &str, file: &str, line: u32) -> Result<CodeExcerpt> {
+    let snippet = project.code_snippet(repo, file, line)?;
+    Ok(CodeExcerpt {
+        repository: snippet.repository_id,
+        file_path: snippet.file_path,
+        start_line: snippet.start_line,
+        end_line: snippet.end_line,
+        symbol: snippet
+            .symbol
+            .map(|s| format!("{} {}", s.kind, qualified_name(&s))),
+        text: snippet.text,
+        truncated: snippet.truncated,
+    })
+}
+
+/// Observations the person named, and the source at those pointing at
+/// code. Each brings at most one excerpt, so the count is capped like
+/// `--code`.
+fn recorded_observations(
+    project: &Project,
+    ids: &[String],
+) -> Result<(Vec<RecordedObservation>, Vec<CodeExcerpt>)> {
+    if ids.len() > MAX_CODE_EXCERPTS {
+        return Err(format!("at most {MAX_CODE_EXCERPTS} --observation per turn").into());
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    let (mut observations, mut code) = (Vec::new(), Vec::new());
+    for id in ids {
+        if !seen.insert(id.trim()) {
+            continue;
+        }
+        let o = project.observation(id.trim())?;
+        let location = match &o.location {
+            Some(l @ Location::Code(c)) => {
+                code.push(excerpt(
+                    project,
+                    &c.repository_id,
+                    &c.file_path,
+                    c.start_line.unwrap_or(1),
+                )?);
+                Some(format!("{} {}", c.repository_id, l.label()))
+            }
+            Some(l) => Some(l.label()),
+            None => None,
+        };
+        observations.push(RecordedObservation {
+            id: o.id,
+            title: o.title,
+            origin: o.origin.to_string(),
+            severity: o.severity.map(|s| s.to_string()),
+            vuln_class: o.vuln_class,
+            location,
+            detail: o.detail,
+        });
+    }
+    Ok((observations, code))
 }
 
 /// Active rules, as the model is told the scope.
