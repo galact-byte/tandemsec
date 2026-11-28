@@ -5,8 +5,10 @@
 //!
 //! Field names follow each tool's own encoder: nuclei `pkg/output/output.go`
 //! `ResultEvent`, httpx `runner/types.go` `Result`, dddd-next
-//! `internal/reporter/json.go`, afrog `pkg/report/json.go` `JsonResult`, and
-//! nmap `-oX` (xmloutputversion 1.05).
+//! `internal/reporter/json.go`, afrog `pkg/report/json.go` `JsonResult`,
+//! naabu `pkg/runner/output.go` `jsonResult`, masscan `src/out-json.c`,
+//! subfinder `-oJ` ({host, input, source}), kscan `-oJ` ({IP, Port,
+//! Service, URL, ...}), and nmap `-oX` (xmloutputversion 1.05).
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -37,6 +39,14 @@ pub enum ToolFormat {
     DdddNext,
     /// afrog `-json-all` report: a JSON array of results.
     Afrog,
+    /// naabu `-json` lines: one open port each.
+    Naabu,
+    /// masscan `-oJ`: a JSON array of hosts, each with a `ports` list.
+    Masscan,
+    /// subfinder `-oJ` lines: one discovered subdomain each.
+    Subfinder,
+    /// kscan `-oJ`: a JSON array of fingerprinted services.
+    Kscan,
 }
 
 impl ToolFormat {
@@ -47,6 +57,10 @@ impl ToolFormat {
             Self::Nmap => "nmap",
             Self::DdddNext => "dddd-next",
             Self::Afrog => "afrog",
+            Self::Naabu => "naabu",
+            Self::Masscan => "masscan",
+            Self::Subfinder => "subfinder",
+            Self::Kscan => "kscan",
         }
     }
 }
@@ -77,6 +91,10 @@ impl Project {
             ToolFormat::Httpx => parse_json(text, httpx),
             ToolFormat::DdddNext => parse_json(text, dddd_next),
             ToolFormat::Afrog => parse_json(text, afrog),
+            ToolFormat::Naabu => parse_json(text, naabu),
+            ToolFormat::Masscan => parse_json(text, masscan),
+            ToolFormat::Subfinder => parse_json(text, subfinder),
+            ToolFormat::Kscan => parse_json(text, kscan),
             ToolFormat::Nmap => parse_nmap(text),
         }
         .map_err(bad)?;
@@ -404,6 +422,162 @@ fn afrog(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
         vuln_class: Some(id.to_owned()),
         location: full.and_then(web_url),
         severity: severity(item, "/pocinfo/infoseg"),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+fn naabu(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let ip = required(item, "/ip")?.to_owned();
+    let port: u16 = item
+        .pointer("/port")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or("missing or invalid port")?;
+    let protocol = text(item, "/protocol").unwrap_or("tcp");
+    let service = text(item, "/name");
+    // A host name, when naabu resolved one, is where a web URL would point.
+    let web_host = text(item, "/host").unwrap_or(&ip);
+    let tls = item.pointer("/tls").and_then(Value::as_bool) == Some(true);
+    let scheme = match service {
+        Some("https") | Some("http-alt") if tls => Some("https"),
+        Some("https") => Some("https"),
+        Some("http") | Some("http-alt") | Some("http-proxy") => {
+            Some(if tls { "https" } else { "http" })
+        }
+        _ if tls && protocol == "tcp" => Some("https"),
+        _ => None,
+    };
+    let host_part = if web_host.contains(':') && !web_host.starts_with('[') {
+        format!("[{web_host}]")
+    } else {
+        web_host.to_owned()
+    };
+    let location = scheme.and_then(|s| web_url(&format!("{s}://{host_part}:{port}/")));
+    let mut assets = vec![(
+        AssetKind::Host,
+        host_text("host", &ip).map_err(|e| e.to_string())?,
+    )];
+    assets.extend(location.clone().map(|u| (AssetKind::Url, u)));
+    let mut detail = Vec::new();
+    for (label, pointer) in [
+        ("Product", "/product"),
+        ("Version", "/version"),
+        ("Banner", "/banner"),
+    ] {
+        detail.extend(text(item, pointer).map(|v| format!("{label}: {v}")));
+    }
+    let title = match service {
+        Some(name) => format!("{port}/{protocol} open {name}"),
+        None => format!("{port}/{protocol} open"),
+    };
+    parsed.records.push(Record {
+        assets,
+        title,
+        vuln_class: None,
+        location,
+        severity: Some(Severity::Info),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+fn masscan(item: &Value, _raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let ip_text = required(item, "/ip")?.to_owned();
+    let ip = host_text("address", &ip_text).map_err(|e| e.to_string())?;
+    let ports = item
+        .pointer("/ports")
+        .and_then(Value::as_array)
+        .ok_or("missing ports array")?;
+    for port in ports {
+        if text(port, "/status") != Some("open") {
+            parsed.skipped += 1;
+            continue;
+        }
+        let number: u16 = port
+            .pointer("/port")
+            .and_then(Value::as_u64)
+            .and_then(|n| u16::try_from(n).ok())
+            .ok_or("missing or invalid port")?;
+        let protocol = text(port, "/proto").unwrap_or("tcp");
+        let mut detail = Vec::new();
+        detail.extend(text(port, "/reason").map(|r| format!("Reason: {r}")));
+        detail.extend(text(port, "/service/name").map(|s| format!("Service: {s}")));
+        detail.extend(text(port, "/service/banner").map(|b| format!("Banner: {b}")));
+        // One record is kept per open port, so each gets its own raw copy.
+        let raw =
+            serde_json::to_vec(&json!({ "ip": ip, "port": port })).map_err(|e| e.to_string())?;
+        parsed.records.push(Record {
+            assets: vec![(AssetKind::Host, ip.clone())],
+            title: format!("{number}/{protocol} open"),
+            vuln_class: None,
+            location: None,
+            severity: Some(Severity::Info),
+            confidence: None,
+            detail,
+            raw,
+        });
+    }
+    Ok(())
+}
+
+fn subfinder(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let host = required(item, "/host")?;
+    let host = host_text("host", host).map_err(|e| e.to_string())?;
+    let mut detail = Vec::new();
+    detail.extend(text(item, "/source").map(|s| format!("Source: {s}")));
+    detail.extend(text(item, "/input").map(|i| format!("Root domain: {i}")));
+    parsed.records.push(Record {
+        assets: vec![(AssetKind::Host, host.clone())],
+        title: format!("Subdomain: {host}"),
+        vuln_class: None,
+        location: None,
+        severity: Some(Severity::Info),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+fn kscan(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let ip_text = required(item, "/IP")?;
+    let ip = host_text("address", ip_text).map_err(|e| e.to_string())?;
+    // kscan writes the port as a string.
+    let port = required(item, "/Port")?;
+    let service = text(item, "/Service");
+    // kscan's URL carries the scheme it probed; keep a web location for http(s).
+    let location = text(item, "/URL")
+        .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+        .and_then(web_url);
+    let mut assets = vec![(AssetKind::Host, ip.clone())];
+    assets.extend(location.clone().map(|u| (AssetKind::Url, u)));
+    let mut detail = Vec::new();
+    for (label, pointer) in [
+        ("Product", "/ProductName"),
+        ("Version", "/Version"),
+        ("Fingerprint", "/Keyword"),
+    ] {
+        detail.extend(text(item, pointer).map(|v| format!("{label}: {v}")));
+    }
+    let title = match service {
+        Some(name) => format!("{port}/tcp {name}"),
+        None => format!("{port}/tcp open"),
+    };
+    parsed.records.push(Record {
+        assets,
+        title,
+        vuln_class: None,
+        location,
+        severity: Some(Severity::Info),
         confidence: None,
         detail,
         raw,

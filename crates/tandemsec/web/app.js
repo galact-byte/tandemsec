@@ -368,6 +368,10 @@ const IMPORT_FORMATS = [
   ["nmap", "nmap（XML）"],
   ["dddd-next", "dddd-next（JSONL）"],
   ["afrog", "afrog（JSON）"],
+  ["naabu", "naabu（JSONL）"],
+  ["masscan", "masscan（JSON）"],
+  ["subfinder", "subfinder（JSONL）"],
+  ["kscan", "kscan（JSON）"],
   ["har", "HAR（浏览器导出的流量）"],
 ];
 
@@ -398,10 +402,14 @@ async function scanDialog() {
     el("option", { value: "nuclei", text: "nuclei（漏洞模板）" }),
     el("option", { value: "httpx", text: "httpx（站点探测）" }),
     el("option", { value: "nmap", text: "nmap（端口扫描）" }),
-    el("option", { value: "afrog", text: "afrog（漏洞 POC）" }));
-  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx、afrog 填 http(s) 网址，nmap 填 IP 地址", spellcheck: "false" });
+    el("option", { value: "afrog", text: "afrog（漏洞 POC）" }),
+    el("option", { value: "naabu", text: "naabu（端口扫描）" }),
+    el("option", { value: "masscan", text: "masscan（端口扫描）" }),
+    el("option", { value: "subfinder", text: "subfinder（子域收集）" }),
+    el("option", { value: "kscan", text: "kscan（端口指纹）" }));
+  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx、afrog 填 http(s) 网址，nmap、naabu、masscan 填 IP 地址，subfinder 填域名，kscan 填网址或 IP", spellcheck: "false" });
   const templates = el("textarea", { rows: 2, placeholder: "本机模板文件或目录，每行一个；留空用 nuclei 默认模板", spellcheck: "false" });
-  const ports = el("input", { type: "text", placeholder: "例如 80,443,8000-8100；留空用 nmap 默认端口" });
+  const ports = el("input", { type: "text", placeholder: "例如 80,443,8000-8100；nmap、naabu 留空用默认端口，masscan 必填" });
   const insecure = el("input", { type: "checkbox" });
   const templatesField = field("模板", templates);
   const portsField = field("端口", ports);

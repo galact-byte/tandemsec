@@ -78,7 +78,13 @@
 | httpx（ProjectDiscovery） | 1.12.0 | MIT | `scan … httpx` | HTTP 探测，输出 JSONL |
 | Nmap | 7.95 | Nmap Public Source License 0.95 | `scan … nmap` | 端口扫描，输出 XML |
 | afrog | 3.1.7 | MIT | `scan … afrog` | 按 POC 扫描 Web 漏洞，结果写 JSON 文件后读回 |
+| naabu（ProjectDiscovery） | 2.7.0 | MIT | `scan … naabu` | 端口扫描，输出 JSONL |
+| masscan | 1.0.6 | AGPL-3.0 | `scan … masscan` | 大范围端口扫描，`-oJ -` 输出 JSON |
+| subfinder（ProjectDiscovery） | 2.17.0 | MIT | `scan … subfinder` | 被动子域收集，输出 JSONL |
+| kscan | 1.85 | GPL-3.0 | `scan … kscan` | 端口扫描与服务指纹，结果写 JSON 文件后读回 |
 | adb（Android SDK Platform-Tools） | 模拟器自带 | Apache-2.0（AOSP 源码） | `android` | 向模拟器推送 CA、设置代理 |
+
+> masscan（AGPL-3.0）、kscan（GPL-3.0）、Nmap（Nmap Public Source License）为用户自行安装、由本程序以独立进程调用的外部工具，不链接进 tandemsec，其 copyleft 条款不传染到本程序源码。
 
 ## 待办
 

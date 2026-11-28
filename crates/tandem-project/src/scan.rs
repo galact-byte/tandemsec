@@ -11,9 +11,9 @@
 //! neither resolves names nor scans anything that was not checked.
 //!
 //! Arguments follow each tool's flag definitions: nuclei `cmd/nuclei/main.go`,
-//! httpx `runner/options.go` and afrog `pkg/config/options.go` (goflags; `-u`,
-//! `-t` and `-proxy` split values on commas, so commas are refused), and the
-//! nmap reference guide. afrog writes its results to a file (`-json`), which is
+//! httpx `runner/options.go`, afrog `pkg/config/options.go` and naabu
+//! `pkg/runner/options.go` (goflags; `-u`, `-t`, `-host` and `-proxy` split
+//! values on commas, so commas are refused), and the nmap reference guide. afrog writes its results to a file (`-json`), which is
 //! read back and removed; it also reaches out on its own for update checks and
 //! out-of-band callbacks, so `-disable-update-check` is passed and `-oob` never
 //! is, and the empty `-config` keeps a user file from re-enabling either.
@@ -43,7 +43,7 @@ const PROXY_VARIABLES: [&str; 5] = [
     "NO_PROXY",
     "ENABLE_CLOUD_UPLOAD",
 ];
-const TOOL_PREFIXES: [&str; 4] = ["PDCP_", "NUCLEI_", "HTTPX_", "AFROG_"];
+const TOOL_PREFIXES: [&str; 5] = ["PDCP_", "NUCLEI_", "HTTPX_", "AFROG_", "NAABU_"];
 
 /// A scanner [`Project::scan_tool`] can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +52,10 @@ pub enum ScanTool {
     Httpx,
     Nmap,
     Afrog,
+    Naabu,
+    Masscan,
+    Subfinder,
+    Kscan,
 }
 
 impl ScanTool {
@@ -65,12 +69,48 @@ impl ScanTool {
             Self::Httpx => ToolFormat::Httpx,
             Self::Nmap => ToolFormat::Nmap,
             Self::Afrog => ToolFormat::Afrog,
+            Self::Naabu => ToolFormat::Naabu,
+            Self::Masscan => ToolFormat::Masscan,
+            Self::Subfinder => ToolFormat::Subfinder,
+            Self::Kscan => ToolFormat::Kscan,
         }
     }
 
     /// Whether the tool speaks HTTP and so must go through the proxy.
     pub fn uses_proxy(self) -> bool {
-        !matches!(self, Self::Nmap)
+        !self.is_port_scanner() && !self.takes_domains() && !self.fingerprints()
+    }
+
+    /// subfinder takes a domain and only queries passive sources, so it is
+    /// checked under `passive` and does not touch the target.
+    pub fn takes_domains(self) -> bool {
+        matches!(self, Self::Subfinder)
+    }
+
+    /// kscan probes TCP ports and fingerprints services itself, so it cannot
+    /// use an HTTP proxy, but it accepts a URL or an IP (not only an IP).
+    pub fn fingerprints(self) -> bool {
+        matches!(self, Self::Kscan)
+    }
+
+    /// The operation a run is authorised as.
+    fn scope_operation(self) -> Operation {
+        if self.takes_domains() {
+            Operation::Passive
+        } else {
+            Operation::ActiveScan
+        }
+    }
+
+    /// Port scanners (nmap, naabu) take IP targets and cannot use an HTTP
+    /// proxy; their scope guard is the pre-launch address check and `-n`.
+    pub fn is_port_scanner(self) -> bool {
+        matches!(self, Self::Nmap | Self::Naabu | Self::Masscan)
+    }
+
+    /// masscan has no default ports; a port list is required for it.
+    fn requires_ports(self) -> bool {
+        matches!(self, Self::Masscan)
     }
 }
 
@@ -115,7 +155,7 @@ impl Project {
 
         let now = now_ms();
         for (raw, target, _) in &targets {
-            if let Decision::Deny(reason) = self.check_scope(target, Operation::ActiveScan, now)? {
+            if let Decision::Deny(reason) = self.check_scope(target, tool.scope_operation(), now)? {
                 let reason = format!("{reason:?}");
                 audit::append(
                     &self.conn,
@@ -172,6 +212,32 @@ impl Project {
                     command.args(["-p", ports]);
                 }
             }
+            ScanTool::Naabu => {
+                // JSON lines on stdout; -disable-update-check stops the call
+                // home. Targets go in with -host (below), ports with -p.
+                command.args(["-json", "-silent", "-disable-update-check"]);
+                if let Some(ports) = &ports {
+                    command.args(["-p", ports]);
+                }
+            }
+            ScanTool::Masscan => {
+                // -oJ - writes JSON to stdout (src/out-json.c). A rate is
+                // required; keep it modest. Targets are positional (below).
+                command.args(["-oJ", "-", "--rate", "1000"]);
+                if let Some(ports) = &ports {
+                    command.args(["-p", ports]);
+                }
+            }
+            ScanTool::Subfinder => {
+                // JSON lines on stdout; -disable-update-check stops the call
+                // home. The domain goes in with -d (below).
+                command.args(["-oJ", "-silent", "-disable-update-check"]);
+            }
+            ScanTool::Kscan => {
+                // kscan writes a JSON array to the file after -oJ. The target
+                // goes in with -t (below).
+                command.arg("-oJ").arg(output.as_ref().unwrap().path());
+            }
         }
         if let Some(config) = &config {
             command.arg("-config").arg(&config.0);
@@ -180,10 +246,12 @@ impl Project {
             command.args(["-proxy", proxy]);
         }
         let target_flag = match tool {
-            ScanTool::Afrog => "-t",
+            ScanTool::Afrog | ScanTool::Kscan => "-t",
+            ScanTool::Naabu => "-host",
+            ScanTool::Subfinder => "-d",
             _ => "-u",
         };
-        if tool == ScanTool::Nmap {
+        if matches!(tool, ScanTool::Nmap | ScanTool::Masscan) {
             command.args(&args);
         } else {
             for arg in &args {
@@ -243,6 +311,10 @@ fn checked_targets(tool: ScanTool, targets: &[String]) -> Result<Vec<(String, Ta
     }
     let field = match tool {
         ScanTool::Nmap => "nmap target",
+        ScanTool::Naabu => "naabu target",
+        ScanTool::Masscan => "masscan target",
+        ScanTool::Subfinder => "subfinder domain",
+        ScanTool::Kscan => "kscan target",
         _ => "scan target",
     };
     let mut out = Vec::with_capacity(targets.len());
@@ -255,12 +327,34 @@ fn checked_targets(tool: ScanTool, targets: &[String]) -> Result<Vec<(String, Ta
                 "commas, spaces and leading dashes are not allowed",
             ));
         }
-        if tool == ScanTool::Nmap {
-            // A name would be resolved by nmap itself, to addresses never checked.
+        if tool.is_port_scanner() {
+            // A name would be resolved by the scanner itself, to addresses
+            // never checked.
             let HostName::Ip(ip) = parse_host(field, text)? else {
-                return Err(invalid(field, raw, "nmap targets must be IP addresses"));
+                return Err(invalid(
+                    field,
+                    raw,
+                    "port-scan targets must be IP addresses",
+                ));
             };
             out.push((raw.clone(), Target::host(text)?, ip.to_string()));
+        } else if tool.takes_domains() {
+            // subfinder enumerates a domain name, not a URL or an IP.
+            let HostName::Domain(domain) = parse_host(field, text)? else {
+                return Err(invalid(field, raw, "subfinder takes a domain name"));
+            };
+            out.push((raw.clone(), Target::host(text)?, domain));
+        } else if tool.fingerprints() {
+            // kscan accepts a URL or a bare host; keep the literal as the arg.
+            let target = if let Ok(url) = parse_web_url(field, text) {
+                if !matches!(url.scheme(), "http" | "https") {
+                    return Err(invalid(field, raw, "scheme must be http or https"));
+                }
+                Target::url(text)?
+            } else {
+                Target::host(text)?
+            };
+            out.push((raw.clone(), target, text.to_owned()));
         } else {
             let url = parse_web_url(field, text)?;
             if !matches!(url.scheme(), "http" | "https") {
@@ -296,7 +390,11 @@ fn checked_proxy(tool: ScanTool, proxy: Option<&str>) -> Result<Option<String>> 
         return Ok(None);
     };
     if !tool.uses_proxy() {
-        return Err(invalid("scan proxy", raw, "nmap cannot use an HTTP proxy"));
+        return Err(invalid(
+            "scan proxy",
+            raw,
+            "port scanners cannot use an HTTP proxy",
+        ));
     }
     let text = raw.trim();
     let url = url::Url::parse(text).map_err(|_| invalid("scan proxy", raw, "not a URL"))?;
@@ -354,10 +452,21 @@ fn checked_templates(tool: ScanTool, templates: &[PathBuf]) -> Result<Vec<PathBu
 
 fn checked_ports(tool: ScanTool, ports: Option<&str>) -> Result<Option<String>> {
     let Some(raw) = ports else {
+        if tool.requires_ports() {
+            return Err(invalid(
+                "scan ports",
+                "",
+                "masscan has no default ports; pass --ports",
+            ));
+        }
         return Ok(None);
     };
-    if tool != ScanTool::Nmap {
-        return Err(invalid("scan ports", raw, "only nmap takes a port list"));
+    if !tool.is_port_scanner() {
+        return Err(invalid(
+            "scan ports",
+            raw,
+            "only port scanners take a port list",
+        ));
     }
     let text = raw.trim();
     let well_formed = !text.is_empty()
@@ -423,7 +532,7 @@ struct ResultFile(PathBuf);
 
 impl ResultFile {
     fn create(tool: ScanTool) -> Result<Option<Self>> {
-        if tool != ScanTool::Afrog {
+        if !matches!(tool, ScanTool::Afrog | ScanTool::Kscan) {
             return Ok(None);
         }
         let path = std::env::temp_dir().join(format!(

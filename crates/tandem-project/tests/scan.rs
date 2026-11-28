@@ -16,7 +16,16 @@ use tandem_project::{
     TargetKind, ToolScan,
 };
 
-const TOOLS: [&str; 4] = ["nuclei", "httpx", "nmap", "afrog"];
+const TOOLS: [&str; 8] = [
+    "nuclei",
+    "httpx",
+    "nmap",
+    "afrog",
+    "naabu",
+    "masscan",
+    "subfinder",
+    "kscan",
+];
 /// Variables that could route scanner traffic around the proxy or send
 /// results elsewhere; the parent sets them so the test sees they are dropped.
 const LEAKY_ENV: [&str; 4] = ["NO_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PDCP_API_KEY"];
@@ -33,6 +42,14 @@ const NMAP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </host>
 </nmaprun>
 "#;
+
+const KSCAN_HIT: &str = r#"[{"IP":"127.0.0.1","Port":"8080","Service":"http","URL":"http://127.0.0.1:8080","ProductName":"nginx"}]"#;
+const SUBFINDER_HIT: &str =
+    r#"{"host":"api.shop.example.com","input":"shop.example.com","source":"crtsh"}"#;
+const MASSCAN_HIT: &str = r#"[
+{ "ip": "127.0.0.1", "timestamp": "1795687565", "ports": [ {"port": 8080, "proto": "tcp", "status": "open", "reason": "syn-ack", "ttl": 48} ] }
+]"#;
+const NAABU_HIT: &str = r#"{"ip":"127.0.0.1","timestamp":"2026-11-28T10:00:00Z","port":8080,"protocol":"tcp","tls":false,"name":"http","product":"nginx"}"#;
 
 fn main() {
     let exe = std::env::current_exe().unwrap();
@@ -51,7 +68,7 @@ fn main() {
         let status = child.status().unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    let tests: [(&str, fn()); 8] = [
+    let tests: [(&str, fn()); 12] = [
         (
             "nuclei_runs_through_the_proxy_and_imports_results",
             nuclei_runs_through_the_proxy_and_imports_results,
@@ -78,6 +95,22 @@ fn main() {
             "afrog_runs_through_the_proxy_and_imports_results",
             afrog_runs_through_the_proxy_and_imports_results,
         ),
+        (
+            "naabu_scans_in_scope_addresses_only",
+            naabu_scans_in_scope_addresses_only,
+        ),
+        (
+            "masscan_scans_in_scope_addresses_only",
+            masscan_scans_in_scope_addresses_only,
+        ),
+        (
+            "subfinder_enumerates_in_scope_domains",
+            subfinder_enumerates_in_scope_domains,
+        ),
+        (
+            "kscan_fingerprints_in_scope_targets",
+            kscan_fingerprints_in_scope_targets,
+        ),
     ];
     for (name, test) in tests {
         test();
@@ -102,9 +135,11 @@ fn fake_tool(exe: &Path, stem: &str) -> ! {
     // afrog writes results to the file after its -json flag, not to stdout, so
     // its output goes only there and tests see the file is what is read back.
     // (httpx also has a -json flag, but it is a boolean with no path.)
-    if stem == "afrog" {
+    if stem == "afrog" || stem == "kscan" {
+        // Both write JSON to the file after their output flag (-json / -oJ).
         let args: Vec<String> = std::env::args().collect();
-        let at = args.iter().position(|a| a == "-json").expect("afrog -json");
+        let flag = if stem == "afrog" { "-json" } else { "-oJ" };
+        let at = args.iter().position(|a| a == flag).expect("output flag");
         std::fs::write(&args[at + 1], control["stdout"].as_str().unwrap_or("")).unwrap();
     } else {
         print!("{}", control["stdout"].as_str().unwrap_or(""));
@@ -155,6 +190,14 @@ fn events(p: &Project) -> Vec<Value> {
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
+}
+
+fn project_domain(root: &TempRoot, domain: &str, operations: Operations) -> Project {
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let mut rule = NewRule::new(RuleEffect::Allow, TargetKind::Domain, domain);
+    rule.operations = operations;
+    p.add_rule(rule).unwrap();
+    p
 }
 
 fn project(root: &TempRoot, operations: Operations) -> Project {
@@ -353,6 +396,154 @@ fn afrog_runs_through_the_proxy_and_imports_results() {
         .expect("tool.ran audited");
     assert_eq!(ran["data"]["tool"], "afrog");
     assert_eq!(ran["data"]["proxy"], PROXY);
+}
+
+fn naabu_scans_in_scope_addresses_only() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "naabu", "naabu", &format!("{NAABU_HIT}\n"), 0);
+    let mut job = scan(ScanTool::Naabu, binary.clone(), &["127.0.0.1"]);
+    // naabu is a port scanner; like nmap it does not use our HTTP proxy.
+    job.proxy = None;
+    job.ports = Some("80,443,8000-8100".into());
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("naabu")
+    );
+    let args = args(&ran(&binary).expect("naabu ran"));
+    // naabu takes its targets with -host and ports with -p, output as JSON lines.
+    assert_eq!(flag(&args, "-host"), "127.0.0.1");
+    assert_eq!(flag(&args, "-p"), "80,443,8000-8100");
+    for required in ["-json", "-silent", "-disable-update-check"] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "-proxy"), "no proxy for naabu");
+
+    // A host name would be resolved by naabu itself, to addresses never checked.
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    p.add_rule(NewRule::new(
+        RuleEffect::Allow,
+        TargetKind::Domain,
+        "shop.example.com",
+    ))
+    .unwrap();
+    let binary = install(&root, "naabu", "naabu", NAABU_HIT, 0);
+    let mut job = scan(ScanTool::Naabu, binary.clone(), &["shop.example.com"]);
+    job.proxy = None;
+    let err = p.scan_tool(&job).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidValue { field, .. } if field.contains("target")),
+        "{err:?}"
+    );
+    assert!(ran(&binary).is_none());
+}
+
+fn masscan_scans_in_scope_addresses_only() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "masscan", "masscan", MASSCAN_HIT, 0);
+    let mut job = scan(ScanTool::Masscan, binary.clone(), &["127.0.0.1"]);
+    job.proxy = None;
+    job.ports = Some("80,443,8000-8100".into());
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("masscan")
+    );
+    let args = args(&ran(&binary).expect("masscan ran"));
+    // masscan writes JSON to stdout with -oJ -, takes ports with -p and a rate.
+    assert_eq!(flag(&args, "-oJ"), "-");
+    assert_eq!(flag(&args, "-p"), "80,443,8000-8100");
+    assert!(args.iter().any(|a| a == "--rate"), "{args:?}");
+    assert!(!args.iter().any(|a| a == "-proxy"), "no proxy for masscan");
+    assert_eq!(args.last().unwrap(), "127.0.0.1");
+
+    // masscan has no default ports, so a run without them is refused.
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "masscan", "masscan", MASSCAN_HIT, 0);
+    let mut job = scan(ScanTool::Masscan, binary.clone(), &["127.0.0.1"]);
+    job.proxy = None;
+    let err = p.scan_tool(&job).unwrap_err();
+    assert!(
+        matches!(&err, Error::InvalidValue { field, .. } if field.contains("port")),
+        "{err:?}"
+    );
+    assert!(ran(&binary).is_none());
+}
+
+fn subfinder_enumerates_in_scope_domains() {
+    let root = TempRoot::new();
+    // subfinder only queries passive sources, so a passive grant is enough.
+    let mut p = project_domain(
+        &root,
+        "shop.example.com",
+        Operations::Only(vec![Operation::Passive]),
+    );
+    let binary = install(
+        &root,
+        "subfinder",
+        "subfinder",
+        &format!("{SUBFINDER_HIT}\n"),
+        0,
+    );
+    let mut job = scan(ScanTool::Subfinder, binary.clone(), &["shop.example.com"]);
+    job.proxy = None;
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("subfinder")
+    );
+    let args = args(&ran(&binary).expect("subfinder ran"));
+    assert_eq!(flag(&args, "-d"), "shop.example.com");
+    for required in ["-oJ", "-silent", "-disable-update-check"] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    assert!(
+        !args.iter().any(|a| a == "-proxy"),
+        "no proxy for subfinder"
+    );
+
+    // An out-of-scope domain is refused before the tool starts.
+    let root = TempRoot::new();
+    let mut p = project_domain(&root, "shop.example.com", Operations::All);
+    let binary = install(&root, "subfinder", "subfinder", SUBFINDER_HIT, 0);
+    let mut job = scan(ScanTool::Subfinder, binary.clone(), &["other.example.net"]);
+    job.proxy = None;
+    let err = p.scan_tool(&job).unwrap_err();
+    assert!(matches!(err, Error::OutOfScope { .. }), "{err:?}");
+    assert!(ran(&binary).is_none());
+}
+
+fn kscan_fingerprints_in_scope_targets() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    // kscan writes JSON to a file, read back like afrog.
+    let binary = install(&root, "kscan", "kscan", KSCAN_HIT, 0);
+    let mut job = scan(ScanTool::Kscan, binary.clone(), &["127.0.0.1"]);
+    // kscan does its own TCP probing; like nmap it does not use our proxy.
+    job.proxy = None;
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("kscan")
+    );
+    let args = args(&ran(&binary).expect("kscan ran"));
+    assert_eq!(flag(&args, "-t"), "127.0.0.1");
+    // -oJ <file>: results go to a file we read back.
+    let out = PathBuf::from(flag(&args, "-oJ"));
+    assert!(!out.exists(), "the output file is cleaned up");
+    assert!(!args.iter().any(|a| a == "-proxy"), "no proxy for kscan");
 }
 
 fn out_of_scope_targets_never_start_the_tool() {

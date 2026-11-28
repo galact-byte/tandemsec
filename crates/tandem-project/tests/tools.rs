@@ -61,6 +61,30 @@ const NMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </nmaprun>
 "#;
 
+// naabu pkg/runner/output.go jsonResult: host, ip, port, protocol, tls and
+// service fields (name, product, version, banner) when -sV is used.
+const NAABU_HTTP: &str = r#"{"ip":"203.0.113.10","host":"shop.example.com","timestamp":"2026-11-26T10:00:00Z","port":443,"protocol":"tcp","tls":true,"name":"https","product":"nginx","version":"1.25"}"#;
+const NAABU_SSH: &str = r#"{"ip":"203.0.113.10","timestamp":"2026-11-26T10:00:01Z","port":22,"protocol":"tcp","tls":false,"name":"ssh","product":"OpenSSH","version":"9.6","banner":"SSH-2.0-OpenSSH_9.6"}"#;
+const NAABU_BARE: &str = r#"{"ip":"203.0.113.11","timestamp":"2026-11-26T10:00:02Z","port":3306,"protocol":"tcp","tls":false}"#;
+
+// masscan src/out-json.c: a JSON array of { ip, timestamp, ports: [ {port,
+// proto, status, reason, ttl} ] }. Only open ports are reported.
+const MASSCAN: &str = r#"[
+{ "ip": "203.0.113.10", "timestamp": "1795687565", "ports": [ {"port": 443, "proto": "tcp", "status": "open", "reason": "syn-ack", "ttl": 48} ] },
+{ "ip": "203.0.113.10", "timestamp": "1795687566", "ports": [ {"port": 22, "proto": "tcp", "status": "open", "reason": "syn-ack", "ttl": 48} ] }
+]"#;
+
+// subfinder -oJ lines: {host, input, source}. Each is a discovered subdomain.
+const SUBFINDER_A: &str = r#"{"host":"api.example.com","input":"example.com","source":"crtsh"}"#;
+const SUBFINDER_B: &str = r#"{"host":"mail.example.com","input":"example.com","source":"anubis"}"#;
+
+// kscan -oJ: a JSON array of services. Port is a string; a URL carries the
+// scheme kscan probed. Fields: IP, Port, Service, URL, ProductName, Version.
+const KSCAN: &str = r#"[
+{"IP":"203.0.113.10","Port":"22","Service":"ssh","URL":"ssh://203.0.113.10:22","ProductName":"OpenSSH","Version":"7.4","Keyword":"ssh"},
+{"IP":"203.0.113.10","Port":"443","Service":"https","URL":"https://203.0.113.10:443","ProductName":"nginx","Version":"1.25","Keyword":"nginx"}
+]"#;
+
 fn lines(records: &[&str]) -> Vec<u8> {
     records.join("\n").into_bytes()
 }
@@ -396,6 +420,163 @@ fn afrog_results_become_tool_observations() {
     let tomcat = &obs[1];
     assert_eq!(tomcat.title, "Apache Tomcat Detected");
     assert_eq!(tomcat.severity, Some(Severity::Info));
+}
+
+#[test]
+fn naabu_open_ports_become_observations() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(
+            ToolFormat::Naabu,
+            &lines(&[NAABU_HTTP, NAABU_SSH, NAABU_BARE]),
+        )
+        .unwrap();
+    assert_eq!(out.observations.len(), 3);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+
+    let https = &obs[0];
+    assert_eq!(https.title, "443/tcp open https");
+    assert_eq!(https.severity, Some(Severity::Info));
+    assert_eq!(https.origin, Actor::Tool);
+    assert!(!https.trusted);
+    // A host name and an https service give a web location.
+    assert_eq!(
+        https.location.as_ref().unwrap().as_http().unwrap().url,
+        "https://shop.example.com/"
+    );
+    let detail = https.detail.as_deref().unwrap();
+    assert!(detail.contains("nginx"), "{detail}");
+    assert_eq!(
+        asset_value(&p, https.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.10".into())
+    );
+
+    let ssh = &obs[1];
+    assert_eq!(ssh.title, "22/tcp open ssh");
+    assert!(ssh.location.is_none(), "ssh is not a web location");
+    assert!(ssh.detail.as_deref().unwrap().contains("OpenSSH"));
+
+    let bare = &obs[2];
+    assert_eq!(bare.title, "3306/tcp open");
+    assert_eq!(
+        asset_value(&p, bare.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.11".into())
+    );
+}
+
+#[test]
+fn masscan_open_ports_become_observations() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(ToolFormat::Masscan, MASSCAN.as_bytes())
+        .unwrap();
+    assert_eq!(out.observations.len(), 2);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+
+    let https = &obs[0];
+    assert_eq!(https.title, "443/tcp open");
+    assert_eq!(https.severity, Some(Severity::Info));
+    assert_eq!(https.origin, Actor::Tool);
+    assert!(!https.trusted);
+    assert_eq!(
+        asset_value(&p, https.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.10".into())
+    );
+    assert!(
+        https.detail.as_deref().unwrap().contains("syn-ack"),
+        "{:?}",
+        https.detail
+    );
+
+    let ssh = &obs[1];
+    assert_eq!(ssh.title, "22/tcp open");
+}
+
+#[test]
+fn subfinder_subdomains_become_host_assets() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(ToolFormat::Subfinder, &lines(&[SUBFINDER_A, SUBFINDER_B]))
+        .unwrap();
+    assert_eq!(out.observations.len(), 2);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+    let api = &obs[0];
+    assert!(api.title.contains("api.example.com"), "{}", api.title);
+    assert_eq!(api.severity, Some(Severity::Info));
+    assert_eq!(api.origin, Actor::Tool);
+    assert!(!api.trusted);
+    assert_eq!(api.vuln_class, None, "recon is not a vulnerability");
+    assert_eq!(
+        asset_value(&p, api.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "api.example.com".into())
+    );
+    assert!(
+        api.detail.as_deref().unwrap().contains("crtsh"),
+        "{:?}",
+        api.detail
+    );
+    assert!(has_asset(&p, AssetKind::Host, "mail.example.com"));
+}
+
+#[test]
+fn kscan_services_become_observations() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(ToolFormat::Kscan, KSCAN.as_bytes())
+        .unwrap();
+    assert_eq!(out.observations.len(), 2);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+
+    let ssh = &obs[0];
+    assert_eq!(ssh.title, "22/tcp ssh");
+    assert_eq!(ssh.severity, Some(Severity::Info));
+    assert_eq!(ssh.origin, Actor::Tool);
+    assert!(!ssh.trusted);
+    assert!(ssh.location.is_none(), "ssh is not a web location");
+    assert!(
+        ssh.detail.as_deref().unwrap().contains("OpenSSH"),
+        "{:?}",
+        ssh.detail
+    );
+    assert_eq!(
+        asset_value(&p, ssh.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.10".into())
+    );
+
+    let https = &obs[1];
+    assert_eq!(https.title, "443/tcp https");
+    assert_eq!(
+        https.location.as_ref().unwrap().as_http().unwrap().url,
+        "https://203.0.113.10/"
+    );
 }
 
 #[test]
