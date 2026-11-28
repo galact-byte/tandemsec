@@ -5,6 +5,7 @@
 //! is untrusted and printed with control characters escaped.
 
 mod agent;
+mod android;
 mod keys;
 mod outbound;
 mod report;
@@ -19,6 +20,7 @@ use std::str::FromStr;
 use std::time::Duration;
 
 use agent::{AgentCmd, agent_cmd};
+use android::{AndroidCmd, android_cmd};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd, unlock};
@@ -200,6 +202,9 @@ enum Command {
     Agent(AgentCmd),
     /// Show the proxy CA certificate and how to trust it
     Ca,
+    /// Rooted Android emulator: trust the proxy CA and set its proxy, or undo it
+    #[command(subcommand)]
+    Android(AndroidCmd),
     /// Open the terminal UI
     Tui,
     /// Serve the local web interface on 127.0.0.1
@@ -653,6 +658,7 @@ where
         } => proxy(&data, &sel, port, seconds, block, insecure, out),
         Command::Outbound(cmd) => outbound_cmd(&data, cmd, env, out),
         Command::Agent(cmd) => agent_cmd(&data, cmd, env, out),
+        Command::Android(cmd) => android_cmd(&data, cmd, out),
         Command::Ca => {
             let ca = LocalCa::load_or_create(&data.join("ca"))?;
             let path = ca.cert_path();

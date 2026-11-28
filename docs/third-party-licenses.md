@@ -29,6 +29,8 @@
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
 | keyring（`v1` 默认特性；经它引入 keyring-core 1.1.0 与各平台存储） | 4.2.0 | MIT OR Apache-2.0 | tandemsec | 把模型服务的 API Key 存进系统凭据存储：Windows 凭据管理器（windows-native-keyring-store 1.1.0）、macOS 钥匙串（apple-native-keyring-store 1.0.3）、Linux Secret Service（zbus-secret-service-keyring-store 1.0.1，纯 Rust 的 zbus 5.19.0，不链接 libdbus） |
 | tree-sitter（经它引入 tree-sitter-language 0.1.7、streaming-iterator 0.1.9；构建期用 cc 编译 C 运行时）/ tree-sitter-java / tree-sitter-python / tree-sitter-javascript | 0.26.13 / 0.23.5 / 0.25.0 / 0.25.0 | MIT（streaming-iterator 为 MIT OR Apache-2.0） | tandem-project | 白盒代码结构提取：列出类与函数、按行定位所在函数取片段；语法的 C 代码在构建时编译进程序，见 ADR 0014 |
+| md-5（关闭默认特性） | 0.11.0 | MIT OR Apache-2.0 | tandem-proxy | 按 OpenSSL `subject_hash_old` 规则算出 Android 系统证书文件名，不用于任何安全判定 |
+| x509-parser（关闭默认特性） | 0.18.1 | MIT OR Apache-2.0 | tandem-proxy | 取出代理 CA 证书的 DER 主题名；本来就经 rcgen 编译进程序 |
 | tauri（`custom-protocol` 特性；经它引入 wry 0.55.1、tao 0.35.3、muda 0.19.3 等）/ tauri-build | 2.11.6 / 2.6.3 | Apache-2.0 OR MIT（tao 为 Apache-2.0） | tandemsec-desktop | 桌面窗口：用系统 WebView 显示本地 Web 界面；构建期生成应用配置与 Windows 图标资源 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。

@@ -19,7 +19,7 @@ use hudsucker::{Proxy, certificate_authority::RcgenAuthority, rustls::crypto::aw
 use tandem_project::{ExchangeSource, Operation, Project, ScopeSnapshot};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
-pub use ca::LocalCa;
+pub use ca::{LocalCa, android_cert_name};
 pub use replay::{ReplayOptions, ReplayRequest, Replayed, replay};
 pub use upstream::UpstreamTls;
 

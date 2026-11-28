@@ -34,5 +34,9 @@ zip.workspace = true
 name = "scan"
 harness = false
 
+[[test]]
+name = "android"
+harness = false
+
 [lints]
 workspace = true

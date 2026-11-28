@@ -27,6 +27,8 @@ bytes = "1"
 sha2 = { version = "0.11", default-features = false }
 time = { version = "0.3", default-features = false, features = ["std", "parsing"] }
 base64 = "0.22"
+md-5 = { version = "0.11", default-features = false }
+x509-parser = { version = "0.18", default-features = false }
 # Already built for rcgen; reused for the redaction mapping (ADR 0009)
 ring = "0.17"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }

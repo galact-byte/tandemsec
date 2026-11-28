@@ -30,6 +30,15 @@ tandemsec proxy -p demo         # 在 127.0.0.1:8899 启动代理，Ctrl+C 停�
 
 把浏览器代理设为 `127.0.0.1:8899`。拦截 HTTPS 需要先信任根证书，Windows 上按 `ca` 输出的命令导入当前用户的受信任根（`certutil -user -addstore Root ...`），用完可按提示删除。
 
+Android 模拟器（需 root，支持 Android 7–13）可以一键把根证书装进系统证书目录并设置全局代理，用完还原：
+
+```sh
+tandemsec android setup --adb "<MuMu 安装目录>/nx_main/adb.exe" --device 127.0.0.1:16416
+tandemsec android restore --adb "<MuMu 安装目录>/nx_main/adb.exe" --device 127.0.0.1:16416
+```
+
+默认代理为 `10.0.2.2:8899`（模拟器访问本机的地址），可用 `--host`、`--port` 修改；`adb` 在 PATH 上时可省略 `--adb`。证书通过临时挂载装入，模拟器重启后自动失效，但全局代理不会随重启清除，测试结束后请执行 `restore`。设置后需重启目标 App 才会生效。
+
 范围外的请求默认照常转发但标记为范围外；加 `--block` 改为直接返回 403。图片、字体、音视频等静态资源只记录元数据，不保存正文。
 
 ```sh

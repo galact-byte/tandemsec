@@ -113,6 +113,18 @@ impl LocalCa {
     }
 }
 
+/// File name Android expects for a CA in its system store:
+/// OpenSSL's `subject_hash_old` (first four bytes of the MD5 of the DER
+/// subject, little-endian) followed by `.0`.
+pub fn android_cert_name(cert_der: &[u8]) -> Result<String, ProxyError> {
+    use md5::{Digest, Md5};
+    let (_, cert) = x509_parser::parse_x509_certificate(cert_der)
+        .map_err(|e| ProxyError::Certificate(e.to_string()))?;
+    let digest = Md5::digest(cert.subject().as_raw());
+    let hash = u32::from_le_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    Ok(format!("{hash:08x}.0"))
+}
+
 fn cert_err(e: hudsucker::rcgen::Error) -> ProxyError {
     ProxyError::Certificate(e.to_string())
 }
