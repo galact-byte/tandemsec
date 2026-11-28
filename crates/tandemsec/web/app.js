@@ -325,6 +325,110 @@ function ask({ title, text, choices, initial }) {
   });
 }
 
+// Modal form built on the fly. Resolves true on submit, false on cancel;
+// the caller keeps references to its own fields and reads them afterwards.
+function formDialog({ title, text, fields, okText, wide }) {
+  const dialog = el("dialog", { class: wide ? "wide" : null });
+  const ok = el("button", { type: "submit", class: "primary", text: okText });
+  const form = el("form", { method: "dialog" },
+    el("h2", { text: title }),
+    text ? el("p", { class: "muted", text }) : null,
+    fields,
+    el("div", { class: "actions" },
+      el("button", { type: "button", class: "secondary", text: "取消", onclick: () => dialog.close() }),
+      ok));
+  dialog.append(form);
+  document.body.append(dialog);
+  return new Promise((resolve) => {
+    form.addEventListener("submit", (e) => { e.preventDefault(); resolve(true); dialog.close(); });
+    dialog.addEventListener("close", () => { dialog.remove(); resolve(false); });
+    dialog.showModal();
+  });
+}
+
+function field(text, control) {
+  return el("label", { class: "field" }, el("span", { text }), control);
+}
+
+function lines(text) {
+  return text.split(/\r?\n/).map((s) => s.trim()).filter(Boolean);
+}
+
+function toolImportText(r) {
+  const parts = [`新增 ${r.observations} 条观察结果`];
+  if (r.attached) parts.push(`其中 ${r.attached} 条并入已有发现`);
+  if (r.assets_created) parts.push(`新建资产 ${r.assets_created} 个`);
+  if (r.skipped) parts.push(`跳过 ${r.skipped} 条无法识别的记录`);
+  return parts.join("，") + "。";
+}
+
+const IMPORT_FORMATS = [
+  ["nuclei", "nuclei（JSONL）"],
+  ["httpx", "httpx（JSONL）"],
+  ["nmap", "nmap（XML）"],
+  ["dddd-next", "dddd-next（JSONL）"],
+  ["har", "HAR（浏览器导出的流量）"],
+];
+
+async function importDialog() {
+  const format = el("select", {}, IMPORT_FORMATS.map(([v, t]) => el("option", { value: v, text: t })));
+  const file = el("input", { type: "file" });
+  const paste = el("textarea", { rows: 6, placeholder: "或直接粘贴工具输出", spellcheck: "false" });
+  const ok = await formDialog({
+    title: "导入工具结果",
+    text: "与命令行 tandemsec import 相同：范围外的目标照样记录，但会标为范围外。",
+    fields: [field("格式", format), field("文件", file), field("内容", paste)],
+    okText: "导入",
+    wide: true,
+  });
+  if (!ok) return false;
+  const content = file.files[0] ? await file.files[0].text() : paste.value;
+  if (!content.trim()) { show("没有选择文件，也没有粘贴内容。", true); return false; }
+  show("正在导入…");
+  const r = await api(projectPath("import"), { format: format.value, content });
+  show(format.value === "har"
+    ? `已导入 ${r.exchanges} 条流量${r.outside_scope ? `，其中 ${r.outside_scope} 条在范围外` : ""}。`
+    : toolImportText(r));
+  return true;
+}
+
+async function scanDialog() {
+  const tool = el("select", {},
+    el("option", { value: "nuclei", text: "nuclei（漏洞模板）" }),
+    el("option", { value: "httpx", text: "httpx（站点探测）" }),
+    el("option", { value: "nmap", text: "nmap（端口扫描）" }));
+  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx 填 http(s) 网址，nmap 填 IP 地址", spellcheck: "false" });
+  const templates = el("textarea", { rows: 2, placeholder: "本机模板文件或目录，每行一个；留空用 nuclei 默认模板", spellcheck: "false" });
+  const ports = el("input", { type: "text", placeholder: "例如 80,443,8000-8100；留空用 nmap 默认端口" });
+  const insecure = el("input", { type: "checkbox" });
+  const templatesField = field("模板", templates);
+  const portsField = field("端口", ports);
+  const sync = () => {
+    templatesField.hidden = tool.value !== "nuclei";
+    portsField.hidden = tool.value !== "nmap";
+  };
+  tool.addEventListener("change", sync);
+  sync();
+  const ok = await formDialog({
+    title: "运行扫描",
+    text: "开始前逐个检查目标是否在授权范围内；nuclei 与 httpx 的请求经拦截代理发出，范围外的请求会被拦下。",
+    fields: [field("工具", tool), field("目标", targets), templatesField, portsField,
+      el("label", { class: "field check" }, insecure, el("span", { text: "接受无效的上游证书" }))],
+    okText: "开始扫描",
+    wide: true,
+  });
+  if (!ok) return false;
+  const list = lines(targets.value);
+  if (!list.length) { show("请至少填写一个目标。", true); return false; }
+  const body = { tool: tool.value, targets: list, insecure: insecure.checked };
+  if (tool.value === "nuclei" && lines(templates.value).length) body.templates = lines(templates.value);
+  if (tool.value === "nmap" && ports.value.trim()) body.ports = ports.value.trim();
+  show(`正在用 ${tool.value} 扫描 ${list.length} 个目标，完成前请不要关闭页面…`);
+  const r = await api(projectPath("scan"), body);
+  show(`扫描完成：${toolImportText(r)}`);
+  return true;
+}
+
 const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 
 const OPEN_FINDING = ["triage", "pending_review", "pending_retest"];
@@ -385,12 +489,14 @@ const views = {
   async observations(root) {
     const all = el("input", { type: "checkbox", id: "obs-all" });
     const promote = el("button", { class: "primary", type: "button", disabled: true, text: "把选中项转为发现" });
+    const importButton = el("button", { class: "secondary", type: "button", text: "导入结果" });
+    const scanButton = el("button", { class: "secondary", type: "button", text: "运行扫描" });
     let list = el("div", { class: "pane list" });
     let cards = el("div");
     const detail = detailPane("选择一条观察结果进行查看。");
     const picked = new Set();
     root.append(heading("观察结果", "来自工具和 AI 助手的线索，只有人工才能把它们转为发现。",
-      el("label", {}, all, " 显示已处理的"), promote),
+      el("label", {}, all, " 显示已处理的"), importButton, scanButton, promote),
     cards, el("div", { class: "split" }, list, detail));
 
     const load = async () => {
@@ -424,6 +530,15 @@ const views = {
         refreshCounts();
       } catch (e) { show(e.message, true); }
     });
+    for (const [button, run] of [[importButton, importDialog], [scanButton, scanDialog]]) {
+      button.addEventListener("click", async () => {
+        importButton.disabled = scanButton.disabled = true;
+        try {
+          if (await run()) { await load(); refreshCounts(); }
+        } catch (e) { show(e.message, true); }
+        finally { importButton.disabled = scanButton.disabled = false; }
+      });
+    }
     all.addEventListener("change", () => load().catch((e) => show(e.message, true)));
     await load();
   },

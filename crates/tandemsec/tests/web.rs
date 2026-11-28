@@ -4,7 +4,7 @@ use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
 
 use common::{HAR, NUCLEI_LOG4J, TempData};
-use serde_json::Value;
+use serde_json::{Value, json};
 use tandem_project::{FindingStatus, ObservationStatus};
 use tandemsec::web::{WebServer, new_token};
 
@@ -624,6 +624,64 @@ fn replays_inside_the_scope() {
         .json();
     assert_eq!(detail["response_body"]["text"], "pong");
     assert_eq!(detail["source"], "replay");
+}
+
+#[test]
+fn imports_tool_output_and_har_from_the_page() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    let web = Web::start(data);
+    let pid = web.project_id();
+    let path = format!("/api/projects/{pid}/import");
+
+    let nuclei = json!({ "format": "nuclei", "content": NUCLEI_LOG4J }).to_string();
+    let reply = web.post(&path, &nuclei);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["observations"], 1, "{}", reply.body);
+    let list = web.get(&format!("/api/projects/{pid}/observations")).json();
+    assert_eq!(list[0]["origin_detail"], "nuclei", "{list}");
+
+    // Scanner output is far larger than a command; it has its own limit.
+    let padded = format!("{NUCLEI_LOG4J}\n{}", "\n".repeat(100_000));
+    let har = json!({ "format": "har", "content": HAR }).to_string();
+    let reply = web.post(&path, &har);
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    assert_eq!(reply.json()["exchanges"], 2, "{}", reply.body);
+    // No scope rules yet, so default-deny puts both outside.
+    assert_eq!(reply.json()["outside_scope"], 2, "{}", reply.body);
+    let big = json!({ "format": "nuclei", "content": padded }).to_string();
+    assert!(big.len() > 64 * 1024);
+    assert_eq!(web.post(&path, &big).status, 200);
+
+    let unknown = json!({ "format": "burp", "content": "x" }).to_string();
+    assert_eq!(web.post(&path, &unknown).status, 400);
+    let broken = json!({ "format": "nuclei", "content": "{oops" }).to_string();
+    assert_eq!(web.post(&path, &broken).status, 400);
+    assert_eq!(web.get(&path).status, 405);
+}
+
+#[test]
+fn imports_refuse_archived_projects() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    data.ok(&["project", "archive", "-p", "t", "--reason", "closed"]);
+    let web = Web::start(data);
+    let pid = web.project_id();
+    let body = json!({ "format": "nuclei", "content": NUCLEI_LOG4J }).to_string();
+    let reply = web.post(&format!("/api/projects/{pid}/import"), &body);
+    assert_eq!(reply.status, 409, "{}", reply.body);
+}
+
+#[test]
+fn scans_need_a_known_tool_and_targets() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t"]);
+    let web = Web::start(data);
+    let path = format!("/api/projects/{}/scan", web.project_id());
+    let unknown = json!({ "tool": "sqlmap", "targets": ["http://127.0.0.1/"] }).to_string();
+    assert_eq!(web.post(&path, &unknown).status, 400);
+    let empty = json!({ "tool": "nuclei", "targets": [] }).to_string();
+    assert_eq!(web.post(&path, &empty).status, 400);
 }
 
 #[test]

@@ -213,6 +213,10 @@ enum Command {
         /// Print the link without opening a browser
         #[arg(long)]
         no_open: bool,
+        /// Directory holding nuclei, httpx and nmap for scans started from
+        /// the page [default: PATH]
+        #[arg(long)]
+        scanner_dir: Option<PathBuf>,
     },
 }
 
@@ -669,7 +673,8 @@ where
             port,
             seconds,
             no_open,
-        } => web_cmd(&data, port, seconds, no_open, out),
+            scanner_dir,
+        } => web_cmd(&data, port, seconds, no_open, scanner_dir, out),
     }
 }
 
@@ -678,11 +683,22 @@ fn web_cmd(
     port: u16,
     seconds: Option<u64>,
     no_open: bool,
+    scanner_dir: Option<PathBuf>,
     out: &mut dyn Write,
 ) -> Result<()> {
     Workspace::open(data)?;
+    if let Some(dir) = &scanner_dir
+        && !dir.is_dir()
+    {
+        return Err(format!("--scanner-dir {} is not a directory", dir.display()).into());
+    }
     let listener = TcpListener::bind(("127.0.0.1", port))?;
-    let server = web::WebServer::start(listener, data.to_owned(), web::new_token())?;
+    let server = web::WebServer::start_with_scanners(
+        listener,
+        data.to_owned(),
+        web::new_token(),
+        scanner_dir,
+    )?;
     let url = server.url();
     writeln!(out, "web interface: {url}")?;
     writeln!(
@@ -1172,7 +1188,7 @@ fn report_sarif_import(imported: &SarifImport, out: &mut dyn Write) -> Result<()
 }
 
 /// The first `name` executable in PATH (with the `.exe` suffix on Windows).
-fn find_on_path(name: &str) -> Option<PathBuf> {
+pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
     let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
     std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|dir| dir.join(&file))
@@ -1734,35 +1750,46 @@ fn proxy(
 fn run_scan(
     data: &Path,
     sel: &Sel,
-    mut scan: ToolScan,
+    scan: ToolScan,
     insecure: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let mut project = open(data, &sel.project)?;
-    if !scan.tool.uses_proxy() {
-        return report_tool_import(&project.scan_tool(&scan)?, out);
-    }
+    let project = open(data, &sel.project)?;
     let recorder = open(data, &sel.project)?;
+    let imported =
+        runtime()?.block_on(scan_through_proxy(data, project, recorder, scan, insecure))?;
+    report_tool_import(&imported, out)
+}
+
+/// The scan itself, shared by the CLI and the web interface. `recorder` is a
+/// second handle on the same project for the proxy to store traffic with.
+pub(crate) async fn scan_through_proxy(
+    data: &Path,
+    mut project: Project,
+    recorder: Project,
+    mut scan: ToolScan,
+    insecure: bool,
+) -> Result<ToolImport> {
+    if !scan.tool.uses_proxy() {
+        return Ok(tokio::task::spawn_blocking(move || project.scan_tool(&scan)).await??);
+    }
     let ca = LocalCa::load_or_create(&data.join("ca"))?;
     let listener = TcpListener::bind(("127.0.0.1", 0))?;
-    let imported = runtime()?.block_on(async {
-        let proxy = tandem_proxy::start(ProxyConfig {
-            listener,
-            project: recorder,
-            ca,
-            client: Client::Tool(scan.tool.name().to_owned()),
-            out_of_scope: OutOfScope::Block,
-            upstream_tls: upstream(insecure),
-            max_body_bytes: MAX_BODY_BYTES,
-        })
-        .await?;
-        scan.proxy = Some(format!("http://{}", proxy.addr()));
-        let ran = tokio::task::spawn_blocking(move || project.scan_tool(&scan)).await;
-        // Shutting down first lets the recorder store the last exchanges.
-        proxy.shutdown().await;
-        Ok::<_, Error>(ran??)
-    })?;
-    report_tool_import(&imported, out)
+    let proxy = tandem_proxy::start(ProxyConfig {
+        listener,
+        project: recorder,
+        ca,
+        client: Client::Tool(scan.tool.name().to_owned()),
+        out_of_scope: OutOfScope::Block,
+        upstream_tls: upstream(insecure),
+        max_body_bytes: MAX_BODY_BYTES,
+    })
+    .await?;
+    scan.proxy = Some(format!("http://{}", proxy.addr()));
+    let ran = tokio::task::spawn_blocking(move || project.scan_tool(&scan)).await;
+    // Shutting down first lets the recorder store the last exchanges.
+    proxy.shutdown().await;
+    Ok(ran??)
 }
 
 /// Escapes control characters so target content cannot drive the terminal.

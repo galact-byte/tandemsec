@@ -27,16 +27,19 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use tandem_project::{
     Actor, AuditStatus, BodyRef, Error as ProjectError, Evidence, Exchange, ExchangeFilter,
-    Finding, FindingStatus, Location, Observation, ObservationStatus, Project, Workspace,
+    Finding, FindingStatus, Location, Observation, ObservationStatus, Project, ScanTool,
+    ToolFormat, ToolImport, ToolScan, Workspace,
 };
 use tandem_proxy::{ProxyError, ReplayOptions, ReplayRequest};
 use tokio::sync::oneshot;
 
-use crate::{MAX_BODY_BYTES, operations, upstream};
+use crate::{MAX_BODY_BYTES, find_on_path, operations, scan_through_proxy, upstream};
 
 const COOKIE: &str = "tandemsec";
 /// Request bodies are small JSON commands; nothing legitimate comes close.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
+/// Pasted or uploaded scanner output and HAR files are much larger.
+const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EXCHANGES: u32 = 500;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
 const CSP: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
@@ -65,6 +68,17 @@ pub struct WebServer {
 impl WebServer {
     /// Serves `data` on `listener`, which must be bound to a loopback address.
     pub fn start(listener: TcpListener, data: PathBuf, token: String) -> io::Result<Self> {
+        Self::start_with_scanners(listener, data, token, None)
+    }
+
+    /// Like [`WebServer::start`]; scans take the scanner executables from
+    /// `scanner_dir` first, then from `PATH`. The page never names a binary.
+    pub fn start_with_scanners(
+        listener: TcpListener,
+        data: PathBuf,
+        token: String,
+        scanner_dir: Option<PathBuf>,
+    ) -> io::Result<Self> {
         let addr = listener.local_addr()?;
         if !addr.ip().is_loopback() {
             return Err(io::Error::new(
@@ -90,6 +104,7 @@ impl WebServer {
             data,
             token: token.clone(),
             port: addr.port(),
+            scanner_dir,
         };
         let thread = std::thread::Builder::new()
             .name("tandemsec-web".to_owned())
@@ -145,6 +160,7 @@ struct Ctx {
     data: PathBuf,
     token: String,
     port: u16,
+    scanner_dir: Option<PathBuf>,
 }
 
 /// One thread, one current-thread runtime: project handles are not shared
@@ -203,14 +219,18 @@ impl Fail {
 impl From<ProjectError> for Fail {
     fn from(e: ProjectError) -> Self {
         let status = match &e {
-            ProjectError::InvalidValue { .. } | ProjectError::InvalidProjectId(_) => {
-                StatusCode::BAD_REQUEST
-            }
+            ProjectError::InvalidValue { .. }
+            | ProjectError::InvalidProjectId(_)
+            | ProjectError::InvalidHar(_)
+            | ProjectError::InvalidToolOutput { .. } => StatusCode::BAD_REQUEST,
             ProjectError::ProjectNotFound(_) | ProjectError::NotFound { .. } => {
                 StatusCode::NOT_FOUND
             }
             ProjectError::Archived => StatusCode::CONFLICT,
-            ProjectError::NotPermitted { .. } => StatusCode::FORBIDDEN,
+            ProjectError::NotPermitted { .. } | ProjectError::OutOfScope { .. } => {
+                StatusCode::FORBIDDEN
+            }
+            ProjectError::ToolFailed { .. } => StatusCode::BAD_GATEWAY,
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         };
         Self::new(status, e.to_string())
@@ -316,6 +336,14 @@ async fn project_route(
             open()?.set_finding_status(&id, status, Actor::Human, text(&body, "reason")?)?;
             Ok(json_response(&json!({ "ok": true })))
         }
+        ["import"] => {
+            let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
+            import(&mut open()?, &body)
+        }
+        ["scan"] => {
+            let body = read_json(req).await?;
+            scan(ctx, pid, &body).await
+        }
         ["rules"] => get_only(&method, || rules(&open()?)),
         ["assets"] => get_only(&method, || assets(&open()?)),
         ["audit"] => get_only(&method, || audit(&open()?)),
@@ -390,6 +418,10 @@ fn start_link(ctx: &Ctx, token: &str) -> Reply {
 /// send `application/json` without a preflight, and the page's fetch always
 /// carries its own `Origin`.
 async fn read_json(req: Request<Incoming>) -> std::result::Result<Value, Fail> {
+    read_json_up_to(req, MAX_REQUEST_BYTES).await
+}
+
+async fn read_json_up_to(req: Request<Incoming>, limit: usize) -> std::result::Result<Value, Fail> {
     if req.method() != Method::POST {
         return Err(Fail::new(StatusCode::METHOD_NOT_ALLOWED, "use POST"));
     }
@@ -420,7 +452,7 @@ async fn read_json(req: Request<Incoming>) -> std::result::Result<Value, Fail> {
             "cross-origin request refused",
         ));
     }
-    let bytes = read_body(req.into_body()).await?;
+    let bytes = read_body(req.into_body(), limit).await?;
     let value: Value = serde_json::from_slice(&bytes)
         .map_err(|e| Fail::new(StatusCode::BAD_REQUEST, format!("invalid JSON: {e}")))?;
     if !value.is_object() {
@@ -429,10 +461,10 @@ async fn read_json(req: Request<Incoming>) -> std::result::Result<Value, Fail> {
     Ok(value)
 }
 
-/// Collects at most [`MAX_REQUEST_BYTES`]. A somewhat larger body is still
-/// read to the end and dropped, so the client gets the 413 instead of a
-/// connection reset; a much larger one is cut off.
-async fn read_body(mut body: Incoming) -> std::result::Result<Vec<u8>, Fail> {
+/// Collects at most `limit` bytes. A somewhat larger body is still read to
+/// the end and dropped, so the client gets the 413 instead of a connection
+/// reset; a much larger one is cut off.
+async fn read_body(mut body: Incoming, limit: usize) -> std::result::Result<Vec<u8>, Fail> {
     let mut bytes = Vec::new();
     let mut seen = 0usize;
     while let Some(frame) = body.frame().await {
@@ -441,14 +473,14 @@ async fn read_body(mut body: Incoming) -> std::result::Result<Vec<u8>, Fail> {
             continue;
         };
         seen += data.len();
-        if seen > MAX_REQUEST_BYTES * 16 {
+        if seen > limit + MAX_REQUEST_BYTES * 16 {
             break;
         }
-        if seen <= MAX_REQUEST_BYTES {
+        if seen <= limit {
             bytes.extend_from_slice(&data);
         }
     }
-    if seen > MAX_REQUEST_BYTES {
+    if seen > limit {
         return Err(Fail::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             "request body too large",
@@ -644,6 +676,129 @@ async fn replay(project: &mut Project, id: &str) -> Reply {
         "status": replayed.status,
         "error": replayed.error,
     })))
+}
+
+/// `{"format": "har" | "nuclei" | "httpx" | "nmap" | "dddd-next",
+/// "content": "..."}`, the same imports as `tandemsec import`.
+fn import(project: &mut Project, body: &Value) -> Reply {
+    let content = text(body, "content")?.as_bytes();
+    let format = match text(body, "format")? {
+        "har" => {
+            let recorded = project.import_har(content, MAX_BODY_BYTES)?;
+            let outside = recorded
+                .iter()
+                .filter(|r| r.in_scope == Some(false))
+                .count();
+            return Ok(json_response(&json!({
+                "exchanges": recorded.len(),
+                "outside_scope": outside,
+            })));
+        }
+        "nuclei" => ToolFormat::Nuclei,
+        "httpx" => ToolFormat::Httpx,
+        "nmap" => ToolFormat::Nmap,
+        "dddd-next" => ToolFormat::DdddNext,
+        other => {
+            return Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                format!("unknown import format `{other}`"),
+            ));
+        }
+    };
+    Ok(tool_import_reply(
+        &project.import_tool_output(format, content)?,
+    ))
+}
+
+fn tool_import_reply(imported: &ToolImport) -> Response<Full<Bytes>> {
+    let attached = imported
+        .observations
+        .iter()
+        .filter(|o| o.finding_id.is_some())
+        .count();
+    json_response(&json!({
+        "observations": imported.observations.len(),
+        "attached": attached,
+        "assets_created": imported.assets_created,
+        "skipped": imported.skipped,
+    }))
+}
+
+/// `{"tool": "nuclei" | "httpx" | "nmap", "targets": [...], "templates"?:
+/// [...], "ports"?: "...", "insecure"?: bool}`, run as `tandemsec scan` does:
+/// the scope is checked before the tool starts and HTTP scanners go through a
+/// proxy that blocks anything else.
+async fn scan(ctx: &Ctx, pid: &str, body: &Value) -> Reply {
+    let tool = match text(body, "tool")? {
+        "nuclei" => ScanTool::Nuclei,
+        "httpx" => ScanTool::Httpx,
+        "nmap" => ScanTool::Nmap,
+        other => {
+            return Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                format!("unknown scanner `{other}`"),
+            ));
+        }
+    };
+    let targets = string_list(body, "targets")?;
+    if targets.is_empty() {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "no targets"));
+    }
+    let templates = match body.get("templates") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(_) => string_list(body, "templates")?
+            .into_iter()
+            .map(PathBuf::from)
+            .collect(),
+    };
+    let ports = match body.get("ports") {
+        None | Some(Value::Null) => None,
+        Some(_) => Some(text(body, "ports")?.to_owned()),
+    };
+    let insecure = body["insecure"].as_bool().unwrap_or(false);
+    let binary = scanner(ctx, tool.name())?;
+    let scan = ToolScan {
+        tool,
+        binary,
+        targets,
+        proxy: None,
+        templates,
+        ports,
+    };
+    let project = open_project(ctx, pid)?;
+    let recorder = open_project(ctx, pid)?;
+    let imported = scan_through_proxy(&ctx.data, project, recorder, scan, insecure)
+        .await
+        .map_err(scan_fail)?;
+    Ok(tool_import_reply(&imported))
+}
+
+fn scan_fail(e: crate::Error) -> Fail {
+    match e.downcast::<ProjectError>() {
+        Ok(e) => Fail::from(*e),
+        Err(e) => match e.downcast::<ProxyError>() {
+            Ok(e) => proxy_fail(*e),
+            Err(e) => Fail::new(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    }
+}
+
+/// The page never names an executable: `--scanner-dir` first, then `PATH`.
+fn scanner(ctx: &Ctx, name: &str) -> std::result::Result<PathBuf, Fail> {
+    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
+    ctx.scanner_dir
+        .as_deref()
+        .map(|dir| dir.join(&file))
+        .filter(|path| path.is_file())
+        .or_else(|| find_on_path(name))
+        .ok_or_else(|| {
+            Fail::new(
+                StatusCode::BAD_REQUEST,
+                format!(
+                    "{name} not found; put it on PATH or start `tandemsec web --scanner-dir <dir>`"
+                ),
+            )
+        })
 }
 
 fn proxy_fail(e: ProxyError) -> Fail {

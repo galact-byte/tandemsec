@@ -14,6 +14,7 @@ use std::path::Path;
 use common::{TempData, serve_once};
 use serde_json::{Value, json};
 use tandem_project::{Actor, ExchangeFilter, ExchangeSource};
+use tandemsec::web::{WebServer, new_token};
 
 const OUTSIDE: &str = "http://127.0.0.2:9/outside";
 const PASSIVE_ONLY: &str = "http://localhost:9/passive-only";
@@ -23,7 +24,7 @@ fn main() {
     if exe.file_stem().unwrap() == "nuclei" {
         fake_nuclei(&exe);
     }
-    let tests: [(&str, fn()); 3] = [
+    let tests: [(&str, fn()); 6] = [
         (
             "nuclei_traffic_goes_through_a_blocking_tool_proxy",
             nuclei_traffic_goes_through_a_blocking_tool_proxy,
@@ -35,6 +36,18 @@ fn main() {
         (
             "missing_scanners_are_reported",
             missing_scanners_are_reported,
+        ),
+        (
+            "the_web_page_scans_through_the_same_proxy",
+            the_web_page_scans_through_the_same_proxy,
+        ),
+        (
+            "the_web_page_cannot_scan_outside_the_scope",
+            the_web_page_cannot_scan_outside_the_scope,
+        ),
+        (
+            "the_web_page_runs_only_the_named_scanner",
+            the_web_page_runs_only_the_named_scanner,
         ),
     ];
     for (name, test) in tests {
@@ -178,4 +191,101 @@ fn missing_scanners_are_reported() {
         ])
         .unwrap_err();
     assert!(err.contains("scanner binary"), "{err}");
+}
+
+/// The web interface with `nuclei` taken from the stand-in's directory.
+fn web(data: &TempData, nuclei: &str) -> WebServer {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let dir = Path::new(nuclei).parent().unwrap().to_owned();
+    WebServer::start_with_scanners(listener, data.path().to_owned(), new_token(), Some(dir))
+        .unwrap()
+}
+
+/// POSTs JSON as the page does; returns the status and the body.
+fn post(server: &WebServer, path: &str, body: &str) -> (u16, Value) {
+    let host = server.addr().to_string();
+    let token = server.url().rsplit_once("token=").unwrap().1.to_owned();
+    let mut stream = TcpStream::connect(server.addr()).unwrap();
+    write!(
+        stream,
+        "POST {path} HTTP/1.1\r\nHost: {host}\r\nCookie: tandemsec={token}\r\nOrigin: http://{host}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .unwrap();
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).unwrap();
+    let (head, body) = reply.split_once("\r\n\r\n").unwrap();
+    let status = head.split(' ').nth(1).unwrap().parse().unwrap();
+    (status, serde_json::from_str(body).unwrap_or(Value::Null))
+}
+
+fn the_web_page_scans_through_the_same_proxy() {
+    let data = TempData::new();
+    lab(&data);
+    let nuclei = install_nuclei(&data);
+    let (addr, server) = serve_once("text/html", "<h1>admin</h1>".to_owned());
+    let target = format!("http://{addr}/admin");
+    let web = web(&data, &nuclei);
+    let pid = data.project().id().to_owned();
+
+    let body = json!({ "tool": "nuclei", "targets": [target] }).to_string();
+    let (status, reply) = post(&web, &format!("/api/projects/{pid}/scan"), &body);
+    assert_eq!(status, 200, "{reply}");
+    assert_eq!(reply["observations"], 1, "{reply}");
+
+    let log: Value = serde_json::from_slice(
+        &std::fs::read(Path::new(&nuclei).with_file_name("nuclei.log")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(log["statuses"], json!([200, 403, 403]), "{log}");
+    assert!(server.join().unwrap().starts_with("GET /admin "));
+    web.shutdown();
+
+    let traffic = data
+        .project()
+        .exchanges(&ExchangeFilter::default())
+        .unwrap();
+    assert_eq!(traffic.len(), 3, "{traffic:?}");
+    for e in &traffic {
+        assert_eq!(e.source, ExchangeSource::Tool, "{e:?}");
+        assert_eq!(e.origin_detail.as_deref(), Some("nuclei"), "{e:?}");
+    }
+}
+
+fn the_web_page_cannot_scan_outside_the_scope() {
+    let data = TempData::new();
+    lab(&data);
+    let nuclei = install_nuclei(&data);
+    let web = web(&data, &nuclei);
+    let pid = data.project().id().to_owned();
+    for target in [OUTSIDE, PASSIVE_ONLY] {
+        let body = json!({ "tool": "nuclei", "targets": [target] }).to_string();
+        let (status, reply) = post(&web, &format!("/api/projects/{pid}/scan"), &body);
+        assert_eq!(status, 403, "{reply}");
+        assert!(
+            reply["error"].as_str().unwrap().contains("out of scope"),
+            "{reply}"
+        );
+    }
+    web.shutdown();
+    assert!(!Path::new(&nuclei).with_file_name("nuclei.log").exists());
+}
+
+fn the_web_page_runs_only_the_named_scanner() {
+    let data = TempData::new();
+    lab(&data);
+    let nuclei = install_nuclei(&data);
+    let web = web(&data, &nuclei);
+    let pid = data.project().id().to_owned();
+    let body = json!({ "tool": "httpx", "targets": ["http://127.0.0.1:9/"] }).to_string();
+    let (status, reply) = post(&web, &format!("/api/projects/{pid}/scan"), &body);
+    web.shutdown();
+    // Whatever `httpx` PATH holds (often Python's unrelated CLI of the same
+    // name), it is never the nuclei sitting in the scanner directory.
+    assert_ne!(status, 200, "{reply}");
+    assert!(
+        reply["error"].as_str().unwrap().contains("httpx"),
+        "{reply}"
+    );
+    assert!(!Path::new(&nuclei).with_file_name("nuclei.log").exists());
 }
