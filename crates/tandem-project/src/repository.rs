@@ -337,7 +337,7 @@ pub(crate) fn prepare_code_location(
 
 /// Relative, `/`-separated, without `.` segments; anything that could leave
 /// the snapshot (absolute paths, drive letters, `..`) is rejected.
-fn normalize_file_path(input: &str) -> Result<String> {
+pub(crate) fn normalize_file_path(input: &str) -> Result<String> {
     let unified = input.trim().replace('\\', "/");
     let bad = |reason| invalid("file path", input, reason);
     if unified.starts_with('/') || unified.as_bytes().get(1) == Some(&b':') {

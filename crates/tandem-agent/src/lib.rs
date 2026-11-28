@@ -12,6 +12,7 @@ mod context;
 mod reply;
 
 pub use context::{
-    Context, ExchangeSummary, MAX_CHECKED_URLS, PastProposal, PastTurn, ScopeRule, UrlCheck,
+    CodeExcerpt, Context, ExchangeSummary, MAX_CHECKED_URLS, MAX_CODE_EXCERPTS, PastProposal,
+    PastTurn, ScopeRule, UrlCheck,
 };
-pub use reply::{ParsedReply, parse_reply};
+pub use reply::{CodeRequest, MAX_CODE_REQUESTS, ParsedReply, parse_reply};

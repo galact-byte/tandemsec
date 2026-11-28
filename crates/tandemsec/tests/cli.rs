@@ -481,6 +481,57 @@ fn repositories_are_imported_as_snapshots_and_listed() {
 }
 
 #[test]
+fn code_outlines_and_snippets_are_read_from_a_snapshot() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Login.java"),
+        "class Login {\n    void q(String u) {\n        run(u);\n    }\n}\n",
+    )
+    .unwrap();
+    std::fs::write(src.join("notes.txt"), "plain\ntext\n").unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap()[0].id.clone();
+
+    let out = data.ok(&["repo", "outline", "-p", "t", &repo]);
+    assert!(out.contains("class  Login  src/Login.java:1-5"), "{out}");
+    assert!(out.contains("method Login.q  src/Login.java:2-4"), "{out}");
+    assert!(out.contains("1 file(s), 2 symbol(s)"), "{out}");
+    let one = data.ok(&[
+        "repo",
+        "outline",
+        "-p",
+        "t",
+        &repo,
+        "--file",
+        "src/Login.java",
+    ]);
+    assert_eq!(one, out);
+
+    let out = data.ok(&["repo", "snippet", "-p", "t", &repo, "src/Login.java", "3"]);
+    assert!(
+        out.starts_with("src/Login.java:2-4 (method Login.q)\n"),
+        "{out}"
+    );
+    assert!(out.contains("   3 |         run(u);"), "{out}");
+    assert!(!out.contains("class Login"), "{out}");
+
+    let out = data.ok(&["repo", "snippet", "-p", "t", &repo, "notes.txt", "1"]);
+    assert!(out.starts_with("notes.txt:1-2\n"), "{out}");
+
+    let err = data
+        .run(&["repo", "snippet", "-p", "t", &repo, "../outside.txt", "1"])
+        .unwrap_err();
+    assert!(!err.is_empty());
+    let err = data
+        .run(&["repo", "snippet", "-p", "t", &repo, "notes.txt", "9"])
+        .unwrap_err();
+    assert!(err.contains("line"), "{err}");
+}
+
+#[test]
 fn sarif_results_are_imported_against_a_repository() {
     let data = TempData::new();
     data.ok(&["project", "new", "t", "--scenario", "whitebox"]);

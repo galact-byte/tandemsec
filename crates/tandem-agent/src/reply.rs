@@ -6,12 +6,26 @@ use tandem_project::{
     ProposedRequest, Severity,
 };
 
+/// Code requests read from one reply; the person sees them as suggestions.
+pub const MAX_CODE_REQUESTS: usize = 5;
+
 /// What a reply proposes, plus a note for every entry that was left out.
 #[derive(Debug, Default)]
 pub struct ParsedReply {
     pub requests: Vec<NewProposal>,
     pub observations: Vec<NewObservation>,
+    pub code: Vec<CodeRequest>,
     pub dropped: Vec<String>,
+}
+
+/// Source the model asks to see next. Nothing is read or sent until the
+/// person attaches it to a later turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodeRequest {
+    pub repository: String,
+    pub file_path: String,
+    pub line: u32,
+    pub why: Option<String>,
 }
 
 /// Parses the last fenced ```json block of `reply`. A reply without one
@@ -52,7 +66,37 @@ pub fn parse_reply(reply: &str) -> ParsedReply {
             Err(why) => parsed.dropped.push(format!("observation {i}: {why}")),
         }
     }
+    for (i, entry) in entries(&root, "code", &mut parsed.dropped) {
+        match code(entry) {
+            Ok(_) if parsed.code.len() >= MAX_CODE_REQUESTS => parsed.dropped.push(format!(
+                "code {i}: more than {MAX_CODE_REQUESTS} in one reply"
+            )),
+            Ok(c) => parsed.code.push(c),
+            Err(why) => parsed.dropped.push(format!("code {i}: {why}")),
+        }
+    }
     parsed
+}
+
+fn code(entry: &Value) -> Checked<CodeRequest> {
+    let obj = entry.as_object().ok_or("not an object")?;
+    let repository = text(obj, "repository")?.ok_or("no repository")?;
+    let file_path = text(obj, "file")?.ok_or("no file")?;
+    let line = match obj.get("line") {
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| *n > 0)
+            .ok_or_else(|| format!("line {n} is not a line number"))?,
+        None | Some(Value::Null) => return Err("no line".into()),
+        Some(_) => return Err("line is not a number".into()),
+    };
+    Ok(CodeRequest {
+        repository,
+        file_path,
+        line,
+        why: text(obj, "why")?,
+    })
 }
 
 fn last_json_block(reply: &str) -> Option<&str> {

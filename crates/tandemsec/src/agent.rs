@@ -10,7 +10,8 @@ use std::path::Path;
 
 use clap::Subcommand;
 use tandem_agent::{
-    Context, ExchangeSummary, PastProposal, PastTurn, ScopeRule, UrlCheck, parse_reply,
+    CodeExcerpt, Context, ExchangeSummary, MAX_CODE_EXCERPTS, PastProposal, PastTurn, ScopeRule,
+    UrlCheck, parse_reply,
 };
 use tandem_project::{
     Actor, AgentProposal, AutonomyLevel, NewAgentTurn, Operation, Project, ProposalOutcome,
@@ -19,7 +20,9 @@ use tandem_project::{
 use tandem_proxy::{ProxyError, ReplayRequest};
 
 use crate::outbound::{ask_model, write_answer_head};
-use crate::{Env, Result, Sel, clean, format_ms, local_offset, open, operations, send_replay};
+use crate::{
+    Env, Result, Sel, clean, format_ms, local_offset, open, operations, qualified_name, send_replay,
+};
 
 /// Characters of the first question kept as the session title.
 const TITLE_CHARS: usize = 80;
@@ -41,6 +44,10 @@ pub(crate) enum AgentCmd {
         /// Recorded exchange to show the model (repeatable)
         #[arg(long = "exchange", value_name = "ID")]
         exchanges: Vec<String>,
+        /// Source to show the model: the function holding the line
+        /// (repeatable)
+        #[arg(long = "code", value_name = "REPO:FILE:LINE")]
+        code: Vec<String>,
         /// Approve the release when the outbound level requires it
         #[arg(long, value_name = "REASON")]
         approve: Option<String>,
@@ -94,6 +101,7 @@ pub(crate) fn agent_cmd(
             model,
             session,
             exchanges,
+            code,
             approve,
             question,
         } => {
@@ -103,6 +111,7 @@ pub(crate) fn agent_cmd(
                 model,
                 session,
                 exchanges,
+                code,
                 approve,
                 question,
             };
@@ -149,6 +158,7 @@ struct Turn {
     model: String,
     session: Option<String>,
     exchanges: Vec<String>,
+    code: Vec<String>,
     approve: Option<String>,
     question: String,
 }
@@ -176,6 +186,7 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
             None => Vec::new(),
         },
         checked: Vec::new(),
+        code: excerpts(project, &turn.code)?,
     };
     context.checked = check_urls(project, &context.mentioned_urls())?;
     let answer = ask_model(
@@ -222,8 +233,31 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
     for id in &recorded.observations {
         writeln!(out, "observation {id}")?;
     }
+    for c in &parsed.code {
+        write!(
+            out,
+            "code        {} {}:{}",
+            clean(&c.repository),
+            clean(&c.file_path),
+            c.line
+        )?;
+        if let Some(why) = &c.why {
+            write!(out, " ({})", clean(why))?;
+        }
+        writeln!(out)?;
+    }
     for dropped in &parsed.dropped {
         writeln!(out, "ignored     {}", clean(dropped))?;
+    }
+    if let Some(c) = parsed.code.first() {
+        writeln!(
+            out,
+            "
+the model asks for more code; to send it, ask again with e.g. `--code {}:{}:{}`",
+            clean(&c.repository),
+            clean(&c.file_path),
+            c.line
+        )?;
     }
     if !recorded.proposals.is_empty() {
         writeln!(
@@ -255,6 +289,39 @@ fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
         });
     }
     Ok(checked)
+}
+
+/// The functions holding each `REPO:FILE:LINE`, read from the snapshots
+/// before anything is released.
+fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>> {
+    if selections.len() > MAX_CODE_EXCERPTS {
+        return Err(format!("at most {MAX_CODE_EXCERPTS} --code excerpts per turn").into());
+    }
+    let mut excerpts = Vec::new();
+    for selection in selections {
+        let parts = selection
+            .split_once(':')
+            .and_then(|(repo, rest)| Some((repo, rest.rsplit_once(':')?)));
+        let Some((repo, (file, line))) = parts else {
+            return Err(format!("--code {}: expected REPO:FILE:LINE", clean(selection)).into());
+        };
+        let Ok(line) = line.parse::<u32>() else {
+            return Err(format!("--code {}: the line is not a number", clean(selection)).into());
+        };
+        let snippet = project.code_snippet(repo, file, line)?;
+        excerpts.push(CodeExcerpt {
+            repository: snippet.repository_id,
+            file_path: snippet.file_path,
+            start_line: snippet.start_line,
+            end_line: snippet.end_line,
+            symbol: snippet
+                .symbol
+                .map(|s| format!("{} {}", s.kind, qualified_name(&s))),
+            text: snippet.text,
+            truncated: snippet.truncated,
+        });
+    }
+    Ok(excerpts)
 }
 
 /// Active rules, as the model is told the scope.

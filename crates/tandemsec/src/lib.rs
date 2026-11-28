@@ -24,11 +24,11 @@ pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd, unlock};
 use report::{ReportCmd, report_cmd};
 use tandem_project::{
-    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
-    FindingField, FindingStatus, GitleaksScan, HttpLocation, Location, NewAsset, NewEvidence,
-    NewObservation, NewProject, NewRepository, NewRule, ObservationStatus, OpengrepScan, Operation,
-    Operations, Project, RuleEffect, SarifImport, Scenario, Severity, TargetKind, ToolFormat,
-    ToolImport, Workspace,
+    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSymbol, Exchange, ExchangeFilter,
+    FieldWrite, FindingField, FindingStatus, GitleaksScan, HttpLocation, Location, NewAsset,
+    NewEvidence, NewObservation, NewProject, NewRepository, NewRule, ObservationStatus,
+    OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, Scenario, Severity,
+    TargetKind, ToolFormat, ToolImport, Workspace,
 };
 use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
 
@@ -329,6 +329,28 @@ enum RepoCmd {
         /// Gitleaks executable (defaults to `gitleaks` on PATH)
         #[arg(long)]
         gitleaks: Option<PathBuf>,
+    },
+    /// List the classes, methods and functions of a repository snapshot
+    /// (Java, Python and JavaScript)
+    Outline {
+        #[command(flatten)]
+        sel: Sel,
+        /// Repository id (see `repo list`)
+        repository: String,
+        /// Only this file, relative to the snapshot root
+        #[arg(long)]
+        file: Option<String>,
+    },
+    /// Show the function holding a line, or the lines around it
+    Snippet {
+        #[command(flatten)]
+        sel: Sel,
+        /// Repository id (see `repo list`)
+        repository: String,
+        /// File relative to the snapshot root
+        file: String,
+        /// 1-based line number
+        line: u32,
     },
     List {
         #[command(flatten)]
@@ -889,6 +911,58 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, keys: &dyn KeyStore, out: &mut dyn Write)
             let imported = project.scan_gitleaks(&repository, &GitleaksScan { binary, config })?;
             report_sarif_import(&imported, out)?;
         }
+        RepoCmd::Outline {
+            sel,
+            repository,
+            file,
+        } => {
+            let outline = open(data, &sel.project)?.code_outline(&repository, file.as_deref())?;
+            for s in &outline.symbols {
+                writeln!(
+                    out,
+                    "{:<6} {}  {}:{}-{}",
+                    s.kind.to_string(),
+                    clean(&qualified_name(s)),
+                    clean(&s.file_path),
+                    s.start_line,
+                    s.end_line
+                )?;
+            }
+            for s in &outline.skipped {
+                writeln!(out, "skipped {}: {}", clean(&s.file_path), s.reason)?;
+            }
+            writeln!(
+                out,
+                "{} file(s), {} symbol(s)",
+                outline.files,
+                outline.symbols.len()
+            )?;
+        }
+        RepoCmd::Snippet {
+            sel,
+            repository,
+            file,
+            line,
+        } => {
+            let snippet = open(data, &sel.project)?.code_snippet(&repository, &file, line)?;
+            write!(
+                out,
+                "{}:{}-{}",
+                clean(&snippet.file_path),
+                snippet.start_line,
+                snippet.end_line
+            )?;
+            if let Some(s) = &snippet.symbol {
+                write!(out, " ({} {})", s.kind, clean(&qualified_name(s)))?;
+            }
+            if snippet.truncated {
+                write!(out, " [truncated]")?;
+            }
+            writeln!(out)?;
+            for (n, text) in (snippet.start_line..).zip(snippet.text.split('\n')) {
+                writeln!(out, "{n:>4} | {}", clean(text))?;
+            }
+        }
         RepoCmd::List { sel } => {
             for r in open(data, &sel.project)?.repositories()? {
                 writeln!(
@@ -903,6 +977,13 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, keys: &dyn KeyStore, out: &mut dyn Write)
         }
     }
     Ok(())
+}
+
+pub(crate) fn qualified_name(s: &CodeSymbol) -> String {
+    match &s.container {
+        Some(c) => format!("{c}.{}", s.name),
+        None => s.name.clone(),
+    }
 }
 
 fn import(

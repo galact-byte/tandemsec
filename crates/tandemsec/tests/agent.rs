@@ -391,3 +391,79 @@ fn urls_in_the_question_are_checked_locally_against_active_scan_scope() {
         "{seen}"
     );
 }
+
+#[test]
+fn selected_code_is_shown_as_untrusted_data_and_code_requests_are_listed() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("shop-src");
+    std::fs::create_dir_all(src.join("src")).unwrap();
+    std::fs::write(
+        src.join("src").join("Login.java"),
+        "class Login {\n    void q(String u) {\n        run(u);\n    }\n}\n",
+    )
+    .unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap()[0].id.clone();
+    let content = format!(
+        "Concatenated.\n```json\n{{\"code\": [{{\"repository\": \"{repo}\", \
+         \"file\": \"src/Db.java\", \"line\": 2, \"why\": \"see run()\"}}]}}\n```"
+    );
+    let (endpoint, server) = fake_ollama(&content);
+    data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
+    data.ok(&[
+        "outbound",
+        "service",
+        "add",
+        "-p",
+        "t",
+        "lab",
+        &endpoint,
+        "--locality",
+        "local",
+        "--protocol",
+        "ollama",
+    ]);
+
+    // Bad selections are refused before anything is released.
+    let bad = [
+        "no-line".to_owned(),
+        format!("{repo}:src/Login.java:x"),
+        format!("{repo}:src/Login.java:99"),
+        format!("{repo}:../outside.java:1"),
+        "no-such-repo:src/Login.java:1".to_owned(),
+    ];
+    for code in &bad {
+        let err = ask(&data, &["--code", code], "is it injectable?").unwrap_err();
+        assert!(!err.is_empty(), "{code}");
+    }
+    let one = format!("{repo}:src/Login.java:3");
+    let mut too_many = Vec::new();
+    for _ in 0..=tandem_agent::MAX_CODE_EXCERPTS {
+        too_many.extend(["--code", one.as_str()]);
+    }
+    let err = ask(&data, &too_many, "is it injectable?").unwrap_err();
+    assert!(err.contains("--code"), "{err}");
+    assert!(data.project().outbound_records().unwrap().is_empty());
+
+    let out = ask(&data, &["--code", &one], "is it injectable?").unwrap();
+    let seen = server.join().unwrap();
+    let open = seen.find("<untrusted-data>").expect(&seen);
+    let head = seen
+        .find(&format!("[{repo} src/Login.java:2-4 (method Login.q)]"))
+        .expect(&seen);
+    assert!(open < head, "the code is inside the data block: {seen}");
+    assert!(seen.contains("   3 |         run(u);"), "{seen}");
+    assert!(
+        !seen.contains("class Login {"),
+        "only the method is sent: {seen}"
+    );
+    assert!(
+        out.contains(&format!("{repo} src/Db.java:2 (see run())")),
+        "{out}"
+    );
+    assert!(
+        out.contains(&format!("--code {repo}:src/Db.java:2")),
+        "{out}"
+    );
+}

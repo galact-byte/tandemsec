@@ -4,6 +4,7 @@
 
 mod agent;
 mod audit;
+mod code;
 mod error;
 mod findings;
 mod gitleaks;
@@ -30,6 +31,10 @@ pub use agent::{
     NewAgentTurn, NewProposal, ProposalOutcome, ProposedRequest,
 };
 pub use audit::AuditStatus;
+pub use code::{
+    CodeLanguage, CodeOutline, CodeSnippet, CodeSymbol, MAX_PARSE_BYTES, MAX_SNIPPET_LINE_CHARS,
+    MAX_SNIPPET_LINES, SNIPPET_CONTEXT_LINES, SkippedFile, SymbolKind,
+};
 pub use error::{Error, Result};
 pub use gitleaks::GitleaksScan;
 pub use model::{
