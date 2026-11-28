@@ -639,9 +639,15 @@ fn web_cmd(
 }
 
 fn data_dir(flag: Option<PathBuf>) -> Result<PathBuf> {
-    if let Some(dir) = flag {
-        return Ok(dir);
+    match flag {
+        Some(dir) => Ok(dir),
+        None => default_data_dir(),
     }
+}
+
+/// The data directory used without `--data`: `TANDEMSEC_DATA`, else
+/// `tandemsec-data` next to the running program.
+pub fn default_data_dir() -> Result<PathBuf> {
     if let Some(dir) = std::env::var_os("TANDEMSEC_DATA").filter(|d| !d.is_empty()) {
         return Ok(dir.into());
     }

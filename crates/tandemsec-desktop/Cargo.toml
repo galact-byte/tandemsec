@@ -1,0 +1,20 @@
+[package]
+name = "tandemsec-desktop"
+description = "Desktop window for the tandemsec web interface"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+tandem-project = { path = "../tandem-project" }
+tandemsec = { path = "../tandemsec" }
+tauri = { version = "2.11", features = ["custom-protocol"] }
+url.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[lints]
+workspace = true

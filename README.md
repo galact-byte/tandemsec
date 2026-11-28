@@ -123,6 +123,7 @@ tandemsec report -p demo --template 模板.docx --out 报告.docx
 
 ```sh
 cargo build --release -p tandemsec
+cargo build --release -p tandemsec-desktop   # 桌面窗口；Linux 需先装 libwebkit2gtk-4.1-dev
 cargo test --workspace --locked
 ```
 
@@ -131,6 +132,7 @@ cargo test --workspace --locked
 | 目录 | 内容 |
 |---|---|
 | `crates/tandemsec` | 命令行、终端界面与本地 Web 界面 |
+| `crates/tandemsec-desktop` | 桌面窗口（Tauri，显示同一套 Web 界面） |
 | `crates/tandem-project` | 项目数据、授权判定、导入、代码快照、审计日志 |
 | `crates/tandem-proxy` | HTTPS 代理与重放 |
 | `crates/tandem-model` | 模型客户端（只发送外发网关放行的内容） |

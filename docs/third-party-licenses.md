@@ -29,6 +29,7 @@
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
 | keyring（`v1` 默认特性；经它引入 keyring-core 1.1.0 与各平台存储） | 4.2.0 | MIT OR Apache-2.0 | tandemsec | 把模型服务的 API Key 存进系统凭据存储：Windows 凭据管理器（windows-native-keyring-store 1.1.0）、macOS 钥匙串（apple-native-keyring-store 1.0.3）、Linux Secret Service（zbus-secret-service-keyring-store 1.0.1，纯 Rust 的 zbus 5.19.0，不链接 libdbus） |
 | tree-sitter（经它引入 tree-sitter-language 0.1.7、streaming-iterator 0.1.9；构建期用 cc 编译 C 运行时）/ tree-sitter-java / tree-sitter-python / tree-sitter-javascript | 0.26.13 / 0.23.5 / 0.25.0 / 0.25.0 | MIT（streaming-iterator 为 MIT OR Apache-2.0） | tandem-project | 白盒代码结构提取：列出类与函数、按行定位所在函数取片段；语法的 C 代码在构建时编译进程序，见 ADR 0014 |
+| tauri（`custom-protocol` 特性；经它引入 wry 0.55.1、tao 0.35.3、muda 0.19.3 等）/ tauri-build | 2.11.6 / 2.6.3 | Apache-2.0 OR MIT（tao 为 Apache-2.0） | tandemsec-desktop | 桌面窗口：用系统 WebView 显示本地 Web 界面；构建期生成应用配置与 Windows 图标资源 |
 
 开发依赖（只用于测试，不随产品分发）：hyper、hyper-util（MIT）、tokio-rustls（MIT OR Apache-2.0 OR ISC）。
 
@@ -49,6 +50,19 @@
 | memchr、byteorder | Unlicense OR MIT | 多处；byteorder 经 keyring 的 Linux 存储引入 | 按 MIT 使用 |
 | SQLite | 公有领域 | libsqlite3-sys（bundled） | 无需署名 |
 | icu_* / zerovec / yoke / zerofrom / tinystr / litemap / writeable / zerotrie / potential_utf | Unicode-3.0 | url → idna（国际化域名） | 分发时随附 Unicode 许可文本 |
+| cssparser / selectors / dtoa-short | MPL-2.0 | tauri-codegen → tauri-utils（`html` 处理） | 只在编译期（过程宏）使用，不进入程序 |
+| option-ext | MPL-2.0 | tauri → dirs | 未修改源码；分发时随附 MPL 文本 |
+| brotli / alloc-no-stdlib / alloc-stdlib | BSD-3-Clause（brotli 另含 MIT） | tauri-codegen、tauri-utils | 内嵌资源压缩 |
+
+## 系统组件（不随程序分发）
+
+桌面窗口（tandemsec-desktop）使用操作系统提供的 WebView，程序只在运行时动态链接或调用，不打包：
+
+| 平台 | 组件 | 许可 | 说明 |
+|---|---|---|---|
+| Windows | Microsoft Edge WebView2 Runtime | 微软软件许可 | Windows 10/11 通常已自带；缺失时由用户从微软官网安装 |
+| Linux | WebKitGTK 4.1 | LGPL-2.1 等 | 动态链接系统库；构建需 `libwebkit2gtk-4.1-dev`，运行需对应运行库 |
+| macOS | WKWebView（系统框架） | 随系统 | 无需另装 |
 
 ## 外部工具（不随程序分发）
 

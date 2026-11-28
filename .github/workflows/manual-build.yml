@@ -34,18 +34,26 @@ jobs:
       matrix:
         include:
           - os: windows-latest
-            bin: target/release/tandemsec.exe
+            bin: |
+              target/release/tandemsec.exe
+              target/release/tandemsec-desktop.exe
             # Link the C runtime statically so the exe runs without the VC++ redistributable.
             rustflags: -C target-feature=+crt-static
           - os: ubuntu-latest
-            bin: target/release/tandemsec
+            bin: |
+              target/release/tandemsec
+              target/release/tandemsec-desktop
           - os: macos-latest
-            bin: target/release/tandemsec
+            bin: |
+              target/release/tandemsec
+              target/release/tandemsec-desktop
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release --locked -p tandemsec
+      - if: ${{ matrix.os == 'ubuntu-latest' }}
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev
+      - run: cargo build --release --locked -p tandemsec -p tandemsec-desktop
         env:
           RUSTFLAGS: ${{ matrix.rustflags }}
       - uses: actions/upload-artifact@v4
