@@ -12,10 +12,14 @@
 //! (via `GITLEAKS_CONFIG_TOML`), which outrank a `.gitleaks.toml` in the
 //! snapshot (`cmd/root.go` `initConfig`). A `.gitleaksignore` in the scan root
 //! is always honoured by Gitleaks, so its presence is reported.
+//!
+//! Gitleaks writes a fixed "v8.0.0" as the SARIF driver version
+//! (`report/constants.go`), so the version recorded is the one
+//! `gitleaks version` prints, or none.
 
 use std::collections::BTreeSet;
 use std::ffi::OsStr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use rusqlite::Transaction;
@@ -70,8 +74,9 @@ impl Project {
             ));
         }
         let config = scan.config.as_deref().map(local_config).transpose()?;
+        let version = tool_version(&scan.binary, &repository.snapshot_path);
 
-        let mut command = Command::new(&scan.binary);
+        let mut command = tool_command(&scan.binary, &repository.snapshot_path);
         // The report goes to stdout and findings do not change the exit code,
         // so any non-zero exit is a failed run.
         command
@@ -84,15 +89,7 @@ impl Project {
         }
         // Result paths are relative to the scan root; scanning "." from inside
         // the snapshot makes them snapshot-relative, as code locations require.
-        command
-            .arg(".")
-            .current_dir(&repository.snapshot_path)
-            .stdin(Stdio::null());
-        for (key, _) in std::env::vars_os() {
-            if is_tool_variable(&key) {
-                command.env_remove(key);
-            }
-        }
+        command.arg(".");
         if config.is_none() {
             command.env("GITLEAKS_CONFIG_TOML", DEFAULT_CONFIG);
         }
@@ -114,6 +111,7 @@ impl Project {
                     "tool": TOOL,
                     "repository_id": repository.id,
                     "binary": scan.binary.display().to_string(),
+                    "version": version,
                     "config": config.as_ref().map(|c| c.display().to_string()),
                     "exit_code": exit_code,
                     "stdout_bytes": output.stdout.len(),
@@ -139,13 +137,63 @@ impl Project {
             });
         }
 
-        let mut out = self.import_sarif_with(&repository.id, &output.stdout, seal_secrets)?;
+        let mut out =
+            self.import_sarif_with(&repository.id, &output.stdout, |tx, sealer, doc| {
+                set_version(doc, version.as_deref());
+                seal_secrets(tx, sealer, doc)
+            })?;
         if repository.snapshot_path.join(IGNORE_FILE).is_file() {
             out.tool_errors.push(format!(
                 "{IGNORE_FILE}: the snapshot's ignore file made Gitleaks skip the findings it lists"
             ));
         }
         Ok(out)
+    }
+}
+
+/// Gitleaks run inside `dir`, with its own environment variables removed so
+/// the local environment cannot change what it does.
+fn tool_command(binary: &Path, dir: &Path) -> Command {
+    let mut command = Command::new(binary);
+    command.current_dir(dir).stdin(Stdio::null());
+    for (key, _) in std::env::vars_os() {
+        if is_tool_variable(&key) {
+            command.env_remove(key);
+        }
+    }
+    command
+}
+
+/// What `gitleaks version` prints, if it succeeds with a plain version.
+fn tool_version(binary: &Path, dir: &Path) -> Option<String> {
+    let output = tool_command(binary, dir).arg("version").output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let plain = !text.is_empty()
+        && text.len() <= 64
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".-+_".contains(c));
+    plain.then(|| text.to_owned())
+}
+
+/// Replaces the driver version Gitleaks hard-codes with the measured one.
+fn set_version(doc: &mut Value, version: Option<&str>) {
+    let runs = doc.get_mut("runs").and_then(Value::as_array_mut);
+    for run in runs.into_iter().flatten() {
+        let Some(driver) = run
+            .pointer_mut("/tool/driver")
+            .and_then(Value::as_object_mut)
+        else {
+            continue;
+        };
+        driver.remove("version");
+        match version {
+            Some(v) => driver.insert("semanticVersion".into(), json!(v)),
+            None => driver.remove("semanticVersion"),
+        };
     }
 }
 

@@ -23,8 +23,10 @@ const SECRET: &str = "vnd9f8e7d6c5b4a3f2e1d0c";
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
-    if args.get(1).map(String::as_str) == Some("dir") {
-        fake_gitleaks(&args[1..]);
+    match args.get(1).map(String::as_str) {
+        Some("dir") => fake_gitleaks(&args[1..]),
+        Some("version") => fake_version(),
+        _ => {}
     }
     // The tests run in a child with Gitleaks' own variables planted, which the
     // scan must keep away from the tool (setting them here would need unsafe).
@@ -37,7 +39,7 @@ fn main() {
             .unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    let tests: [(&str, fn()); 6] = [
+    let tests: [(&str, fn()); 7] = [
         (
             "scan_registers_secrets_and_imports_findings",
             scan_registers_secrets_and_imports_findings,
@@ -58,6 +60,10 @@ fn main() {
         (
             "short_secrets_are_not_replaced_everywhere",
             short_secrets_are_not_replaced_everywhere,
+        ),
+        (
+            "unknown_versions_are_not_guessed",
+            unknown_versions_are_not_guessed,
         ),
     ];
     for (name, test) in tests {
@@ -80,6 +86,20 @@ fn fake_gitleaks(args: &[String]) -> ! {
     print!("{}", control["sarif"]);
     eprint!("{}", control["stderr"].as_str().unwrap_or(""));
     std::process::exit(control["exit"].as_i64().unwrap_or(0) as i32);
+}
+
+/// `gitleaks version` prints the build's version; `"version": null` in the
+/// control file makes it fail.
+fn fake_version() -> ! {
+    let control: Value =
+        serde_json::from_slice(&std::fs::read("fake-gitleaks.json").unwrap()).unwrap();
+    match control["version"].as_str() {
+        Some(v) => {
+            println!("{v}");
+            std::process::exit(0)
+        }
+        None => std::process::exit(1),
+    }
 }
 
 /// Gitleaks' SARIF shape (`report/sarif.go`): no levels, no CWE tags, the
@@ -114,6 +134,16 @@ fn sarif() -> Value {
 /// redaction key unlocked; the repository snapshot carries the fake's
 /// control file.
 fn whitebox(root: &TempRoot, sarif: Value, exit: i32, stderr: &str) -> (Project, String, PathBuf) {
+    whitebox_with(root, sarif, exit, stderr, Some("8.30.1"))
+}
+
+fn whitebox_with(
+    root: &TempRoot,
+    sarif: Value,
+    exit: i32,
+    stderr: &str,
+    version: Option<&str>,
+) -> (Project, String, PathBuf) {
     let src = root.path().join("source");
     std::fs::create_dir_all(src.join("src")).unwrap();
     std::fs::write(
@@ -122,7 +152,8 @@ fn whitebox(root: &TempRoot, sarif: Value, exit: i32, stderr: &str) -> (Project,
     )
     .unwrap();
     let log = root.path().join("gitleaks.log");
-    let control = json!({"sarif": sarif, "exit": exit, "stderr": stderr, "log": log});
+    let control =
+        json!({"sarif": sarif, "exit": exit, "stderr": stderr, "log": log, "version": version});
     std::fs::write(src.join("fake-gitleaks.json"), control.to_string()).unwrap();
     std::fs::write(
         src.join(".gitleaksignore"),
@@ -297,6 +328,14 @@ fn scan_registers_secrets_and_imports_findings() {
     assert_eq!(run["data"]["tool"], "gitleaks");
     assert_eq!(run["data"]["exit_code"], 0);
     assert_eq!(run["data"]["secrets"], 1);
+    assert_eq!(run["data"]["version"], "8.30.1");
+    // Gitleaks hard-codes "v8.0.0" in its SARIF driver; the build's own
+    // `gitleaks version` is the real one.
+    let imported = events
+        .iter()
+        .find(|e| e["event"] == "tool.imported")
+        .unwrap();
+    assert_eq!(imported["data"]["origin_detail"], "gitleaks 8.30.1");
     assert!(events.iter().any(|e| e["event"] == "tool.imported"));
 }
 
@@ -407,4 +446,22 @@ fn short_secrets_are_not_replaced_everywhere() {
     let out = p.scan_gitleaks(&repo, &scan()).unwrap();
     assert_eq!(out.observations.len(), 1);
     assert_eq!(sent(&mut p, "abc def"), "abc def");
+}
+
+fn unknown_versions_are_not_guessed() {
+    let root = TempRoot::new();
+    // Neither driver field is trusted once `gitleaks version` has failed.
+    let mut doc = sarif();
+    doc["runs"][0]["tool"]["driver"]["version"] = json!("8.0.0");
+    let (mut p, repo, _) = whitebox_with(&root, doc, 0, "", None);
+    let out = p.scan_gitleaks(&repo, &scan()).unwrap();
+    assert_eq!(out.observations.len(), 1);
+    let events = events(&p);
+    let imported = events
+        .iter()
+        .find(|e| e["event"] == "tool.imported")
+        .unwrap();
+    assert_eq!(imported["data"]["origin_detail"], "gitleaks");
+    let run = events.iter().find(|e| e["event"] == "tool.ran").unwrap();
+    assert!(run["data"]["version"].is_null(), "{run}");
 }
