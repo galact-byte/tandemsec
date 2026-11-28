@@ -1,4 +1,4 @@
-//! Removing traffic bodies once an engagement is over (PLAN §9.6): history
+//! Removing traffic bodies once an engagement is over (design §9.6): history
 //! metadata, the audit log and the evidence of reported findings stay.
 
 use serde_json::json;

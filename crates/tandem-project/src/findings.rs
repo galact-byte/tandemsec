@@ -1,8 +1,8 @@
-//! Observations, findings and their evidence (PLAN §9.3–9.5, §10).
+//! Observations, findings and their evidence (design §9.3–9.5, §10).
 //!
 //! Tools, AI and people all produce observations. Only a person turns one into
 //! a finding; after that, observations with the same dedup key (asset + vuln
-//! class + location, PLAN §9.4) join the finding as further evidence.
+//! class + location, design §9.4) join the finding as further evidence.
 
 use std::path::Path;
 
@@ -296,7 +296,7 @@ impl Project {
         Ok(list)
     }
 
-    /// Moves a finding through its lifecycle (PLAN §10.2). Tools and AI may only
+    /// Moves a finding through its lifecycle (design §10.2). Tools and AI may only
     /// ask for review; a person's change locks the status against them.
     pub fn set_finding_status(
         &mut self,
@@ -335,7 +335,7 @@ impl Project {
     }
 
     /// Edits a finding field. `value` is trimmed; an empty description or
-    /// remediation clears it. A person's edit locks the field (PLAN §6.7).
+    /// remediation clears it. A person's edit locks the field (design §6.7).
     pub fn update_finding(
         &mut self,
         id: &str,
@@ -819,7 +819,7 @@ fn optional_text(value: Option<&str>) -> Option<&str> {
     value.map(str::trim).filter(|v| !v.is_empty())
 }
 
-/// Only what a person entered is trusted (PLAN §6.2).
+/// Only what a person entered is trusted (design §6.2).
 fn trust(origin: Actor) -> &'static str {
     if origin == Actor::Human {
         "trusted"

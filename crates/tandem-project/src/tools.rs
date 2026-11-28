@@ -1,5 +1,5 @@
 //! Imports the structured output of external scanners (nuclei, httpx, nmap,
-//! dddd-next) as tool observations (PLAN §9.3). The output is untrusted target
+//! dddd-next) as tool observations (design §9.3). The output is untrusted target
 //! data: every record is validated before anything is stored, and one bad
 //! record rejects the whole import so a half-imported scan never exists.
 //!
@@ -60,7 +60,7 @@ pub struct ToolImport {
 impl Project {
     /// Imports scanner output in one transaction. Results become untrusted tool
     /// observations with the raw record kept as evidence; results that match a
-    /// promoted finding's dedup key join it (PLAN §9.4).
+    /// promoted finding's dedup key join it (design §9.4).
     pub fn import_tool_output(&mut self, format: ToolFormat, output: &[u8]) -> Result<ToolImport> {
         self.ensure_active()?;
         let bad = |reason: String| Error::InvalidToolOutput {

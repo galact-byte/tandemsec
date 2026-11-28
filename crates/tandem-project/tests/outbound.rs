@@ -521,7 +521,7 @@ fn version_0_databases_are_migrated_on_open() {
 
     std::fs::remove_file(&db).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch(include_str!("../../../docs/schema/project-v0.sql"))
+    conn.execute_batch(include_str!("../schema/project-v0.sql"))
         .unwrap();
     conn.execute(
         "INSERT INTO project (id, name, scenario, autonomy_level, outbound_level, status, created_at, updated_at)
@@ -595,9 +595,9 @@ fn version_1_services_default_to_the_openai_protocol() {
 
     std::fs::remove_file(&db).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
-    conn.execute_batch(include_str!("../../../docs/schema/project-v0.sql"))
+    conn.execute_batch(include_str!("../schema/project-v0.sql"))
         .unwrap();
-    conn.execute_batch(include_str!("../../../docs/schema/project-v1.sql"))
+    conn.execute_batch(include_str!("../schema/project-v1.sql"))
         .unwrap();
     conn.execute(
         "INSERT INTO project (id, name, scenario, autonomy_level, outbound_level, status, created_at, updated_at)

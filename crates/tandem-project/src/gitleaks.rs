@@ -1,5 +1,5 @@
 //! Runs Gitleaks on a repository snapshot, imports its SARIF output and
-//! registers every secret it reports for redaction (PLAN §9.3, M3).
+//! registers every secret it reports for redaction (design §9.3, M3).
 //!
 //! Gitleaks' SARIF (`report/sarif.go`) puts the secret itself in the region
 //! snippet. Each one is sealed as a `secret` redaction entry and replaced by

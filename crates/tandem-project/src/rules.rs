@@ -1,4 +1,4 @@
-//! Authorization rule validation and the scope decision (PLAN §6.4, §7).
+//! Authorization rule validation and the scope decision (design §6.4, §7).
 //!
 //! Semantics, recorded in ADR 0002:
 //! * default deny: a target is allowed only if an active allow rule matches;

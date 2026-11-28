@@ -1,5 +1,5 @@
 //! Value types shared by storage and scope checks. String forms match the
-//! `CHECK` constraints in `docs/schema/project-v0.sql`.
+//! `CHECK` constraints in `schema/project-v0.sql`.
 
 use std::fmt;
 use std::path::PathBuf;
@@ -45,7 +45,7 @@ macro_rules! str_enum {
 }
 
 str_enum! {
-    /// PLAN §4 usage scenarios.
+    /// design §4 usage scenarios.
     Scenario: "scenario" {
         Pentest => "pentest",
         Src => "src",
@@ -55,7 +55,7 @@ str_enum! {
 }
 
 impl Scenario {
-    /// Default outbound level per PLAN §5.2: white-box code stays local, client and
+    /// Default outbound level per design §5.2: white-box code stays local, client and
     /// bounty work goes through the gateway, own lab environments may be open.
     pub fn default_outbound_level(self) -> OutboundLevel {
         match self {
@@ -67,7 +67,7 @@ impl Scenario {
 }
 
 str_enum! {
-    /// PLAN §5.1.
+    /// design §5.1.
     AutonomyLevel: "autonomy_level" {
         Manual => "manual",
         Copilot => "copilot",
@@ -110,7 +110,7 @@ impl RunStatus {
 }
 
 str_enum! {
-    /// PLAN §5.2, ordered from least to most data leaving the machine.
+    /// design §5.2, ordered from least to most data leaving the machine.
     OutboundLevel: "outbound_level" {
         Strict => "strict",
         Controlled => "controlled",
@@ -141,7 +141,7 @@ str_enum! {
 }
 
 str_enum! {
-    /// Who produced a record or made a change (PLAN §6.2).
+    /// Who produced a record or made a change (design §6.2).
     Actor: "actor" {
         Tool => "tool",
         Ai => "ai",
@@ -266,7 +266,7 @@ pub struct AssetAdded {
     pub created: bool,
 }
 
-/// Result of a write that respects human field locks (PLAN §6.7).
+/// Result of a write that respects human field locks (design §6.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FieldWrite {
     Applied,
@@ -391,7 +391,7 @@ pub struct Recorded {
 }
 
 /// A stored body. `sha256` is `None` when nothing was kept (empty body or
-/// static media, PLAN §9.6); `stored` is how many bytes the blob holds.
+/// static media, design §9.6); `stored` is how many bytes the blob holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BodyRef {
     pub sha256: Option<String>,
@@ -468,7 +468,7 @@ str_enum! {
 }
 
 str_enum! {
-    /// PLAN §10.2.
+    /// design §10.2.
     FindingStatus: "finding status" {
         Triage => "triage",
         PendingReview => "pending_review",
@@ -491,7 +491,7 @@ str_enum! {
     }
 }
 
-/// Where a black-box observation or finding sits (PLAN §9.3). The query string
+/// Where a black-box observation or finding sits (design §9.3). The query string
 /// and fragment are not part of the location; `parameter` names the input.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpLocation {
@@ -501,7 +501,7 @@ pub struct HttpLocation {
     pub http_exchange_id: Option<String>,
 }
 
-/// Where a white-box observation or finding sits (PLAN §9.3): a file inside an
+/// Where a white-box observation or finding sits (design §9.3): a file inside an
 /// imported repository snapshot. `file_path` is relative to the snapshot root
 /// and uses `/`; lines and columns start at 1.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -514,7 +514,7 @@ pub struct CodeLocation {
     pub end_column: Option<u32>,
 }
 
-/// Black-box and white-box locations share one table (PLAN §9.3).
+/// Black-box and white-box locations share one table (design §9.3).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Location {
     Http(HttpLocation),
@@ -560,7 +560,7 @@ impl From<CodeLocation> for Location {
     }
 }
 
-/// A read-only source snapshot copied into the project directory (PLAN §9.1).
+/// A read-only source snapshot copied into the project directory (design §9.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CodeRepository {
     pub id: String,
@@ -595,7 +595,7 @@ pub struct RepositoryImport {
     pub skipped: u64,
 }
 
-/// Raw evidence attached to an observation; kept apart from the analysis (PLAN §9.5).
+/// Raw evidence attached to an observation; kept apart from the analysis (design §9.5).
 #[derive(Debug, Clone)]
 pub enum NewEvidence {
     Exchange {
@@ -629,7 +629,7 @@ pub struct NewObservation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ObservationAdded {
     pub id: String,
-    /// The finding it joined because one with the same dedup key exists (PLAN §9.4).
+    /// The finding it joined because one with the same dedup key exists (design §9.4).
     pub finding_id: Option<String>,
 }
 
@@ -680,7 +680,7 @@ pub struct Evidence {
     pub created_at: i64,
 }
 
-/// Finding fields a person or tool may edit; human edits lock the field (PLAN §6.7).
+/// Finding fields a person or tool may edit; human edits lock the field (design §6.7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FindingField {
     Title,

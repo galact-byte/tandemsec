@@ -1,17 +1,13 @@
-# tandemsec — 人机协同安全研究工作台 PLAN.md
+# tandemsec 设计文档
 
-## 0. 项目基本信息
+tandemsec 是面向安全测试人员的人机协同工作台（Human-AI Collaborative Security Workbench）：人工与 AI 共享同一份项目状态，所有主动发包和数据外发都经过本地授权判定与外发网关。
 
-- 仓库代号：tandemsec（正式产品名待定，私有仓库改名成本低）
-- 英文定位：Human-AI Collaborative Security Workbench
-- 使用方式：个人开发、个人使用，不做团队或多用户功能
-- 当前阶段：M4（Autonomous）进行中，M1–M3 已完成
-- 开发语言：Rust（已锁定，不设中途换语言的退路，理由见 §11）
-- 支持平台：Windows（主力开发与实机验证）、macOS、Linux（通过远端 CI 编译与测试）
-- 开源策略：仓库已公开（便于三平台构建与验证），以 Apache-2.0 许可开源；依赖只选 MIT / Apache-2.0 / BSD / MPL 等宽松许可，为开源留余地
-- 相关文档：`AGENTS.md`（AI 编程 Agent 开发约束）、`docs/whitebox-data-protection.md`（白盒审计数据保护附录）
+- 开发语言：Rust
+- 支持平台：Windows、macOS、Linux
+- 许可：Apache-2.0；依赖只选 MIT / Apache-2.0 / BSD / MPL 等宽松许可
+- 相关文档：[白盒数据保护](whitebox-data-protection.md)、[架构决策记录](adr/)、[使用说明](usage.md)
 
-本文档是总体研发纲领，不是一次性任务清单。具体任务按里程碑拆分。
+本文档描述设计目标、原则与架构；具体决策及其理由见 `docs/adr/`，各里程碑的完成状态见 README。
 
 ---
 
@@ -122,7 +118,7 @@
 
 重点关注：项目结构理解、源码安全分析、依赖组件风险、发现与代码位置关联、误报排除、人工复核、修复建议。
 
-源码外发规则、脱敏与上下文最小化见附录 `docs/whitebox-data-protection.md`。白盒项目默认外发级别为“严格”。
+源码外发规则、脱敏与上下文最小化见[白盒数据保护](whitebox-data-protection.md)。白盒项目默认外发级别为“严格”。
 
 ### 4.4 日常安全研究
 
@@ -286,7 +282,7 @@ OWASP WSTG、OWASP ASVS、OWASP API Security Top 10、PTES、NIST SP 800-115、C
 - 默认拒绝；按项目外发级别、模型服务白名单决定放行、拒绝或交人工审批。
 - 可逆脱敏：域名、IP、Token、账号等替换为一致的占位符，映射表只存本地、按项目隔离、加密存储（每项目一把密钥，存系统凭据存储并可导出恢复文本，见 ADR 0009）；模型回复后再换回真实值。
 - 发送前可预览实际内容；限制单次和累计外发量。
-- 白盒特有规则（上下文最小化、渐进式扩展、源码语义保护）见附录。
+- 白盒特有规则（上下文最小化、渐进式扩展、源码语义保护）见[白盒数据保护](whitebox-data-protection.md)。
 - 每次外发写入审计日志。
 
 ### 8.4 审计日志
@@ -392,7 +388,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 | 流量代理 | hudsucker（MIT/Apache-2.0） | 基于 hyper，支持 HTTPS 拦截、HTTP/2、WebSocket | 中：封装在代理模块内 |
 | TUI | ratatui（MIT） | Rust 主流 TUI 库 | 低：只影响 TUI 客户端 |
 | Web 界面 | 前端静态资源内嵌进核心；前端框架在 M1 末以 ADR 确定 | Web 与 Tauri 共用同一套前端 | 低 |
-| 桌面外壳 | Tauri（可选，最后添加） | 复用 Web 前端；本机已具备 VS 2022 生成工具与 WebView2 | 低 |
+| 桌面外壳 | Tauri（可选，最后添加） | 复用 Web 前端；Windows 上使用系统自带的 WebView2 | 低 |
 | 存储 | SQLite + 内容寻址文件存储 | 单用户本地、无需服务进程 | 中 |
 | Agent 循环 | 自写 | 授权校验、外发审批必须嵌在循环内，现成框架反而难以插入 | — |
 | 模型适配 | 优先评估 rig；M2 前以 ADR 确认，不满足则自写 OpenAI 兼容 + Anthropic + Ollama 三种接口 | 多供应商与本地模型 | 低：放在适配层后 |
@@ -423,7 +419,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 任务：
 
 - [x] 建立 Cargo workspace、格式检查、clippy、测试与三平台 CI。
-- [x] hudsucker 代理原型：Windows 上生成并安装根证书，浏览器经代理访问 HTTPS 与 HTTP/2 站点并记录请求响应。（CA 装入当前用户受信任根后，未加任何证书例外参数的 Chrome 经代理以 HTTP/2 访问 HTTPS 站点并完整记录；验证后已卸载 CA 并删除私钥。已知问题：本地 CA 没有吊销信息，Windows 自带 curl（schannel）默认的吊销检查会失败，需加 `--ssl-no-revoke`，证书管理在 M1 处理。）
+- [x] hudsucker 代理原型：Windows 上生成并安装根证书，浏览器经代理访问 HTTPS 与 HTTP/2 站点并记录请求响应。
 - [x] DOCX 模板原型：处理包含占位符、按表格行循环的漏洞表、条件段落、嵌入截图的模板。
 - [x] 数据模型 schema 初稿（含 §9.2 通用字段、§9.3 位置字段）：见 ADR 0001。
 
@@ -438,46 +434,43 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 目标：不依赖 AI 的可用工作台。
 
-- 项目、授权规则、资产管理；项目隔离。（数据层与授权判定已完成：`crates/tandem-project`，判定语义见 ADR 0002；`tandemsec project` / `rule` / `asset` 子命令管理，TUI 中可切换项目、查看规则与资产。）
-- 流量代理第一版：HTTPS 拦截与证书、历史记录、搜索过滤、按授权范围标记与拦截、重放、HAR 导入。（HTTPS 拦截、历史写入项目库、搜索过滤、范围标记与拦截、重放、HAR 导入已完成：`crates/tandem-proxy` 写入 `tandem-project` 的 `http_exchange`；重放按 `active_scan` 授权单独判定，HAR 1.2 导入按被动流量判定并整份校验后单事务写入。）
-- 工具适配器：dddd-next、httpx、nuclei、nmap。（导入已完成：`crates/tandem-project` 的 `tools` 模块读取 nuclei JSONL/JSON 导出、httpx JSONL、nmap `-oX` XML、dddd-next JSON 报告，字段按各工具源码中的编码结构核对；每条结果整份校验后在单事务内写成工具 Observation，原始记录作为证据保存，任一条无效则整批不写入。尚未实现由本工具启动外部扫描进程。）
-- Observation → Finding 分层流程、去重、证据管理、人工锁定。（数据层已完成：`crates/tandem-project` 的 `findings` 模块；只有人能把 Observation 提升为 Finding，之后同键 Observation 自动挂到已有 Finding 下作为新证据；工具与 AI 只能把 Finding 推到待复核，人的修改锁定字段；当前只实现黑盒 HTTP 位置，代码位置随 M3。）
-- 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。（数据与渲染已完成：`crates/tandem-report` 把项目里人工确认过的 Finding 及其证据整理成固定字段交给 `tandem-docx` 渲染，字段说明见 `docs/report-template.md`；截图按 PNG/JPEG 嵌入，HTTP 证据输出请求与响应原文，过长或二进制内容截断标注；模板引用不存在的字段时报错。`tandemsec report` 生成报告。）
-- 审计日志（哈希链）（已完成：`crates/tandem-project` 的 `audit` 模块在项目目录写只追加的 `audit.jsonl`，每条记录带上一条的哈希，库内 `audit_anchor` 与被审计的写操作同事务记录最后一条的序号、哈希与文件长度，能发现修改、删除、调换和截尾；已接入新建项目、新增规则、所有状态与字段变更、重放、HAR 与工具结果导入，只记元数据与内容哈希；格式与取舍见 ADR 0003）。
-- TUI 客户端。（已完成：`crates/tandemsec` 提供 `tandemsec` 程序，子命令覆盖建项目、授权规则与资产、启动代理与查看 CA 证书、HAR 与工具结果导入、历史检索与重放、Observation/Finding 处理、报告生成与审计日志校验；不带参数启动 ratatui 界面，可选项目、筛选与查看流量、在授权范围内重放、提升或驳回 Observation、确认 Finding（需填写理由）、查看规则资产与审计状态。数据默认放在程序旁的 `tandemsec-data`，可用 `--data` 或 `TANDEMSEC_DATA` 指定。终端实机显示效果未验证。）
-- 测量真实抓包的存储占用，确定容量阈值（ADR）。（已完成：见 ADR 0004；17 次重型网站页面访问录下 1706 条流量、约 18.3 MiB，正文约占 70%；每个项目默认提醒阈值 1024 MiB，`tandemsec project usage` 显示数据库、正文、审计日志占用，代理启动时超过阈值会提醒。）
+- 项目、授权规则、资产管理；项目隔离。
+- 流量代理第一版：HTTPS 拦截与证书、历史记录、搜索过滤、按授权范围标记与拦截、重放、HAR 导入。
+- 工具适配器：dddd-next、httpx、nuclei、nmap。
+- Observation → Finding 分层流程、去重、证据管理、人工锁定。
+- 报告模板第一档：用户在 Word 模板中标注占位符，程序填充并输出 DOCX。
+- 审计日志（哈希链）。
+- TUI 客户端。
+- 测量真实抓包的存储占用，确定容量阈值（ADR）。
 
 验收：无需 API Key 即可完成一个靶场项目从建项目、抓包、导入工具结果、整理发现到输出报告的全流程。
-（2026-11-27 Windows 实机通过：main 0168ad4 的 manual-build 产物，本地 HTTPS 靶站（自签证书）。建项目并加授权规则 → 代理开启、CA 导入当前用户信任库后 Chrome 新配置无证书例外参数抓到 HTTPS 流量，范围内外分别标记 → 导入 httpx、nuclei、nmap 结果 → 两条 Observation 提升并确认为 Finding，追加流量与截图证据，重新导入 nuclei 时同键结果挂到已有 Finding、不新建 Finding → 用 Word 模板输出 DOCX，Word 打开并导出 PDF，文字、请求响应与截图正确 → 审计日志校验完整 → 归档后清除流量正文，报告证据仍在。终端界面在 conhost 实机截图核对流量列表（范围内外标记）、Finding 列表与详情页，中文标题对齐正常。验收后已删除 CA 与靶场文件。Linux、macOS 仍只有 CI 结果。）
 
 ### M2：Copilot 与外发网关
 
-- 模型适配层（云端与本地）。（自写，不采用 rig，见 ADR 0007；`crates/tandem-model` 已实现 Ollama、OpenAI 兼容与 Anthropic 三种接口的非流式与流式调用，只接受外发网关放行的内容；API Key 存入系统凭据存储，`tandemsec outbound service set-key|clear-key`，见 ADR 0008；命令行发送尚未接入）
-- Agent 循环：AI 提出命令或请求，人工确认后执行；所有动作经授权校验。（`tandemsec agent ask|list|show|approve|reject` 已实现，见 ADR 0010：每一轮经外发网关放行后发送，回复中的请求记为待确认提议，批准后经重放按 `active_scan` 授权发送，来源记为 `ai`；分析记为 AI Observation，需人工提升。目前只提议 HTTP 请求，不提议外部工具命令。）
-- 外发网关：可逆脱敏、预览、审批、累计量限制、审计。（库层与 `tandemsec outbound` 命令已实现，见 ADR 0006；`outbound send` 已接入模型客户端；脱敏映射加密存储见 ADR 0009）
+- 模型适配层（云端与本地）。
+- Agent 循环：AI 提出命令或请求，人工确认后执行；所有动作经授权校验。
+- 外发网关：可逆脱敏、预览、审批、累计量限制、审计。
 - AI 分析结果写入共享项目状态，人工可修正。
-- 报告模板第二档：AI 从样本报告识别结构，转成第一档模板，经人工确认后使用。（`tandemsec report learn|accept` 已实现，见 ADR 0013：样例大纲经外发网关发给模型，模型只能回复替换、包裹循环和删除四类编辑，逐项校验并用示例数据试渲染通过后写成草稿；`report` 拒绝草稿，人工检查后 `report accept` 才可使用。）
-- 本地 Web 界面。（`tandemsec web` 已实现，见 ADR 0012：只监听 127.0.0.1，访问令牌经 SameSite=Strict cookie 校验，前端为编译进程序的原生 HTML/JS；可浏览流量、Observation、Finding、规则、资产与审计校验结果，提升/驳回 Observation、修改 Finding 状态、按授权范围重放；规则、外发与 Copilot 仍只在命令行操作。）
-- 模型费用统计与预算。（`tandemsec outbound price set|list`、`outbound budget`、`outbound usage` 已实现，见 ADR 0011：按人工登记的单价记录每次调用的 token 与费用，预算用完后外发网关拒绝发往已定价模型的请求，外部未定价模型在设了预算时一律拒绝；Agent 循环共用同一调用入口。）
+- 报告模板第二档：AI 从样本报告识别结构，转成第一档模板，经人工确认后使用。
+- 本地 Web 界面。
+- 模型费用统计与预算。
 
 验收：关闭 AI 时 M1 功能不受影响；外发级别为“严格”时没有任何项目数据发往外部模型（以审计日志与网络监测验证）。
-（2026-11-27 Windows 实机通过：m2-accept b38b624 的 manual-build 产物，外部服务为 DeepSeek（https://api.deepseek.com/v1，已存 API Key）。网络监测以 5 ms 间隔轮询本机 TCP 连接表，只看 api.deepseek.com 解析出的地址（当前会话无管理员权限，未用 pktmon 抓包）。关闭 AI（autonomy manual）时 `outbound send`、`agent ask`、`report learn` 均被拒绝，其中 `agent ask` 在进入外发网关前就被拒绝；未出现到 DeepSeek 的连接，同一项目随后完成 Observation 提升、Finding 确认与 DOCX 报告输出。copilot + 严格级别下三条命令均被拒绝，审计日志中每次记为 denied、发送 0 字节，日志不含消息文本与 API Key，校验完整，也未出现连接。对照：切到 controlled 后发送一条不含项目数据的测试消息，监测捕获到 SYN、已建立与 TIME_WAIT 三个状态，说明监测有效。`crates/tandemsec/tests/acceptance.rs` 用本机监听端口代替模型端点，在三平台 CI 中复现同样的判定。Linux、macOS 仍只有 CI 结果。）
 
 ### M3：白盒审计
 
 - 代码仓库导入（只读快照）、Opengrep 调用与 SARIF 导入、tree-sitter 代码结构提取。
 - 发现关联到代码位置。
-- 白盒外发规则：上下文最小化、渐进式扩展（见附录）。
+- 白盒外发规则：上下文最小化、渐进式扩展（见[白盒数据保护](whitebox-data-protection.md)）。
 - 密钥识别。
 
 验收：在 OWASP Benchmark 上完成一次完整审计并记录漏报、误报与外发字节数。
-（2026-11-28 Windows 实机通过：BenchmarkJava commit 10dfcc54 的 src/main/java（2766 个文件），opengrep-rules java 目录 121 条规则只在本机使用、不随程序分发。`repo scan` 36 秒得到 2376 条 Observation，按官方口径计分 TP 1145、FN 270、FP 511、TN 814，检出率 80.9%、误报率 38.6%；扫描、密钥识别与结构提取期间外发 0 字节，TCP 轮询无非回环连接。AI 判误报：严格级别下用本机模型 34 条，外发 195589 字节，均留在本机；受控级别下经人工放行用 DeepSeek 对 85 条分层抽样逐条判断，deepseek-flash 保留真漏洞 35／49、剔除误报 31／34，外发 119 次共 896475 字节。模型会把约三成真漏洞判为误报，因此 AI 结论只作为 Observation 提示，不自动驳回。抽样中模型常只给函数名要代码，据此补了按函数名定位代码。）
 
 ### M4：Autonomous 与桌面外壳
 
-- 受控自动化：任务目标、授权、预算、停止条件、人工接管、紧急停止。（`tandemsec agent run|runs|takeover|resume|stop` 已实现，见 ADR 0015：一次自动执行是一条 `kind = agent` 的 task 加一个会话，轮数、请求数、时间上限与停止、接管、自主程度降低都在项目库事务里于每一步前重新检查；自动批准只替代人工批准，请求仍按 `active_scan` 授权判定、模型调用仍经外发网关；越界、需人工放行、模型要求源码时暂停交还人工。设为 Autonomous 必须附 `--reason`。）
-- Tauri 外壳（按需）。（暂不做：内置 Web 界面已能在浏览器中使用，桌面外壳没有额外收益。）
-- 是否开源的评估。（已公开，Apache-2.0。）
+- 受控自动化：任务目标、授权、预算、停止条件、人工接管、紧急停止。
+- 桌面客户端：基于 Tauri，与本地 Web 界面共用同一套前端。
+- 开源发布（Apache-2.0）。
 
 ### 后续候选（不承诺）
 
@@ -547,7 +540,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 ### 14.5 供应链与许可
 
-- 依赖优先宽松许可；引入新依赖时记录到 `LICENSES.md`。
+- 依赖优先宽松许可；引入新依赖时记录到 [第三方许可清单](third-party-licenses.md)。
 - 固定重要依赖版本，定期检查依赖安全风险。
 - **Semgrep 官方维护规则**采用 Semgrep Rules License v1.0，只允许内部使用、不得分发：产品不内置，只允许用户指定自有规则目录。
 - **CodeQL CLI** 只允许分析 OSI 认可的开源代码库，分析客户闭源代码需 GitHub 付费授权：不作为默认引擎，仅在目标开源或用户自有授权时启用。
@@ -556,42 +549,7 @@ Finding 与 Evidence 的位置统一表达，黑盒与白盒共用一张表，M3
 
 ---
 
-## 15. AI 编程 Agent 开发约束
-
-见 `AGENTS.md`。
-
----
-
-## 16. 项目文档
-
-| 文档 | 用途 | 何时创建 |
-|---|---|---|
-| PLAN.md | 总体研发纲领 | 已有 |
-| AGENTS.md | AI 编程 Agent 开发约束 | 已有 |
-| docs/whitebox-data-protection.md | 白盒审计数据保护附录 | 已有 |
-| docs/adr/ | 架构决策记录 | M0 |
-| LICENSES.md | 第三方许可证记录 | 引入第一个依赖时 |
-| README.md | 使用说明 | M1 有可用版本时 |
-| BENCHMARK.md | 靶场评价结果 | 第一次跑靶场时 |
-
-文档必须与真实实现保持一致。
-
----
-
-## 17. 当前阶段：M4
-
-M1–M3 已完成，当前任务见 §12 M4。
-
-尚未确定、将以 ADR 决定的事项：
-
-- 正式产品名。
-- ~~Web 前端框架（M1 末）~~：内置轻量 Web 界面，见 ADR 0012。
-- ~~模型适配层是否采用 rig（M2 前）~~：不采用，自写，见 ADR 0007。
-- ~~是否开源（M4 评估）~~：已公开，Apache-2.0。
-
----
-
-## 18. 最终成功标准
+## 15. 最终成功标准
 
 本项目应当证明：
 

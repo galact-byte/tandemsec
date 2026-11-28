@@ -21,15 +21,15 @@ use crate::rules::{
 use crate::target::{Target, host_text, parse_domain, parse_repository, parse_web_url};
 
 pub(crate) const DB_FILE: &str = "project.db";
-pub(crate) const SCHEMA_SQL: &str = include_str!("../../../docs/schema/project-v0.sql");
+pub(crate) const SCHEMA_SQL: &str = include_str!("../schema/project-v0.sql");
 /// Applied in order after `SCHEMA_SQL`; entry `i` takes version `i` to `i + 1`.
 pub(crate) const MIGRATIONS: &[&str] = &[
-    include_str!("../../../docs/schema/project-v1.sql"),
-    include_str!("../../../docs/schema/project-v2.sql"),
-    include_str!("../../../docs/schema/project-v3.sql"),
-    include_str!("../../../docs/schema/project-v4.sql"),
-    include_str!("../../../docs/schema/project-v5.sql"),
-    include_str!("../../../docs/schema/project-v6.sql"),
+    include_str!("../schema/project-v1.sql"),
+    include_str!("../schema/project-v2.sql"),
+    include_str!("../schema/project-v3.sql"),
+    include_str!("../schema/project-v4.sql"),
+    include_str!("../schema/project-v5.sql"),
+    include_str!("../schema/project-v6.sql"),
 ];
 const SCHEMA_VERSION: &str = "6";
 
@@ -157,7 +157,7 @@ impl Project {
     }
 
     /// Lowering takes effect at once; raising lets more data leave the machine,
-    /// so it needs a non-empty reason that is kept in the history (PLAN §5.3).
+    /// so it needs a non-empty reason that is kept in the history (design §5.3).
     pub fn set_outbound_level(&mut self, level: OutboundLevel, reason: Option<&str>) -> Result<()> {
         self.ensure_active()?;
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
@@ -399,7 +399,7 @@ impl Project {
     }
 
     /// Adds an asset, or returns the existing one with the same kind and
-    /// normalized value. Only human-entered assets are trusted (PLAN §6.2).
+    /// normalized value. Only human-entered assets are trusted (design §6.2).
     pub fn add_asset(&mut self, new: NewAsset) -> Result<AssetAdded> {
         self.ensure_active()?;
         upsert_asset(&self.conn, &new)
@@ -441,7 +441,7 @@ impl Project {
     }
 
     /// Changes an asset's status. A human change locks the field, after which
-    /// tool and AI writes are skipped (PLAN §6.7).
+    /// tool and AI writes are skipped (design §6.7).
     pub fn set_asset_status(
         &mut self,
         asset_id: &str,

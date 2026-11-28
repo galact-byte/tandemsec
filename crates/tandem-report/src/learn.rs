@@ -1,4 +1,4 @@
-//! Report template tier 2 (PLAN §12 M2): a model reads the outline of a sample
+//! Report template tier 2 (design §12 M2): a model reads the outline of a sample
 //! report and proposes edits that turn its values into tier-1 placeholders.
 //!
 //! The reply is untrusted. It can only name edits from a closed set, every

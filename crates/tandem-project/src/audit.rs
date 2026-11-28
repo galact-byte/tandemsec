@@ -1,5 +1,5 @@
 //! Append-only, hash-chained audit log `audit.jsonl` next to `project.db`
-//! (PLAN §8.4, ADR 0003).
+//! (design §8.4, ADR 0003).
 //!
 //! Each line is a JSON object whose `hash` is the SHA-256 of the same object
 //! without `hash`; `prev` holds the previous line's hash. The database keeps an

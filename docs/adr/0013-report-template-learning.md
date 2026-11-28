@@ -2,11 +2,11 @@
 
 - 状态：已采纳
 - 日期：2026-11-27
-- 相关：PLAN §12 M2、§17；ADR 0006、ADR 0007、ADR 0011；实现 `crates/tandem-docx/src/edit.rs`、`crates/tandem-docx/src/props.rs`、`crates/tandem-report/src/learn.rs`、`crates/tandemsec/src/report.rs`，用例 `crates/tandem-docx/tests/edit.rs`、`crates/tandem-report/tests/learn.rs`、`crates/tandemsec/tests/report.rs`
+- 相关：[设计文档](../design.md) §12 M2；ADR 0006、ADR 0007、ADR 0011；实现 `crates/tandem-docx/src/edit.rs`、`crates/tandem-docx/src/props.rs`、`crates/tandem-report/src/learn.rs`、`crates/tandemsec/src/report.rs`，用例 `crates/tandem-docx/tests/edit.rs`、`crates/tandem-report/tests/learn.rs`、`crates/tandemsec/tests/report.rs`
 
 ## 实际问题
 
-第一档模板要求用户自己在 Word 里写占位符。很多团队手上只有一份排好版、已经填好内容的旧报告，希望直接拿它当模板。PLAN 规定第二档由 AI 识别样本结构、转成第一档模板，经人工确认后使用。样例报告含客户与漏洞信息，模型回复是不可信输入，不能让它任意改写文档，也不能让未经检查的模板直接生成交付报告。
+第一档模板要求用户自己在 Word 里写占位符。很多团队手上只有一份排好版、已经填好内容的旧报告，希望直接拿它当模板。设计文档规定第二档由 AI 识别样本结构、转成第一档模板，经人工确认后使用。样例报告含客户与漏洞信息，模型回复是不可信输入，不能让它任意改写文档，也不能让未经检查的模板直接生成交付报告。
 
 ## 决定
 

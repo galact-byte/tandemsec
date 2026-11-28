@@ -2,7 +2,7 @@
 
 - 状态：已采纳
 - 日期：2026-11-26
-- 相关：PLAN §8.3；`docs/whitebox-data-protection.md`（映射表加密存储）；ADR 0006、ADR 0008；实现 `crates/tandem-project/src/redaction.rs`、`redact.rs`，`crates/tandemsec/src/outbound.rs`，迁移 `docs/schema/project-v3.sql`
+- 相关：[设计文档](../design.md) §8.3；`docs/whitebox-data-protection.md`（映射表加密存储）；ADR 0006、ADR 0008；实现 `crates/tandem-project/src/redaction.rs`、`redact.rs`，`crates/tandemsec/src/outbound.rs`，迁移 `crates/tandem-project/schema/project-v3.sql`
 
 ## 实际问题
 
@@ -19,12 +19,12 @@
 5. **缺少密钥时如实拒绝。** 已绑定密钥的项目没有交来密钥时，外部预览、发送和还原都报错，本地服务不受影响；不带占位符的文本照常返回。凭据存储里的密钥不属于本项目时报错并提示导入；凭据存储里找不到已绑定的密钥时也报错，不悄悄换一把新密钥，否则旧映射会成为谁也打不开的孤儿。
 6. **命令。** `tandemsec outbound redaction export` 显示恢复文本（项目还没有密钥时先生成）；`import` 从标准输入读恢复文本，先核对属于本项目再写入凭据存储，错误的密钥不会覆盖已存的密钥；`reset --reason` 在旧密钥确实丢失时删除整张映射并换新密钥，原因写入审计日志，之前回复里的占位符从此无法还原，重置前生成的预览也不能再放行。
 7. **写入顺序防止“绑定了却没人保存”。** 新密钥先写进凭据存储再绑定到项目；重置时先存新密钥，重置失败则把旧密钥写回。凭据存储写入失败时项目不绑定任何密钥。
-8. **加密库用 ring 0.17。** 它本来就经 rcgen（hudsucker 的证书签发）编译进三个平台的程序，直接使用不新增加密后端；许可 Apache-2.0 AND ISC，已登记 `LICENSES.md`。
+8. **加密库用 ring 0.17。** 它本来就经 rcgen（hudsucker 的证书签发）编译进三个平台的程序，直接使用不新增加密后端；许可 Apache-2.0 AND ISC，已登记 [第三方许可清单](../third-party-licenses.md)。
 
 ## 没有采用的做法
 
 - **SQLCipher 整库加密：** 要换掉 rusqlite 的 bundled SQLite 并引入 OpenSSL 或另一套加密实现，影响整个项目库，而需要保护的只有这一张表。
-- **aws-lc-rs：** 同样已在依赖树中（经 rustls），但需要 C 编译与 CMake 工具链，ring 的接口也足够；两套后端并存的问题见 `LICENSES.md` 待办，不在本块解决。
+- **aws-lc-rs：** 同样已在依赖树中（经 rustls），但需要 C 编译与 CMake 工具链，ring 的接口也足够；两套后端并存的问题见 [第三方许可清单](../third-party-licenses.md) 待办，不在本块解决。
 - **用口令派生密钥：** 每次外发都要输入口令，口令本身又需要存放；系统凭据存储加恢复文本已满足备份与恢复。
 - **确定性加密（如 AES-SIV）代替查找键：** 需要再引入一个库；HMAC 查找键加随机 nonce 的 AEAD 用现有的 ring 即可完成，且查找键不暴露原值。
 

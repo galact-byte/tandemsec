@@ -2,7 +2,7 @@
 
 - 状态：已采纳
 - 日期：2026-11-26
-- 相关：PLAN §5.3、§6.4、§6.7、§7；ADR 0001；实现 `crates/tandem-project/src/rules.rs`、`target.rs`
+- 相关：[设计文档](../design.md) §5.3、§6.4、§6.7、§7；ADR 0001；实现 `crates/tandem-project/src/rules.rs`、`target.rs`
 
 ## 实际问题
 

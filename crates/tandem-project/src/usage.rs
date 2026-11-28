@@ -1,4 +1,4 @@
-//! Model cost accounting and the project's cost budget (PLAN §12 M2,
+//! Model cost accounting and the project's cost budget (design §12 M2,
 //! ADR 0011).
 //!
 //! Prices and the budget are set by a human. Usage is recorded after a

@@ -1,5 +1,5 @@
 //! Imports SARIF 2.1.0 results from static analysers as code observations on a
-//! repository snapshot (PLAN §9.3, M3). The document is untrusted target data:
+//! repository snapshot (design §9.3, M3). The document is untrusted target data:
 //! everything is validated before anything is stored, and one bad result
 //! rejects the whole import.
 //!

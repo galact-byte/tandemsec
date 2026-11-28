@@ -2,11 +2,11 @@
 
 - 状态：已采纳
 - 日期：2026-11-27
-- 相关：PLAN §8、§11.3、§12 M2；ADR 0002、ADR 0003；实现 `crates/tandemsec/src/web.rs`、`crates/tandemsec/web/`，用例 `crates/tandemsec/tests/web.rs`
+- 相关：[设计文档](../design.md) §8、§11.3、§12 M2；ADR 0002、ADR 0003；实现 `crates/tandemsec/src/web.rs`、`crates/tandemsec/web/`，用例 `crates/tandemsec/tests/web.rs`
 
 ## 实际问题
 
-M2 要求本地 Web 界面，PLAN 规定前端静态资源编译进核心程序、不另装运行时，前端框架以 ADR 确定。浏览器里展示的流量、工具输出和 AI 结果都来自目标或外部，属于不可信数据；本机的其他网页、本机其他用户的进程也能访问 127.0.0.1 上的端口。界面不能成为绕过授权范围与审计的新通道。
+M2 要求本地 Web 界面，设计文档规定前端静态资源编译进核心程序、不另装运行时，前端框架以 ADR 确定。浏览器里展示的流量、工具输出和 AI 结果都来自目标或外部，属于不可信数据；本机的其他网页、本机其他用户的进程也能访问 127.0.0.1 上的端口。界面不能成为绕过授权范围与审计的新通道。
 
 ## 决定
 
@@ -33,6 +33,6 @@ M2 要求本地 Web 界面，PLAN 规定前端静态资源编译进核心程序�
 
 ## 后果
 
-- 新增依赖仅为 tandemsec 对已有 crate 的直接引用（hyper、hyper-util、http-body-util、bytes、ring、serde_json、url），均已在 `LICENSES.md` 登记。
+- 新增依赖仅为 tandemsec 对已有 crate 的直接引用（hyper、hyper-util、http-body-util、bytes、ring、serde_json、url），均已在 [第三方许可清单](../third-party-licenses.md) 登记。
 - 界面文字目前为英文，与命令行输出一致。
 - 只有在浏览器里真实打开才能确认显示效果；自动化用例覆盖访问控制、各接口的数据形状和拒绝分支。

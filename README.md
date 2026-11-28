@@ -9,7 +9,7 @@ AI 可以帮忙，但每一次外发、每一个请求都要经过你。
 
 [![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange) ![状态](https://img.shields.io/badge/status-开发中-yellow)
 
-[使用说明](docs/usage.md) · [设计计划](PLAN.md) · [架构决策](docs/adr) · [报告模板写法](docs/report-template.md)
+[使用说明](docs/usage.md) · [设计文档](docs/design.md) · [架构决策](docs/adr) · [报告模板写法](docs/report-template.md)
 
 <img src="docs/images/traffic.png" alt="Web 界面：按授权范围标记的流量列表" width="860">
 
@@ -113,9 +113,9 @@ tandemsec report -p demo --template 模板.docx --out 报告.docx
 | M1 人工工作台 | 项目与授权、代理、工具导入、漏洞整理、报告、审计日志、终端界面 | 已完成，Windows 实机验收 |
 | M2 Copilot 与外发网关 | 模型接入、Agent 循环、脱敏与审批、费用预算、Web 界面、报告模板学习 | 已完成，Windows 实机验收 |
 | M3 白盒审计 | 代码快照、Opengrep / SARIF、结构提取、密钥识别、代码上下文外发 | 已完成，OWASP Benchmark 验收 |
-| M4 受控自动化 | 任务目标、预算、停止条件、人工接管与紧急停止 | 已实现，待靶场验收 |
+| M4 受控自动化 | 任务目标、预算、停止条件、人工接管与紧急停止 | 已完成，本地靶场验收 |
 
-详细计划和每项的实现记录见 [PLAN.md](PLAN.md)。
+设计目标、架构与路线见[设计文档](docs/design.md)，具体决策见[架构决策记录](docs/adr)。
 
 ## 从源码构建
 
@@ -138,7 +138,7 @@ cargo test --workspace --locked
 | `crates/tandem-report` / `crates/tandem-docx` | 报告数据与 DOCX 模板渲染 |
 | `docs/adr` | 架构决策记录 |
 
-第三方依赖及许可见 [LICENSES.md](LICENSES.md)。
+第三方依赖及许可见 [docs/third-party-licenses.md](docs/third-party-licenses.md)。
 
 ## 许可
 

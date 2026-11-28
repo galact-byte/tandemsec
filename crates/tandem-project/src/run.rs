@@ -1,4 +1,4 @@
-//! Autonomous runs (PLAN §5.1, ADR 0015).
+//! Autonomous runs (design §5.1, ADR 0015).
 //!
 //! A run is a `task` row of kind `agent` bound to one agent session. The
 //! process driving it never decides on its own whether it may continue: it

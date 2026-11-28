@@ -39,7 +39,7 @@ struct PreparedBody<'a> {
 impl Project {
     /// Stores one exchange and its bodies, marking it with the scope decision
     /// at `started_at` for the source's operation. Response bodies of static media are not kept
-    /// (PLAN §9.6); everything recorded is untrusted target content.
+    /// (design §9.6); everything recorded is untrusted target content.
     pub fn record_exchange(&mut self, new: NewExchange) -> Result<Recorded> {
         let mut recorded = self.record_exchanges(std::slice::from_ref(&new), None)?;
         Ok(recorded.remove(0))

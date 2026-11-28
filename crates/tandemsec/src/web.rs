@@ -1,4 +1,4 @@
-//! Local web interface (PLAN §8, ADR 0012): a JSON API over the same project
+//! Local web interface (design §8, ADR 0012): a JSON API over the same project
 //! calls as the CLI and TUI, plus a static page compiled into the binary.
 //!
 //! The server listens on loopback only. Every request needs the random token

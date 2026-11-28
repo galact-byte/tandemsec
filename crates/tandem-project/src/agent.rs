@@ -1,4 +1,4 @@
-//! Copilot agent loop storage (PLAN §8, ADR 0010).
+//! Copilot agent loop storage (design §8, ADR 0010).
 //!
 //! A turn is one model call that already went through the outbound gateway;
 //! it may only be recorded against a released outbound record. The model can

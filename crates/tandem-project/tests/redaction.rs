@@ -317,9 +317,9 @@ fn version_2_plaintext_mappings_are_encrypted_on_first_unlock() {
     std::fs::remove_file(&db).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     for sql in [
-        include_str!("../../../docs/schema/project-v0.sql"),
-        include_str!("../../../docs/schema/project-v1.sql"),
-        include_str!("../../../docs/schema/project-v2.sql"),
+        include_str!("../schema/project-v0.sql"),
+        include_str!("../schema/project-v1.sql"),
+        include_str!("../schema/project-v2.sql"),
     ] {
         conn.execute_batch(sql).unwrap();
     }

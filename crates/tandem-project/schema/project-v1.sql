@@ -2,7 +2,7 @@
 -- 新建项目先执行 project-v0.sql 再执行本文件；已有 v0 项目在打开时于单个事务内执行本文件。
 -- 决策与取舍见 docs/adr/0006-outbound-gateway.md。
 
--- 项目级外发服务白名单：只有人工添加的服务能收到外发内容（PLAN §5.3）。
+-- 项目级外发服务白名单：只有人工添加的服务能收到外发内容（design §5.3）。
 -- local 只允许回环地址端点，内容不离开本机；external 必须是 https。
 CREATE TABLE outbound_service (
     id          TEXT PRIMARY KEY,

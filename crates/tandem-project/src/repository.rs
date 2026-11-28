@@ -1,4 +1,4 @@
-//! White-box source snapshots (PLAN §9.1) and code locations (§9.3).
+//! White-box source snapshots (design §9.1) and code locations (§9.3).
 //!
 //! A repository is copied once into `repos/<id>/` next to `project.db` and
 //! marked read-only; tools and code locations only ever refer to that copy,

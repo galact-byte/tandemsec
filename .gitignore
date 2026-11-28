@@ -9,7 +9,9 @@ GEMINI.md
 .pi/
 .until-done/
 
-# 已被 PLAN.md 与附录取代的原始草稿，仅本地保留
+# 仅本地使用的开发计划、Agent 约束与草稿
+AGENTS.md
+PLAN.md
 writing-block.md
 writing-block 1.md
 

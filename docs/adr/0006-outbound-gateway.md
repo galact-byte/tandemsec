@@ -2,11 +2,11 @@
 
 - 状态：已采纳（库层；CLI / 模型适配尚未接入）
 - 日期：2026-11-26
-- 相关：PLAN §5.2、§5.3、§12 M2；ADR 0001、0003；schema `docs/schema/project-v1.sql`（v2 见 ADR 0007）；实现 `crates/tandem-project/src/outbound.rs`、`src/redact.rs`
+- 相关：[设计文档](../design.md) §5.2、§5.3、§12 M2；ADR 0001、0003；schema `crates/tandem-project/schema/project-v1.sql`（v2 见 ADR 0007）；实现 `crates/tandem-project/src/outbound.rs`、`src/redact.rs`
 
 ## 实际问题
 
-M2 要让项目数据发往模型，但 PLAN 要求外发网关是所有外发的唯一通道，并按外发级别（严格 / 受控 / 开放）决定能否发、发什么、要不要人工审批。需要在接模型之前先确定：哪些服务能收内容、内容怎样脱敏、谁来放行、上限怎么计、怎样留痕，以及已有 v0 项目库怎样升级。
+M2 要让项目数据发往模型，但 设计文档要求外发网关是所有外发的唯一通道，并按外发级别（严格 / 受控 / 开放）决定能否发、发什么、要不要人工审批。需要在接模型之前先确定：哪些服务能收内容、内容怎样脱敏、谁来放行、上限怎么计、怎样留痕，以及已有 v0 项目库怎样升级。
 
 ## 决策
 

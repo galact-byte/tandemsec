@@ -1,4 +1,4 @@
-//! Code structure (PLAN §9.1) and snippets for context minimization
+//! Code structure (design §9.1) and snippets for context minimization
 //! (whitebox-data-protection §8).
 //!
 //! Everything here reads the read-only repository snapshot locally and

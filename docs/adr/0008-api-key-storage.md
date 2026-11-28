@@ -2,7 +2,7 @@
 
 - 状态：已采纳
 - 日期：2026-11-26
-- 相关：PLAN §14（API 密钥使用系统凭据存储，不写入明文配置）；ADR 0006、ADR 0007；实现 `crates/tandemsec/src/keys.rs`
+- 相关：[设计文档](../design.md) §14（API 密钥使用系统凭据存储，不写入明文配置）；ADR 0006、ADR 0007；实现 `crates/tandemsec/src/keys.rs`
 
 ## 实际问题
 
@@ -10,7 +10,7 @@
 
 ## 决定
 
-1. 用 `keyring` 4.2.0（MIT OR Apache-2.0）的默认 `v1` 特性，按平台使用系统凭据存储：Windows 凭据管理器（`windows-native-keyring-store`）、macOS 钥匙串（`apple-native-keyring-store`）、Linux Secret Service（`zbus-secret-service-keyring-store`，纯 Rust 的 zbus，不链接 libdbus）。平台在编译期确定。锁文件新增 60 个包，均为 MIT / Apache-2.0，byteorder 为 Unlicense OR MIT，已登记 `LICENSES.md`。
+1. 用 `keyring` 4.2.0（MIT OR Apache-2.0）的默认 `v1` 特性，按平台使用系统凭据存储：Windows 凭据管理器（`windows-native-keyring-store`）、macOS 钥匙串（`apple-native-keyring-store`）、Linux Secret Service（`zbus-secret-service-keyring-store`，纯 Rust 的 zbus，不链接 libdbus）。平台在编译期确定。锁文件新增 60 个包，均为 MIT / Apache-2.0，byteorder 为 Unlicense OR MIT，已登记 [第三方许可清单](../third-party-licenses.md)。
 2. 凭据的服务名固定为 `tandemsec`，账户名为 `<项目 id>/<外发服务 id>`：同名服务在不同项目里各有各的 Key。
 3. 只有 `tandemsec outbound service set-key` 写入 Key：从标准输入读一行。标准输入是终端时关闭回显读取（Enter 结束，Esc 或 Ctrl+C 取消，读取失败也会恢复终端状态）；不是终端时读管道中的一行。Key 不作为命令行参数出现。写入前按模型客户端同样的规则校验（去掉首尾空白，非空，只含可见 ASCII），非法 Key 当场报错。`clear-key` 删除 Key，没有存过时如实说明。
 4. 凭据存储不可用时（如 Linux 没有运行 Secret Service）命令报错，项目数据不变；不退回明文文件或环境变量。
@@ -19,7 +19,7 @@
 ## 没有采用的做法
 
 - 直接用 `keyring-core` 自行注册各平台存储：用到的存储与 `v1` 相同，只是多一层自己维护的平台选择代码。
-- 用口令加密的本地文件：每次使用都要输入口令，口令本身又需要存放，PLAN §14 也已要求使用系统凭据存储。
+- 用口令加密的本地文件：每次使用都要输入口令，口令本身又需要存放，设计文档 §14 也已要求使用系统凭据存储。
 - 环境变量：会被所有子进程继承，外部工具（nuclei、nmap 等）也能读到。
 
 ## 验证与限制

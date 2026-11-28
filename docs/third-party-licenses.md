@@ -1,6 +1,6 @@
 # 第三方许可证记录
 
-按 `AGENTS.md` 要求，新依赖在此登记名称、版本、许可与用途。许可信息取自 crates.io 包内 `Cargo.toml` 的 `license` 字段（2026-11-26 核对，以 `Cargo.lock` 锁定版本为准）。
+新依赖在此登记名称、版本、许可与用途。许可信息取自 crates.io 包内 `Cargo.toml` 的 `license` 字段（2026-11-26 核对，以 `Cargo.lock` 锁定版本为准）。
 
 ## 直接依赖
 

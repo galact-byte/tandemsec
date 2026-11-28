@@ -365,11 +365,11 @@ fn version_4_databases_gain_prices_and_a_budget_on_open() {
     std::fs::remove_file(&db).unwrap();
     let conn = rusqlite::Connection::open(&db).unwrap();
     for sql in [
-        include_str!("../../../docs/schema/project-v0.sql"),
-        include_str!("../../../docs/schema/project-v1.sql"),
-        include_str!("../../../docs/schema/project-v2.sql"),
-        include_str!("../../../docs/schema/project-v3.sql"),
-        include_str!("../../../docs/schema/project-v4.sql"),
+        include_str!("../schema/project-v0.sql"),
+        include_str!("../schema/project-v1.sql"),
+        include_str!("../schema/project-v2.sql"),
+        include_str!("../schema/project-v3.sql"),
+        include_str!("../schema/project-v4.sql"),
     ] {
         conn.execute_batch(sql).unwrap();
     }

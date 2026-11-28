@@ -1,4 +1,4 @@
-//! Reversible, consistent redaction for outbound content (PLAN §5.2, ADR 0006).
+//! Reversible, consistent redaction for outbound content (design §5.2, ADR 0006).
 //!
 //! Sensitive values are replaced with placeholders such as `SECRET_001`. The
 //! mapping lives in `redaction_entry` inside the project database, so the same

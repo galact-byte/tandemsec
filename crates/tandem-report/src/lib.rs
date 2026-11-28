@@ -1,9 +1,9 @@
-//! Report template tier 1 (PLAN §12 M1): fills a Word template the user marked
+//! Report template tier 1 (design §12 M1): fills a Word template the user marked
 //! up with placeholders. Field names are a user-facing contract documented in
 //! `docs/report-template.md`; every documented field is always present (null
 //! when empty) so a template never fails on a finding that lacks a value.
 //!
-//! Only findings a person has confirmed are reported (PLAN §10.2).
+//! Only findings a person has confirmed are reported (design §10.2).
 
 mod html;
 mod learn;

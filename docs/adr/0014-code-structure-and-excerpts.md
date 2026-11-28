@@ -2,7 +2,7 @@
 
 - 状态：已采纳
 - 日期：2026-11-28
-- 相关：PLAN §12 M3；`docs/whitebox-data-protection.md` §5、§7、§8；ADR 0006、ADR 0010；实现 `crates/tandem-project/src/code.rs`、`crates/tandem-agent/src/context.rs`、`crates/tandem-agent/src/reply.rs`、`crates/tandemsec/src/agent.rs`，用例 `crates/tandem-project/tests/code.rs`、`crates/tandem-agent/tests/reply.rs`、`crates/tandemsec/tests/agent.rs`、`crates/tandemsec/tests/cli.rs`
+- 相关：[设计文档](../design.md) §12 M3；`docs/whitebox-data-protection.md` §5、§7、§8；ADR 0006、ADR 0010；实现 `crates/tandem-project/src/code.rs`、`crates/tandem-agent/src/context.rs`、`crates/tandem-agent/src/reply.rs`、`crates/tandemsec/src/agent.rs`，用例 `crates/tandem-project/tests/code.rs`、`crates/tandem-agent/tests/reply.rs`、`crates/tandemsec/tests/agent.rs`、`crates/tandemsec/tests/cli.rs`
 
 ## 实际问题
 
@@ -29,4 +29,4 @@
 - 目前只支持三种语言；其它语言按行窗口取片段，没有函数边界。
 - 上游调用、下游处理这类跨函数上下文仍要靠人或模型逐段申请；累计外发量沿用外发记录中的字节统计，没有单独的“扩展深度”计数。
 - 模型的代码申请只出现在本轮输出和已记录的回复原文里，没有单独的数据表；`agent show` 不单独列出。
-- 新增依赖 tree-sitter 及三个语法 crate，已登记 `LICENSES.md`；构建需要 C 编译器（项目已因 SQLite、ring 需要）。
+- 新增依赖 tree-sitter 及三个语法 crate，已登记 [第三方许可清单](../third-party-licenses.md)；构建需要 C 编译器（项目已因 SQLite、ring 需要）。

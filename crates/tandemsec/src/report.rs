@@ -1,4 +1,4 @@
-//! `report learn` and `report accept`: report template tier 2 (PLAN §12 M2,
+//! `report learn` and `report accept`: report template tier 2 (design §12 M2,
 //! ADR 0013). A model proposes edits that turn a sample report into a
 //! template; the result is a draft that `report` refuses until a person has
 //! reviewed it and run `report accept`.

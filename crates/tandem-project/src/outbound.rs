@@ -1,5 +1,5 @@
 //! Outbound gateway: the only path by which project content may reach a model
-//! service (PLAN §5.2, §6.5, ADR 0006).
+//! service (design §5.2, §6.5, ADR 0006).
 //!
 //! A request is first previewed: the gateway picks the service from the
 //! project's own allow list, redacts the text for the outbound level, and
@@ -288,7 +288,7 @@ impl Project {
     }
 
     /// Lowering takes effect at once; raising either limit lets more data
-    /// leave the machine, so it needs a reason (PLAN §5.3).
+    /// leave the machine, so it needs a reason (design §5.3).
     pub fn set_outbound_limits(
         &mut self,
         limits: OutboundLimits,

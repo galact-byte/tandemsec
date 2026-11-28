@@ -6,7 +6,7 @@
 --   * 时间为 UTC 毫秒时间戳（INTEGER）。
 --   * 大段内容（流量正文、截图、工具原始输出、外发内容）不进数据库，
 --     存进内容寻址存储 <project-dir>/blobs/<sha256 前 2 位>/<sha256>，表里只存哈希。
---   * 审计日志按 PLAN §8.4 是只追加的哈希链 JSONL，不在本库。
+--   * 审计日志按 design §8.4 是只追加的哈希链 JSONL，不在本库。
 
 PRAGMA foreign_keys = ON;
 
@@ -28,7 +28,7 @@ CREATE TABLE project (
     name             TEXT NOT NULL,
     scenario         TEXT NOT NULL CHECK (scenario IN ('pentest', 'src', 'whitebox', 'research')),
     autonomy_level   TEXT NOT NULL CHECK (autonomy_level IN ('manual', 'copilot', 'autonomous')),
-    outbound_level   TEXT NOT NULL CHECK (outbound_level IN ('strict', 'controlled', 'open')),  -- PLAN §5.2
+    outbound_level   TEXT NOT NULL CHECK (outbound_level IN ('strict', 'controlled', 'open')),  -- design §5.2
     status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'archived')),
     created_at       INTEGER NOT NULL,
     updated_at       INTEGER NOT NULL
@@ -45,7 +45,7 @@ CREATE TABLE blob (
     created_at  INTEGER NOT NULL
 ) STRICT;
 
--- 所有对象的状态变更都追加到这里（PLAN §9.2 状态变更历史、§10.2 记录操作者与理由）。
+-- 所有对象的状态变更都追加到这里（design §9.2 状态变更历史、§10.2 记录操作者与理由）。
 CREATE TABLE state_change (
     id           TEXT PRIMARY KEY,
     object_type  TEXT NOT NULL,
@@ -61,7 +61,7 @@ CREATE TABLE state_change (
 
 CREATE INDEX state_change_object ON state_change (object_type, object_id, changed_at);
 
--- 审计日志 audit.jsonl 的锚点（PLAN §8.4、ADR 0003）：最后一条已提交记录的序号、
+-- 审计日志 audit.jsonl 的锚点（design §8.4、ADR 0003）：最后一条已提交记录的序号、
 -- 哈希与文件长度。与被审计的写操作同事务更新，日志尾部被截掉时可据此发现。
 CREATE TABLE audit_anchor (
     id        INTEGER PRIMARY KEY CHECK (id = 1),
@@ -73,7 +73,7 @@ CREATE TABLE audit_anchor (
 INSERT INTO audit_anchor (id, seq, hash, file_len)
 VALUES (1, 0, '0000000000000000000000000000000000000000000000000000000000000000', 0);
 
--- 人工调整过的字段加锁，工具与 AI 后续写入时跳过（PLAN §6.7）。
+-- 人工调整过的字段加锁，工具与 AI 后续写入时跳过（design §6.7）。
 CREATE TABLE field_lock (
     object_type  TEXT NOT NULL,
     object_id    TEXT NOT NULL,
@@ -193,7 +193,7 @@ CREATE TABLE session (
     updated_at     INTEGER NOT NULL
 ) STRICT;
 
--- 删除会话不删除证据（PLAN §9.5）：引用会话的列一律 ON DELETE SET NULL。
+-- 删除会话不删除证据（design §9.5）：引用会话的列一律 ON DELETE SET NULL。
 CREATE TABLE activity (
     id             TEXT PRIMARY KEY,
     task_id        TEXT REFERENCES task (id),
@@ -207,7 +207,7 @@ CREATE TABLE activity (
 ) STRICT;
 
 -- ---------------------------------------------------------------------------
--- 位置：黑盒与白盒共用（PLAN §9.3）
+-- 位置：黑盒与白盒共用（design §9.3）
 -- ---------------------------------------------------------------------------
 
 CREATE TABLE location (
@@ -227,7 +227,7 @@ CREATE TABLE location (
     start_column      INTEGER,
     end_line          INTEGER,
     end_column        INTEGER,
-    -- 去重键里的位置部分，由应用规范化生成（PLAN §9.4）
+    -- 去重键里的位置部分，由应用规范化生成（design §9.4）
     dedup_key         TEXT NOT NULL,
     created_at        INTEGER NOT NULL,
     CHECK (
@@ -253,7 +253,7 @@ CREATE TABLE finding (
     severity       TEXT NOT NULL CHECK (severity IN ('info', 'low', 'medium', 'high', 'critical')),
     description    TEXT,
     remediation    TEXT,
-    -- PLAN §10.2；confirmed / false_positive 只能由人工设定，由应用在写 state_change 时校验
+    -- design §10.2；confirmed / false_positive 只能由人工设定，由应用在写 state_change 时校验
     status         TEXT NOT NULL DEFAULT 'triage' CHECK (status IN (
                        'triage', 'pending_review', 'confirmed', 'false_positive',
                        'not_applicable', 'insufficient_evidence', 'fixed', 'pending_retest')),
@@ -284,7 +284,7 @@ CREATE TABLE observation (
     updated_at     INTEGER NOT NULL
 ) STRICT;
 
--- 原始证据，与分析结果分离（PLAN §9.5）；不随会话或观察删除。
+-- 原始证据，与分析结果分离（design §9.5）；不随会话或观察删除。
 CREATE TABLE evidence (
     id                TEXT PRIMARY KEY,
     kind              TEXT NOT NULL CHECK (kind IN ('http_exchange', 'screenshot', 'code_snippet', 'tool_output', 'file')),

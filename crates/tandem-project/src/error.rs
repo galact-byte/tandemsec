@@ -37,12 +37,12 @@ pub enum Error {
     #[error("unsupported project schema version {0:?}")]
     UnsupportedSchema(String),
 
-    /// PLAN §5.3: loosening a control (outbound level, limits, budget, prices)
+    /// design §5.3: loosening a control (outbound level, limits, budget, prices)
     /// needs an explicit, recorded human confirmation.
     #[error("this change loosens a control and requires a confirmation reason")]
     ConfirmationRequired,
 
-    /// PLAN §5.2: in a controlled project, external requests wait for a human.
+    /// design §5.2: in a controlled project, external requests wait for a human.
     #[error("this outbound request needs a human approval")]
     ApprovalRequired,
 
@@ -95,7 +95,7 @@ pub enum Error {
     #[error("cryptography error: {0}")]
     Crypto(&'static str),
 
-    /// PLAN §9.6: traffic bodies are purged only once the engagement is over.
+    /// design §9.6: traffic bodies are purged only once the engagement is over.
     #[error("archive the project before purging traffic bodies")]
     NotArchived,
 
@@ -106,7 +106,7 @@ pub enum Error {
     #[error("blob {sha256} does not match its hash")]
     BlobCorrupt { sha256: String },
 
-    /// PLAN §10.2: tools and AI may only move a finding to pending review.
+    /// design §10.2: tools and AI may only move a finding to pending review.
     #[error("{actor} may not {action}")]
     NotPermitted {
         actor: crate::model::Actor,
