@@ -133,7 +133,7 @@ static HOST_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
 });
 static PLACEHOLDER: LazyLock<Regex> = LazyLock::new(|| re(r"\b(?:SECRET|EMAIL|IP|HOST)_\d{3,}\b"));
 
-fn find_spans(text: &str, mode: Mode, hosts: &ProjectHosts) -> Vec<Span> {
+fn find_spans(text: &str, mode: Mode, hosts: &ProjectHosts, secrets: &[String]) -> Vec<Span> {
     let mut spans = Vec::new();
     let mut cookies = Vec::new();
     let mut push = |m: Option<regex::Match<'_>>, kind| {
@@ -207,6 +207,15 @@ fn find_spans(text: &str, mode: Mode, hosts: &ProjectHosts) -> Vec<Span> {
         }
     }
 
+    for secret in secrets {
+        for (start, found) in text.match_indices(secret.as_str()) {
+            spans.push(Span {
+                start,
+                end: start + found.len(),
+                kind: Kind::Secret,
+            });
+        }
+    }
     spans.append(&mut cookies);
     // Earliest first, the longest of those first; overlapping later spans lose.
     spans.sort_by(|a, b| a.start.cmp(&b.start).then(b.end.cmp(&a.end)));
@@ -278,9 +287,10 @@ pub(crate) fn redact(
     text: &str,
     mode: Mode,
     hosts: &ProjectHosts,
+    secrets: &[String],
     now: i64,
 ) -> Result<(String, u64)> {
-    let spans = find_spans(text, mode, hosts);
+    let spans = find_spans(text, mode, hosts, secrets);
     let mut out = String::with_capacity(text.len());
     let mut at = 0;
     for span in &spans {
@@ -291,6 +301,40 @@ pub(crate) fn redact(
     }
     out.push_str(&text[at..]);
     Ok((out, spans.len() as u64))
+}
+
+/// Secrets shorter than this are only replaced where a pattern finds them:
+/// matching a value like `1` or `abc` everywhere would wreck the text.
+const KNOWN_SECRET_MIN_CHARS: usize = 8;
+
+/// Records `value` as a secret found by a scanner, so later text gets it
+/// replaced wherever it appears. Call inside a transaction.
+pub(crate) fn register_secret(
+    conn: &Connection,
+    sealer: &Sealer,
+    value: &str,
+    now: i64,
+) -> Result<String> {
+    placeholder(conn, sealer, Kind::Secret, value, now)
+}
+
+/// Secrets already replaced once or registered by a scanner, long enough to
+/// be replaced wherever they appear.
+pub(crate) fn known_secrets(conn: &Connection, sealer: &Sealer) -> Result<Vec<String>> {
+    let mut stmt = conn
+        .prepare("SELECT placeholder, value, sealed FROM redaction_entry WHERE kind = 'secret'")?;
+    let rows = stmt.query_map([], |row| {
+        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+    })?;
+    let mut secrets = Vec::new();
+    for row in rows {
+        let (placeholder, value, sealed) = row?;
+        let secret = reveal(Some(sealer), &placeholder, Kind::Secret, value, sealed)?;
+        if secret.chars().count() >= KNOWN_SECRET_MIN_CHARS {
+            secrets.push(secret);
+        }
+    }
+    Ok(secrets)
 }
 
 /// Host names already replaced once; later bare mentions get the same placeholder.

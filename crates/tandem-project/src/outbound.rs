@@ -377,10 +377,12 @@ impl Project {
                 let now = now_ms();
                 let tx = self.conn.transaction()?;
                 hosts.names.extend(redact::known_hosts(&tx, sealer)?);
+                let secrets = redact::known_secrets(&tx, sealer)?;
                 let mut messages = Vec::with_capacity(request.messages.len());
                 let mut count = 0;
                 for m in request.messages {
-                    let (text, n) = redact::redact(&tx, sealer, &m.text, mode, &hosts, now)?;
+                    let (text, n) =
+                        redact::redact(&tx, sealer, &m.text, mode, &hosts, &secrets, now)?;
                     count += n;
                     messages.push(OutboundMessage { role: m.role, text });
                 }

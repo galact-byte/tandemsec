@@ -49,6 +49,15 @@
 | SQLite | 公有领域 | libsqlite3-sys（bundled） | 无需署名 |
 | icu_* / zerovec / yoke / zerofrom / tinystr / litemap / writeable / zerotrie / potential_utf | Unicode-3.0 | url → idna（国际化域名） | 分发时随附 Unicode 许可文本 |
 
+## 外部工具（不随程序分发）
+
+用户自行安装，程序以参数数组启动其可执行文件并读取 SARIF 输出，不链接、不打包。
+
+| 工具 | 核对版本 | 许可 | 调用方 | 用途 |
+|---|---|---|---|---|
+| Opengrep | 2.1.0 | LGPL-2.1 | `repo scan` | 静态分析，输出 SARIF |
+| Gitleaks | 8.30.1 | MIT | `repo secrets` | 密钥识别，输出 SARIF；不使用其内置规则以外的远程规则源 |
+
 ## 待办
 
 - hudsucker 0.25 强制打开 rcgen 的默认特性，导致 ring 与 aws-lc-rs 两套加密后端同时编译。产品化前评估是否统一为一套（影响构建时间与体积，不影响许可）。

@@ -439,7 +439,7 @@ fn lost_key(project: &Project) -> Result<crate::Error> {
 /// without one gets a new key, stored before it is bound so that a failing
 /// store never leaves a bound key nobody has. A bound key missing from the
 /// store is an error: replacing it silently would orphan the mapping.
-fn unlock(project: &mut Project, keys: &dyn KeyStore) -> Result<()> {
+pub(crate) fn unlock(project: &mut Project, keys: &dyn KeyStore) -> Result<()> {
     let account = redaction_account(project)?;
     match keys.get(&account)? {
         Some(text) => match project.unlock_redaction(RedactionKey::from_recovery(&text)?) {

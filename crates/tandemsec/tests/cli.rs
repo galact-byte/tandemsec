@@ -577,3 +577,46 @@ fn opengrep_scans_refuse_missing_binaries_and_remote_rules() {
     assert!(err.contains("opengrep config"), "{err}");
     assert!(data.project().observations().unwrap().is_empty());
 }
+
+#[test]
+fn gitleaks_scans_refuse_missing_binaries_and_keep_the_key_in_the_store() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "t", "--scenario", "whitebox"]);
+    let src = data.path().join("src");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.py"), "print(1)\n").unwrap();
+    data.ok(&["repo", "import", "-p", "t", src.to_str().unwrap()]);
+    let repo = data.project().repositories().unwrap().remove(0).id;
+
+    let missing = data.path().join("no-gitleaks");
+    let err = data
+        .run(&[
+            "repo",
+            "secrets",
+            "-p",
+            "t",
+            &repo,
+            "--gitleaks",
+            missing.to_str().unwrap(),
+        ])
+        .unwrap_err();
+    assert!(err.contains("gitleaks binary"), "{err}");
+    // The scan unlocked redaction first, so the new key is already stored.
+    assert_eq!(data.keys().entries().len(), 1);
+
+    let err = data
+        .run(&[
+            "repo",
+            "secrets",
+            "-p",
+            "t",
+            &repo,
+            "--gitleaks",
+            missing.to_str().unwrap(),
+            "--config",
+            data.path().join("no-rules.toml").to_str().unwrap(),
+        ])
+        .unwrap_err();
+    assert!(err.contains("gitleaks"), "{err}");
+    assert!(data.project().observations().unwrap().is_empty());
+}

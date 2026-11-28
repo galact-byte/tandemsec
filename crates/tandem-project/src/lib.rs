@@ -6,6 +6,7 @@ mod agent;
 mod audit;
 mod error;
 mod findings;
+mod gitleaks;
 mod har;
 mod model;
 mod opengrep;
@@ -30,6 +31,7 @@ pub use agent::{
 };
 pub use audit::AuditStatus;
 pub use error::{Error, Result};
+pub use gitleaks::GitleaksScan;
 pub use model::{
     Actor, Asset, AssetAdded, AssetKind, AssetStatus, AutonomyLevel, BodyRef, CodeLocation,
     CodeRepository, Confidence, DecidedBy, Evidence, EvidenceKind, Exchange, ExchangeFilter,

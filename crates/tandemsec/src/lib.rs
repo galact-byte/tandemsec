@@ -21,14 +21,14 @@ use std::time::Duration;
 use agent::{AgentCmd, agent_cmd};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 pub use keys::{KeyStore, SystemKeyStore};
-use outbound::{OutboundCmd, outbound_cmd};
+use outbound::{OutboundCmd, outbound_cmd, unlock};
 use report::{ReportCmd, report_cmd};
 use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, Exchange, ExchangeFilter, FieldWrite,
-    FindingField, FindingStatus, HttpLocation, Location, NewAsset, NewEvidence, NewObservation,
-    NewProject, NewRepository, NewRule, ObservationStatus, OpengrepScan, Operation, Operations,
-    Project, RuleEffect, SarifImport, Scenario, Severity, TargetKind, ToolFormat, ToolImport,
-    Workspace,
+    FindingField, FindingStatus, GitleaksScan, HttpLocation, Location, NewAsset, NewEvidence,
+    NewObservation, NewProject, NewRepository, NewRule, ObservationStatus, OpengrepScan, Operation,
+    Operations, Project, RuleEffect, SarifImport, Scenario, Severity, TargetKind, ToolFormat,
+    ToolImport, Workspace,
 };
 use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
 
@@ -316,6 +316,20 @@ enum RepoCmd {
         #[arg(long)]
         opengrep: Option<PathBuf>,
     },
+    /// Run Gitleaks on a repository snapshot, import the secrets it finds and
+    /// register them for redaction (the stored copies keep only placeholders)
+    Secrets {
+        #[command(flatten)]
+        sel: Sel,
+        /// Repository id (see `repo list`)
+        repository: String,
+        /// Local Gitleaks rule file (defaults to the built-in rules)
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Gitleaks executable (defaults to `gitleaks` on PATH)
+        #[arg(long)]
+        gitleaks: Option<PathBuf>,
+    },
     List {
         #[command(flatten)]
         sel: Sel,
@@ -480,7 +494,7 @@ where
         Command::Project(cmd) => project_cmd(&data, cmd, out),
         Command::Rule(cmd) => rule_cmd(&data, cmd, out),
         Command::Asset(cmd) => asset_cmd(&data, cmd, out),
-        Command::Repo(cmd) => repo_cmd(&data, cmd, out),
+        Command::Repo(cmd) => repo_cmd(&data, cmd, env.keys, out),
         Command::Import { sel, format, file } => import(&data, &sel, format, &file, out),
         Command::History {
             sel,
@@ -803,7 +817,7 @@ fn asset_cmd(data: &Path, cmd: AssetCmd, out: &mut dyn Write) -> Result<()> {
     Ok(())
 }
 
-fn repo_cmd(data: &Path, cmd: RepoCmd, out: &mut dyn Write) -> Result<()> {
+fn repo_cmd(data: &Path, cmd: RepoCmd, keys: &dyn KeyStore, out: &mut dyn Write) -> Result<()> {
     match cmd {
         RepoCmd::Import {
             sel,
@@ -857,6 +871,22 @@ fn repo_cmd(data: &Path, cmd: RepoCmd, out: &mut dyn Write) -> Result<()> {
             };
             let scan = OpengrepScan { binary, configs };
             let imported = open(data, &sel.project)?.scan_opengrep(&repository, &scan)?;
+            report_sarif_import(&imported, out)?;
+        }
+        RepoCmd::Secrets {
+            sel,
+            repository,
+            config,
+            gitleaks,
+        } => {
+            let binary = match gitleaks {
+                Some(path) => path,
+                None => find_on_path("gitleaks")
+                    .ok_or("gitleaks not found on PATH; pass --gitleaks <path>")?,
+            };
+            let mut project = open(data, &sel.project)?;
+            unlock(&mut project, keys)?;
+            let imported = project.scan_gitleaks(&repository, &GitleaksScan { binary, config })?;
             report_sarif_import(&imported, out)?;
         }
         RepoCmd::List { sel } => {

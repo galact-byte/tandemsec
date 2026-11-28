@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeSet, HashMap};
 
+use rusqlite::Transaction;
 use serde_json::{Value, json};
 
 use crate::audit::{self, Event as AuditEvent};
@@ -20,6 +21,7 @@ use crate::model::{
     ObservationAdded, Severity,
 };
 use crate::project::{Project, now_ms};
+use crate::redaction::Sealer;
 use crate::traffic::sha256_hex;
 
 const TOOL: &str = "sarif";
@@ -41,16 +43,30 @@ impl Project {
     /// observations with the raw result kept as evidence; suppressed and
     /// passing results are counted as skipped.
     pub fn import_sarif(&mut self, repository_id: &str, output: &[u8]) -> Result<SarifImport> {
+        self.import_sarif_with(repository_id, output, |_, _, _| Ok(()))
+    }
+
+    /// [`Project::import_sarif`] with `prepare` run inside the import
+    /// transaction before the document is validated; it may rewrite the
+    /// document (e.g. seal secrets) and its writes commit or roll back with
+    /// the import.
+    pub(crate) fn import_sarif_with(
+        &mut self,
+        repository_id: &str,
+        output: &[u8],
+        prepare: impl FnOnce(&Transaction, Option<&Sealer>, &mut Value) -> Result<()>,
+    ) -> Result<SarifImport> {
         self.ensure_active()?;
         let repository = self.repository(repository_id)?;
         let bad = |reason: String| Error::InvalidToolOutput { tool: TOOL, reason };
         let text = std::str::from_utf8(output).map_err(|e| bad(format!("not UTF-8 ({e})")))?;
-        let doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+        let mut doc: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|e| bad(format!("not JSON ({e})")))?;
-        let parsed = parse(&doc).map_err(bad)?;
 
         let dir = self.blobs_dir();
         let tx = self.conn.transaction()?;
+        prepare(&tx, self.sealer.as_ref(), &mut doc)?;
+        let parsed = parse(&doc).map_err(bad)?;
         let mut out = SarifImport {
             observations: Vec::new(),
             skipped: parsed.skipped,

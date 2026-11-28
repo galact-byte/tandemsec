@@ -26,3 +26,7 @@ workspace = true
 [[test]]
 name = "opengrep"
 harness = false
+
+[[test]]
+name = "gitleaks"
+harness = false
