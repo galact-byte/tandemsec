@@ -5,7 +5,8 @@
 //!
 //! Field names follow each tool's own encoder: nuclei `pkg/output/output.go`
 //! `ResultEvent`, httpx `runner/types.go` `Result`, dddd-next
-//! `internal/reporter/json.go`, and nmap `-oX` (xmloutputversion 1.05).
+//! `internal/reporter/json.go`, afrog `pkg/report/json.go` `JsonResult`, and
+//! nmap `-oX` (xmloutputversion 1.05).
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -34,6 +35,8 @@ pub enum ToolFormat {
     Nmap,
     /// dddd-next JSON lines report.
     DdddNext,
+    /// afrog `-json-all` report: a JSON array of results.
+    Afrog,
 }
 
 impl ToolFormat {
@@ -43,6 +46,7 @@ impl ToolFormat {
             Self::Httpx => "httpx",
             Self::Nmap => "nmap",
             Self::DdddNext => "dddd-next",
+            Self::Afrog => "afrog",
         }
     }
 }
@@ -72,6 +76,7 @@ impl Project {
             ToolFormat::Nuclei => parse_json(text, nuclei),
             ToolFormat::Httpx => parse_json(text, httpx),
             ToolFormat::DdddNext => parse_json(text, dddd_next),
+            ToolFormat::Afrog => parse_json(text, afrog),
             ToolFormat::Nmap => parse_nmap(text),
         }
         .map_err(bad)?;
@@ -370,6 +375,35 @@ fn dddd_finding(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
         vuln_class: Some(id.to_owned()),
         location: target.and_then(web_url),
         severity: severity(item, "/finding/Severity"),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+fn afrog(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let id = required(item, "/pocinfo/id")?;
+    // The scanned URL. `fulltarget` is the exact request path; `target` the base.
+    let full = text(item, "/fulltarget").or_else(|| text(item, "/target"));
+    let mut detail = Vec::new();
+    detail.extend(text(item, "/pocinfo/infodescription").map(str::to_owned));
+    detail.extend(full.map(|t| format!("Target: {t}")));
+    let references = strings(item, "/pocinfo/inforeference");
+    if !references.is_empty() {
+        detail.push(format!("References: {}", references.join(", ")));
+    }
+    parsed.records.push(Record {
+        assets: full
+            .and_then(target_host)
+            .map(|h| (AssetKind::Host, h))
+            .into_iter()
+            .collect(),
+        title: text(item, "/pocinfo/infoname").unwrap_or(id).to_owned(),
+        vuln_class: Some(id.to_owned()),
+        location: full.and_then(web_url),
+        severity: severity(item, "/pocinfo/infoseg"),
         confidence: None,
         detail,
         raw,

@@ -367,6 +367,7 @@ const IMPORT_FORMATS = [
   ["httpx", "httpx（JSONL）"],
   ["nmap", "nmap（XML）"],
   ["dddd-next", "dddd-next（JSONL）"],
+  ["afrog", "afrog（JSON）"],
   ["har", "HAR（浏览器导出的流量）"],
 ];
 
@@ -396,8 +397,9 @@ async function scanDialog() {
   const tool = el("select", {},
     el("option", { value: "nuclei", text: "nuclei（漏洞模板）" }),
     el("option", { value: "httpx", text: "httpx（站点探测）" }),
-    el("option", { value: "nmap", text: "nmap（端口扫描）" }));
-  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx 填 http(s) 网址，nmap 填 IP 地址", spellcheck: "false" });
+    el("option", { value: "nmap", text: "nmap（端口扫描）" }),
+    el("option", { value: "afrog", text: "afrog（漏洞 POC）" }));
+  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx、afrog 填 http(s) 网址，nmap 填 IP 地址", spellcheck: "false" });
   const templates = el("textarea", { rows: 2, placeholder: "本机模板文件或目录，每行一个；留空用 nuclei 默认模板", spellcheck: "false" });
   const ports = el("input", { type: "text", placeholder: "例如 80,443,8000-8100；留空用 nmap 默认端口" });
   const insecure = el("input", { type: "checkbox" });

@@ -494,6 +494,7 @@ enum ScanArg {
     Nuclei,
     Httpx,
     Nmap,
+    Afrog,
 }
 
 impl From<ScanArg> for ScanTool {
@@ -502,6 +503,7 @@ impl From<ScanArg> for ScanTool {
             ScanArg::Nuclei => Self::Nuclei,
             ScanArg::Httpx => Self::Httpx,
             ScanArg::Nmap => Self::Nmap,
+            ScanArg::Afrog => Self::Afrog,
         }
     }
 }
@@ -513,6 +515,7 @@ enum ImportFormat {
     Httpx,
     Nmap,
     DdddNext,
+    Afrog,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1147,6 +1150,7 @@ fn import(
         ImportFormat::Httpx => ToolFormat::Httpx,
         ImportFormat::Nmap => ToolFormat::Nmap,
         ImportFormat::DdddNext => ToolFormat::DdddNext,
+        ImportFormat::Afrog => ToolFormat::Afrog,
     };
     let imported = project.import_tool_output(tool, &bytes)?;
     report_tool_import(&imported, out)

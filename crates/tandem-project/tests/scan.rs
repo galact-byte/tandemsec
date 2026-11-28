@@ -16,7 +16,7 @@ use tandem_project::{
     TargetKind, ToolScan,
 };
 
-const TOOLS: [&str; 3] = ["nuclei", "httpx", "nmap"];
+const TOOLS: [&str; 4] = ["nuclei", "httpx", "nmap", "afrog"];
 /// Variables that could route scanner traffic around the proxy or send
 /// results elsewhere; the parent sets them so the test sees they are dropped.
 const LEAKY_ENV: [&str; 4] = ["NO_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PDCP_API_KEY"];
@@ -25,6 +25,7 @@ const PROXY: &str = "http://127.0.0.1:18898";
 
 const NUCLEI_HIT: &str = r#"{"template-id":"exposed-panel","info":{"name":"Exposed Admin Panel","author":["pdteam"],"severity":"medium"},"type":"http","host":"127.0.0.1","port":"8080","scheme":"http","url":"http://127.0.0.1:8080","matched-at":"http://127.0.0.1:8080/admin","timestamp":"2026-11-28T10:00:00+08:00","matcher-status":true}"#;
 const HTTPX_OK: &str = r#"{"timestamp":"2026-11-28T10:00:00+08:00","port":"8080","url":"http://127.0.0.1:8080","input":"http://127.0.0.1:8080","title":"Lab","scheme":"http","webserver":"nginx","method":"GET","host":"127.0.0.1","path":"/","status_code":200,"content_length":12,"failed":false}"#;
+const AFROG_HIT: &str = r#"[{"isvul":true,"target":"http://127.0.0.1:8080","fulltarget":"http://127.0.0.1:8080/admin","pocinfo":{"id":"exposed-admin","infoname":"Exposed Admin Panel","infoauthor":"zan8in","infoseg":"medium","infodescription":"admin panel","inforeference":null},"pocresult":[]}]"#;
 const NMAP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <nmaprun scanner="nmap" args="nmap" xmloutputversion="1.05">
 <host><status state="up"/><address addr="127.0.0.1" addrtype="ipv4"/>
@@ -37,7 +38,7 @@ fn main() {
     let exe = std::env::current_exe().unwrap();
     let stem = exe.file_stem().unwrap().to_string_lossy().into_owned();
     if TOOLS.contains(&stem.as_str()) {
-        fake_tool(&exe);
+        fake_tool(&exe, &stem);
     }
     // The tests need these variables set in the process that runs the scans;
     // re-running under them avoids mutating this process's environment.
@@ -50,7 +51,7 @@ fn main() {
         let status = child.status().unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    let tests: [(&str, fn()); 7] = [
+    let tests: [(&str, fn()); 8] = [
         (
             "nuclei_runs_through_the_proxy_and_imports_results",
             nuclei_runs_through_the_proxy_and_imports_results,
@@ -73,6 +74,10 @@ fn main() {
             bad_inputs_are_refused_before_running,
         ),
         ("failed_runs_store_nothing", failed_runs_store_nothing),
+        (
+            "afrog_runs_through_the_proxy_and_imports_results",
+            afrog_runs_through_the_proxy_and_imports_results,
+        ),
     ];
     for (name, test) in tests {
         test();
@@ -81,7 +86,7 @@ fn main() {
     println!("test result: ok. {} passed", tests.len());
 }
 
-fn fake_tool(exe: &Path) -> ! {
+fn fake_tool(exe: &Path, stem: &str) -> ! {
     let dir = exe.parent().unwrap();
     let control: Value =
         serde_json::from_slice(&std::fs::read(dir.join("control.json")).unwrap()).unwrap();
@@ -94,7 +99,16 @@ fn fake_tool(exe: &Path) -> ! {
         "env": env,
     });
     std::fs::write(dir.join("args.log"), log.to_string()).unwrap();
-    print!("{}", control["stdout"].as_str().unwrap_or(""));
+    // afrog writes results to the file after its -json flag, not to stdout, so
+    // its output goes only there and tests see the file is what is read back.
+    // (httpx also has a -json flag, but it is a boolean with no path.)
+    if stem == "afrog" {
+        let args: Vec<String> = std::env::args().collect();
+        let at = args.iter().position(|a| a == "-json").expect("afrog -json");
+        std::fs::write(&args[at + 1], control["stdout"].as_str().unwrap_or("")).unwrap();
+    } else {
+        print!("{}", control["stdout"].as_str().unwrap_or(""));
+    }
     eprint!("{}", control["stderr"].as_str().unwrap_or(""));
     std::process::exit(control["exit"].as_i64().unwrap_or(0) as i32);
 }
@@ -298,6 +312,45 @@ fn nmap_scans_in_scope_addresses_only() {
         "{err:?}"
     );
     assert!(ran(&binary).is_none());
+}
+
+fn afrog_runs_through_the_proxy_and_imports_results() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    // afrog writes JSON to a file; the stand-in reads -json and writes there.
+    let binary = install(&root, "afrog", "afrog", AFROG_HIT, 0);
+    let job = scan(ScanTool::Afrog, binary.clone(), &["http://127.0.0.1:8080/"]);
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    let obs = &p.observations().unwrap()[0];
+    assert_eq!(obs.origin, Actor::Tool);
+    assert_eq!(obs.origin_detail.as_deref(), Some("afrog"));
+    assert!(!obs.trusted);
+    assert_eq!(obs.title, "Exposed Admin Panel");
+
+    let log = ran(&binary).expect("afrog ran");
+    let args = args(&log);
+    // afrog takes its target with -t, not -u.
+    assert_eq!(flag(&args, "-t"), "http://127.0.0.1:8080/");
+    assert_eq!(flag(&args, "-proxy"), PROXY);
+    // -json <file>: results go to a file we read back.
+    let out = PathBuf::from(flag(&args, "-json"));
+    assert!(!out.exists(), "the output file is cleaned up");
+    for required in ["-silent", "-doh", "-disable-update-check", "-no-color"] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    // A user config could re-enable OOB callbacks or another proxy.
+    let config = PathBuf::from(flag(&args, "-config"));
+    assert!(!config.exists(), "the empty config is cleaned up");
+    assert_eq!(log["env"], json!([]), "proxy bypass variables are dropped");
+
+    let ran = events(&p)
+        .into_iter()
+        .find(|e| e["event"] == "tool.ran")
+        .expect("tool.ran audited");
+    assert_eq!(ran["data"]["tool"], "afrog");
+    assert_eq!(ran["data"]["proxy"], PROXY);
 }
 
 fn out_of_scope_targets_never_start_the_tool() {

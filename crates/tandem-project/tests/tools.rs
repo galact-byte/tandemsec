@@ -27,6 +27,10 @@ const DDDD: &str = concat!(
     "\n",
 );
 
+// afrog pkg/report/json.go JsonResult: an array; severity is `infoseg`,
+// the vuln name `infoname`, and `pocresult` carries the raw request/response.
+const AFROG: &str = r#"[{"isvul":true,"target":"https://shop.example.com:8443","fulltarget":"https://shop.example.com:8443/seeyon/thirdpartyController.do","pocinfo":{"id":"seeyon-thirdpartyController-rce","infoname":"Seeyon OA thirdpartyController RCE","infoauthor":"zan8in","infoseg":"high","infodescription":"Seeyon OA remote code execution","inforeference":["https://example.com/seeyon"]},"pocresult":[{"request":"POST /seeyon/thirdpartyController.do HTTP/1.1\r\nHost: shop.example.com:8443\r\n\r\n","response":"HTTP/1.1 200 OK\r\n\r\n"}]},{"isvul":true,"target":"https://shop.example.com:8443","fulltarget":"https://shop.example.com:8443/","pocinfo":{"id":"tomcat-detect","infoname":"Apache Tomcat Detected","infoauthor":"zan8in","infoseg":"info","infodescription":"","inforeference":null},"pocresult":[]}]"#;
+
 const NMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE nmaprun>
 <?xml-stylesheet href="file:///E:/CTF/Nmap/nmap.xsl" type="text/xsl"?>
@@ -348,6 +352,50 @@ fn dddd_next_reports_cover_fingerprints_and_findings() {
         spring.location.as_ref().unwrap().as_http().unwrap().url,
         "https://shop.example.com:8443/app"
     );
+}
+
+#[test]
+fn afrog_results_become_tool_observations() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(ToolFormat::Afrog, AFROG.as_bytes())
+        .unwrap();
+    assert_eq!(out.observations.len(), 2);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+
+    let rce = &obs[0];
+    assert_eq!(rce.title, "Seeyon OA thirdpartyController RCE");
+    assert_eq!(
+        rce.vuln_class.as_deref(),
+        Some("seeyon-thirdpartyController-rce")
+    );
+    assert_eq!(rce.severity, Some(Severity::High));
+    assert_eq!(rce.origin, Actor::Tool);
+    assert!(!rce.trusted);
+    assert_eq!(
+        rce.location.as_ref().unwrap().as_http().unwrap().url,
+        "https://shop.example.com:8443/seeyon/thirdpartyController.do"
+    );
+    let detail = rce.detail.as_deref().unwrap();
+    assert!(
+        detail.contains("Seeyon OA remote code execution"),
+        "{detail}"
+    );
+    assert_eq!(
+        asset_value(&p, rce.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "shop.example.com".into())
+    );
+
+    let tomcat = &obs[1];
+    assert_eq!(tomcat.title, "Apache Tomcat Detected");
+    assert_eq!(tomcat.severity, Some(Severity::Info));
 }
 
 #[test]

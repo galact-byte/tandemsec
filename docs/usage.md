@@ -55,6 +55,7 @@ tandemsec replay -p demo <流量编号>     # 需要 active_scan 授权
 tandemsec import -p demo nuclei nuclei.jsonl
 tandemsec import -p demo httpx httpx.jsonl
 tandemsec import -p demo nmap scan.xml          # nmap -oX 输出
+tandemsec import -p demo afrog afrog.json        # afrog -json 输出
 tandemsec import -p demo dddd-next result.json
 ```
 
@@ -65,10 +66,11 @@ tandemsec import -p demo dddd-next result.json
 ```sh
 tandemsec scan -p demo nuclei https://app.example.com/ --template ./my-templates
 tandemsec scan -p demo httpx https://app.example.com/ --bin D:/tools/httpx.exe
+tandemsec scan -p demo afrog https://app.example.com/ --bin D:/CTF/afrog.exe
 tandemsec scan -p demo nmap 192.0.2.10 --ports 80,443,8000-8100
 ```
 
-每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
+每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板；afrog 用它已安装的 POC 库，结果写到临时文件再读回。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
 
 **4. 白盒：导入代码并扫描**
 

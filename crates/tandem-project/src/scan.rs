@@ -10,9 +10,13 @@
 //! cannot use an HTTP proxy; it only gets literal addresses and `-n`, so it
 //! neither resolves names nor scans anything that was not checked.
 //!
-//! Arguments follow each tool's flag definitions: nuclei `cmd/nuclei/main.go`
-//! and httpx `runner/options.go` (goflags; `-u` and `-proxy` split values on
-//! commas, so commas are refused), and the nmap reference guide.
+//! Arguments follow each tool's flag definitions: nuclei `cmd/nuclei/main.go`,
+//! httpx `runner/options.go` and afrog `pkg/config/options.go` (goflags; `-u`,
+//! `-t` and `-proxy` split values on commas, so commas are refused), and the
+//! nmap reference guide. afrog writes its results to a file (`-json`), which is
+//! read back and removed; it also reaches out on its own for update checks and
+//! out-of-band callbacks, so `-disable-update-check` is passed and `-oob` never
+//! is, and the empty `-config` keeps a user file from re-enabling either.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -39,7 +43,7 @@ const PROXY_VARIABLES: [&str; 5] = [
     "NO_PROXY",
     "ENABLE_CLOUD_UPLOAD",
 ];
-const TOOL_PREFIXES: [&str; 3] = ["PDCP_", "NUCLEI_", "HTTPX_"];
+const TOOL_PREFIXES: [&str; 4] = ["PDCP_", "NUCLEI_", "HTTPX_", "AFROG_"];
 
 /// A scanner [`Project::scan_tool`] can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,6 +51,7 @@ pub enum ScanTool {
     Nuclei,
     Httpx,
     Nmap,
+    Afrog,
 }
 
 impl ScanTool {
@@ -59,6 +64,7 @@ impl ScanTool {
             Self::Nuclei => ToolFormat::Nuclei,
             Self::Httpx => ToolFormat::Httpx,
             Self::Nmap => ToolFormat::Nmap,
+            Self::Afrog => ToolFormat::Afrog,
         }
     }
 
@@ -129,6 +135,8 @@ impl Project {
 
         let args: Vec<String> = targets.into_iter().map(|(_, _, arg)| arg).collect();
         let config = EmptyConfig::create(tool)?;
+        // afrog reports to a file, not stdout; everything else uses stdout.
+        let output = ResultFile::create(tool)?;
         let mut command = Command::new(&scan.binary);
         match tool {
             ScanTool::Nuclei => {
@@ -148,6 +156,12 @@ impl Project {
                 command.args(["-json", "-silent", "-no-color", "-disable-update-check"]);
                 command.arg("-no-fallback-scheme");
             }
+            ScanTool::Afrog => {
+                // afrog writes its JSON to a file, so -json points at one we
+                // read back. -doh keeps it from also writing an HTML report.
+                command.args(["-silent", "-no-color", "-disable-update-check", "-doh"]);
+                command.arg("-json").arg(output.as_ref().unwrap().path());
+            }
             ScanTool::Nmap => {
                 command.args(["-n", "-oX", "-"]);
                 if args.iter().any(|a| a.contains(':')) {
@@ -164,25 +178,29 @@ impl Project {
         if let Some(proxy) = &proxy {
             command.args(["-proxy", proxy]);
         }
+        let target_flag = match tool {
+            ScanTool::Afrog => "-t",
+            _ => "-u",
+        };
         if tool == ScanTool::Nmap {
             command.args(&args);
         } else {
             for arg in &args {
-                command.args(["-u", arg]);
+                command.args([target_flag, arg]);
             }
         }
         command.stdin(Stdio::null());
         for key in leaky_variables() {
             command.env_remove(key);
         }
-        let output = command.output().map_err(|source| Error::Io {
+        let stdout = command.output().map_err(|source| Error::Io {
             path: scan.binary.clone(),
             source,
         });
         drop(config);
-        let output = output?;
+        let stdout = stdout?;
 
-        let exit_code = output.status.code();
+        let exit_code = stdout.status.code();
         audit::append(
             &self.conn,
             AuditEvent {
@@ -196,15 +214,19 @@ impl Project {
                     "templates": templates.iter().map(|t| t.display().to_string()).collect::<Vec<_>>(),
                     "ports": ports,
                     "exit_code": exit_code,
-                    "stdout_bytes": output.stdout.len(),
+                    "stdout_bytes": stdout.stdout.len(),
                 }),
             },
             now_ms(),
         )?;
         if exit_code != Some(0) {
-            return Err(failure(tool.name(), &output));
+            return Err(failure(tool.name(), &stdout));
         }
-        self.import_tool_output(tool.format(), &output.stdout)
+        let results = match &output {
+            Some(file) => file.read()?,
+            None => stdout.stdout,
+        };
+        self.import_tool_output(tool.format(), &results)
     }
 }
 
@@ -389,6 +411,46 @@ impl EmptyConfig {
 }
 
 impl Drop for EmptyConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// A file afrog writes its JSON results to, read back after the run and
+/// removed on drop. Only tools that report to a file (afrog) get one.
+struct ResultFile(PathBuf);
+
+impl ResultFile {
+    fn create(tool: ScanTool) -> Result<Option<Self>> {
+        if tool != ScanTool::Afrog {
+            return Ok(None);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "tandemsec-{}-{}.json",
+            tool.name(),
+            uuid::Uuid::now_v7()
+        ));
+        Ok(Some(Self(path)))
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.0
+    }
+
+    /// The file afrog wrote, or empty if it found nothing and wrote nothing.
+    fn read(&self) -> Result<Vec<u8>> {
+        match std::fs::read(&self.0) {
+            Ok(bytes) => Ok(bytes),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(source) => Err(Error::Io {
+                path: self.0.clone(),
+                source,
+            }),
+        }
+    }
+}
+
+impl Drop for ResultFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
