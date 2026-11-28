@@ -68,12 +68,16 @@
 
 ## 外部工具（不随程序分发）
 
-用户自行安装，程序以参数数组启动其可执行文件并读取 SARIF 输出，不链接、不打包。
+用户自行安装，程序以参数数组启动其可执行文件并读取输出，不链接、不打包。
 
 | 工具 | 核对版本 | 许可 | 调用方 | 用途 |
 |---|---|---|---|---|
 | Opengrep | 2.1.0 | LGPL-2.1 | `repo scan` | 静态分析，输出 SARIF |
 | Gitleaks | 8.30.1 | MIT | `repo secrets` | 密钥识别，输出 SARIF；不使用其内置规则以外的远程规则源 |
+| nuclei | 3.4.10 | MIT | `scan … nuclei` | 按本地模板扫描，输出 JSONL |
+| httpx（ProjectDiscovery） | — | MIT | `scan … httpx` | HTTP 探测，输出 JSONL；未实机运行，许可依据其仓库 LICENSE.md |
+| Nmap | 7.95 | Nmap Public Source License 0.95 | `scan … nmap` | 端口扫描，输出 XML |
+| adb（Android SDK Platform-Tools） | 模拟器自带 | Apache-2.0（AOSP 源码） | `android` | 向模拟器推送 CA、设置代理 |
 
 ## 待办
 
