@@ -7,7 +7,7 @@
 按授权范围抓包和重放，导入扫描与代码审计结果，人工确认漏洞，填进你自己的 Word 报告模板。<br>
 AI 可以帮忙，但每一次外发、每一个请求都要经过你。
 
-[![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange) ![状态](https://img.shields.io/badge/status-开发中-yellow)
+[![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange) ![状态](https://img.shields.io/badge/status-开发中-yellow)
 
 [使用说明](docs/usage.md) · [设计计划](PLAN.md) · [架构决策](docs/adr) · [报告模板写法](docs/report-template.md)
 
@@ -142,4 +142,4 @@ cargo test --workspace --locked
 
 ## 许可
 
-尚未选定开源许可证。在添加许可证之前，除 GitHub 服务条款允许的查看与 fork 外，代码保留所有权利。
+[Apache License 2.0](LICENSE)。
