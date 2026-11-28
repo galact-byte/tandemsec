@@ -184,13 +184,12 @@ function icon(id) {
 const ORIGINS = ["human", "tool", "ai"];
 
 // Who produced a row is the main visual cue: people, tools and the model each
-// have a colour, and untrusted input gets an extra outline.
-function originChip(origin, trusted) {
+// have a colour. Whether a row can be trusted is the reviewer's call, so the
+// page only says where it came from.
+function originChip(origin) {
   if (!origin) return "";
   const kind = ORIGINS.includes(origin) ? origin : "tool";
-  const untrusted = trusted === false;
-  return el("span", { class: `origin ${kind}${untrusted ? " untrusted" : ""}`, title: untrusted ? "不可信来源，需人工核实" : null },
-    icon(`i-${kind}`), untrusted ? `${label(origin)} · 不可信` : label(origin));
+  return el("span", { class: `origin ${kind}` }, icon(`i-${kind}`), label(origin));
 }
 
 // Summary card at the top of a view. `extra` holds a chart or a share bar.
@@ -396,10 +395,8 @@ const views = {
       promote.disabled = true;
       const rows = await api(projectPath(`observations${all.checked ? "?all=true" : ""}`));
       const fresh = rows.filter((r) => r.status === "new").length;
-      const untrusted = rows.filter((r) => r.trusted === false).length;
       cards.replaceWith(cards = stats(
         stat({ tone: fresh ? "blue" : "gray", iconId: "i-observations", title: "待处理", value: fresh, note: "可转为发现或忽略" }),
-        stat({ tone: untrusted ? "amber" : "gray", iconId: "i-alert", title: "不可信来源", value: untrusted, note: "需人工核实" }),
         stat({ tone: "violet", iconId: "i-ai", title: "来源", extra: shareBar(rows, "origin", ORIGINS), wide: true }),
         stat({ tone: "high", iconId: "i-findings", title: "严重程度", extra: shareBar(rows, "severity", SEVERITIES), wide: true })));
       list.replaceWith(list = table([
@@ -410,7 +407,7 @@ const views = {
         { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
         { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin, r.trusted) },
+        { label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin) },
       ], rows, (r) => observationDetail(detailBox(detail), r, load)));
       detail.reset();
     };
@@ -479,7 +476,7 @@ const views = {
       { label: "类型", cls: "tight", cell: (r) => label(r.kind) },
       { label: "值", cls: "mono", cell: (r) => r.value },
       { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-      { label: "来源", cls: "tight", cell: (r) => originChip(r.origin, r.trusted) },
+      { label: "来源", cls: "tight", cell: (r) => originChip(r.origin) },
     ], rows, null, "pane fill"));
   },
 
@@ -582,7 +579,7 @@ function observationDetail(box, o, reload) {
   box.replaceChildren(el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: o.title }), chips), kv([
     ["漏洞类型", o.vuln_class],
     ["可信度", label(o.confidence)],
-    ["来源", originChip(o.origin, o.trusted)],
+    ["来源", originChip(o.origin)],
     ...locationPairs(o.location),
     ["创建时间", time(o.created_at)],
   ]), ...(o.detail ? [el("h2", { text: "详情" }), el("pre", { class: "prose", text: o.detail })] : []));
@@ -615,7 +612,7 @@ async function findingDetail(box, id, reload) {
         el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), change)),
       kv([
         ["漏洞类型", f.vuln_class],
-        ["来源", originChip(f.origin, f.trusted)],
+        ["来源", originChip(f.origin)],
         ...locationPairs(f.location),
         ["更新时间", time(f.updated_at)],
       ]),

@@ -550,8 +550,7 @@ button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 .seg .k-low, .legend .k-low::before { background: var(--sev-low); }
 .seg .k-info, .legend .k-info::before { background: var(--sev-info); }
 
-/* Who produced a row: people, tools or the model. Model output is the least
-   trusted input in the workbench, so it gets its own colour everywhere. */
+/* Who produced a row: people, tools or the model, each with its own colour. */
 
 .origin {
   display: inline-flex;
@@ -571,7 +570,6 @@ button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 .origin.human { color: var(--color-primary); background: var(--color-primary-soft); }
 .origin.tool { color: var(--info); background: color-mix(in srgb, var(--info) 10%, transparent); }
 .origin.ai { color: var(--violet); background: color-mix(in srgb, var(--violet) 11%, transparent); }
-.origin.untrusted { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--warn) 55%, transparent); }
 
 tbody tr.from-ai td:first-child { box-shadow: inset 3px 0 0 color-mix(in srgb, var(--violet) 60%, transparent); }
 

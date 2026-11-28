@@ -249,6 +249,13 @@ fn the_page_is_light_by_default_with_a_dark_switch() {
 }
 
 #[test]
+fn the_page_names_the_origin_and_leaves_trust_to_the_reviewer() {
+    let js = Web::new().get("/app.js").body;
+    assert!(js.contains("originChip(r.origin)"));
+    assert!(!js.contains("不可信"));
+}
+
+#[test]
 fn a_foreign_host_header_is_refused() {
     let web = Web::new();
     // DNS rebinding: a page on evil.example resolving to 127.0.0.1.
