@@ -16,7 +16,7 @@ use std::{
 };
 
 use hudsucker::{Proxy, certificate_authority::RcgenAuthority, rustls::crypto::aws_lc_rs};
-use tandem_project::{Project, ScopeSnapshot};
+use tandem_project::{ExchangeSource, Operation, Project, ScopeSnapshot};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 pub use ca::LocalCa;
@@ -50,7 +50,39 @@ pub enum ProxyError {
     Denied { exchange_id: String, reason: String },
 }
 
-/// What happens to requests outside the project's passive scope.
+/// Who sends traffic through the proxy. It decides which grant blocking checks
+/// and how exchanges are labelled, so a scanner cannot ride on a grant meant
+/// for a person browsing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Client {
+    /// A person's browser or app: passive scope, recorded as proxy traffic.
+    Browser,
+    /// A scanner started by tandemsec, named here: active-scan scope,
+    /// recorded as tool traffic.
+    Tool(String),
+}
+
+impl Client {
+    fn source(&self) -> ExchangeSource {
+        match self {
+            Self::Browser => ExchangeSource::Proxy,
+            Self::Tool(_) => ExchangeSource::Tool,
+        }
+    }
+
+    fn operation(&self) -> Operation {
+        self.source().scope_operation()
+    }
+
+    fn origin_detail(&self) -> String {
+        match self {
+            Self::Browser => record::ORIGIN_DETAIL.to_owned(),
+            Self::Tool(name) => name.clone(),
+        }
+    }
+}
+
+/// What happens to requests outside the scope of the client's operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OutOfScope {
     /// Forward and record; the history marks the exchange as out of scope.
@@ -65,6 +97,7 @@ pub struct ProxyConfig {
     /// Receives every exchange; must not be archived.
     pub project: Project,
     pub ca: LocalCa,
+    pub client: Client,
     pub out_of_scope: OutOfScope,
     pub upstream_tls: UpstreamTls,
     /// Per-body storage cap; traffic beyond it still flows to the client.
@@ -94,7 +127,9 @@ pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
 
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let project = config.project;
-    let writer = tokio::task::spawn_blocking(move || record::write_loop(rx, project));
+    let (source, origin_detail) = (config.client.source(), config.client.origin_detail());
+    let writer =
+        tokio::task::spawn_blocking(move || record::write_loop(rx, project, source, origin_detail));
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let proxy = Proxy::builder()
@@ -104,6 +139,7 @@ pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
         .with_http_handler(recorder::Recorder::new(
             config.max_body_bytes,
             Arc::clone(&scope),
+            config.client.operation(),
             config.out_of_scope,
             tx,
         ))

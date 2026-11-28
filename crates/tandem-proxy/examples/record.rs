@@ -63,6 +63,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         listener: TcpListener::bind(("127.0.0.1", port))?,
         project,
         ca,
+        client: tandem_proxy::Client::Browser,
         out_of_scope,
         upstream_tls: UpstreamTls::Verify,
         max_body_bytes: 1 << 20,

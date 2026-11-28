@@ -124,6 +124,10 @@ pub enum Error {
     /// An external tool exited with a failure; nothing was stored.
     #[error("{tool} failed: {reason}")]
     ToolFailed { tool: &'static str, reason: String },
+
+    /// A scan target the scope rules do not allow; the tool was not started.
+    #[error("{target} is out of scope: {reason}")]
+    OutOfScope { target: String, reason: String },
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

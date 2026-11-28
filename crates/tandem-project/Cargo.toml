@@ -34,3 +34,7 @@ harness = false
 [[test]]
 name = "gitleaks"
 harness = false
+
+[[test]]
+name = "scan"
+harness = false

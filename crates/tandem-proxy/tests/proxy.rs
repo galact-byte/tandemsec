@@ -26,8 +26,8 @@ use tandem_project::{
     Operation, Operations, Project, RuleEffect, Scenario, TargetKind, Workspace,
 };
 use tandem_proxy::{
-    BLOCKED_PREFIX, LocalCa, OutOfScope, ProxyConfig, ProxyError, ProxyHandle, ReplayOptions,
-    ReplayRequest, UpstreamTls, replay,
+    BLOCKED_PREFIX, Client, LocalCa, OutOfScope, ProxyConfig, ProxyError, ProxyHandle,
+    ReplayOptions, ReplayRequest, UpstreamTls, replay,
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -142,12 +142,32 @@ async fn try_start(
     max_body_bytes: usize,
     out_of_scope: OutOfScope,
 ) -> Result<ProxyHandle, ProxyError> {
+    start_as(
+        dir,
+        project,
+        Client::Browser,
+        upstream_tls,
+        max_body_bytes,
+        out_of_scope,
+    )
+    .await
+}
+
+async fn start_as(
+    dir: &Path,
+    project: Project,
+    client: Client,
+    upstream_tls: UpstreamTls,
+    max_body_bytes: usize,
+    out_of_scope: OutOfScope,
+) -> Result<ProxyHandle, ProxyError> {
     let ca = LocalCa::load_or_create(&dir.join("ca")).unwrap();
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     tandem_proxy::start(ProxyConfig {
         listener,
         project,
         ca,
+        client,
         out_of_scope,
         upstream_tls,
         max_body_bytes,
@@ -604,6 +624,61 @@ fn scan_project(dir: &Path, operations: Operations) -> Project {
     rule.operations = operations;
     project.add_rule(rule).unwrap();
     project
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tool_traffic_needs_the_active_scan_grant_and_is_named_after_the_tool() {
+    let dir = temp_dir("tool-client");
+    let (upstream, accepted) = counting_upstream().await;
+    let url = format!("http://127.0.0.1:{}/probe", upstream.port());
+
+    // A passive grant covers a person browsing, not a scanner.
+    let project = scan_project(
+        &dir.join("passive"),
+        Operations::Only(vec![Operation::Passive]),
+    );
+    let reader = reopen(&dir.join("passive"), &project);
+    let proxy = start_as(
+        &dir.join("passive"),
+        project,
+        Client::Tool("nuclei".into()),
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Block,
+    )
+    .await
+    .unwrap();
+    let response = raw_http(proxy.addr(), http_get(&url)).await;
+    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
+    assert_eq!(accepted.load(Ordering::SeqCst), 0, "target never contacted");
+    let blocked = &wait_exchanges(&reader, 1).await[0];
+    assert_eq!(blocked.source, ExchangeSource::Tool);
+    assert_eq!(blocked.in_scope, Some(false));
+    proxy.shutdown().await;
+
+    let project = scan_project(
+        &dir.join("active"),
+        Operations::Only(vec![Operation::ActiveScan]),
+    );
+    let reader = reopen(&dir.join("active"), &project);
+    let proxy = start_as(
+        &dir.join("active"),
+        project,
+        Client::Tool("nuclei".into()),
+        UpstreamTls::Verify,
+        1 << 20,
+        OutOfScope::Block,
+    )
+    .await
+    .unwrap();
+    let response = raw_http(proxy.addr(), http_get(&url)).await;
+    assert!(response.ends_with("hello 0"), "{response}");
+    let passed = &wait_exchanges(&reader, 1).await[0];
+    assert_eq!(passed.source, ExchangeSource::Tool);
+    assert_eq!(passed.origin, Actor::Tool);
+    assert_eq!(passed.origin_detail.as_deref(), Some("nuclei"));
+    assert_eq!((passed.in_scope, passed.status), (Some(true), Some(200)));
+    proxy.shutdown().await;
 }
 
 #[tokio::test(flavor = "multi_thread")]

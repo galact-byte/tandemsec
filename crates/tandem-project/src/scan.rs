@@ -1,0 +1,408 @@
+//! Runs nuclei, httpx or nmap against authorised targets and imports the
+//! results like [`Project::import_tool_output`] (design §8.2).
+//!
+//! Scanning sends traffic to targets, so every target is checked as an
+//! `active_scan` operation before the tool starts, and one denied target stops
+//! the whole run. A tool can still wander off on its own: nuclei templates
+//! follow redirects and httpx follows them on request. Their traffic is
+//! therefore forced through a local proxy, which the caller runs as a tool
+//! client so it blocks anything out of scope and records the rest. nmap
+//! cannot use an HTTP proxy; it only gets literal addresses and `-n`, so it
+//! neither resolves names nor scans anything that was not checked.
+//!
+//! Arguments follow each tool's flag definitions: nuclei `cmd/nuclei/main.go`
+//! and httpx `runner/options.go` (goflags; `-u` and `-proxy` split values on
+//! commas, so commas are refused), and the nmap reference guide.
+
+use std::ffi::OsString;
+use std::path::PathBuf;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::json;
+
+use crate::audit::{self, Event as AuditEvent};
+use crate::error::{Error, Result, invalid};
+use crate::model::Operation;
+use crate::project::{Project, now_ms};
+use crate::rules::Decision;
+use crate::target::{HostName, Target, parse_host, parse_web_url};
+use crate::tools::{ToolFormat, ToolImport};
+
+/// How much of stderr a failure keeps; the tools end with the actual error.
+const STDERR_TAIL: usize = 2000;
+/// Variables that point a tool at another proxy, exempt hosts from it, or
+/// upload results (ProjectDiscovery Cloud). Compared case-insensitively.
+const PROXY_VARIABLES: [&str; 5] = [
+    "HTTP_PROXY",
+    "HTTPS_PROXY",
+    "ALL_PROXY",
+    "NO_PROXY",
+    "ENABLE_CLOUD_UPLOAD",
+];
+const TOOL_PREFIXES: [&str; 3] = ["PDCP_", "NUCLEI_", "HTTPX_"];
+
+/// A scanner [`Project::scan_tool`] can run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanTool {
+    Nuclei,
+    Httpx,
+    Nmap,
+}
+
+impl ScanTool {
+    pub fn name(self) -> &'static str {
+        self.format().name()
+    }
+
+    fn format(self) -> ToolFormat {
+        match self {
+            Self::Nuclei => ToolFormat::Nuclei,
+            Self::Httpx => ToolFormat::Httpx,
+            Self::Nmap => ToolFormat::Nmap,
+        }
+    }
+
+    /// Whether the tool speaks HTTP and so must go through the proxy.
+    pub fn uses_proxy(self) -> bool {
+        !matches!(self, Self::Nmap)
+    }
+}
+
+/// One scanner run.
+#[derive(Debug, Clone)]
+pub struct ToolScan {
+    pub tool: ScanTool,
+    /// The tool executable.
+    pub binary: PathBuf,
+    /// http(s) URLs for nuclei and httpx; IP addresses for nmap.
+    pub targets: Vec<String>,
+    /// The local intercepting proxy, e.g. `http://127.0.0.1:8898`. Required
+    /// for nuclei and httpx, refused for nmap.
+    pub proxy: Option<String>,
+    /// nuclei only: local template files or directories; empty means the
+    /// templates nuclei has installed.
+    pub templates: Vec<PathBuf>,
+    /// nmap only: a port list such as `80,443,8000-8100`.
+    pub ports: Option<String>,
+}
+
+impl Project {
+    /// Runs `scan` and imports its output. Every target must be allowed for
+    /// `active_scan`; the first denied one is audited as `tool.denied` and
+    /// returned as [`Error::OutOfScope`] without starting the tool. A non-zero
+    /// exit stores nothing and returns [`Error::ToolFailed`]. Every run is
+    /// audited as `tool.ran`.
+    pub fn scan_tool(&mut self, scan: &ToolScan) -> Result<ToolImport> {
+        self.ensure_active()?;
+        let tool = scan.tool;
+        if !scan.binary.is_file() {
+            return Err(invalid(
+                "scanner binary",
+                &scan.binary.display().to_string(),
+                "not an existing file",
+            ));
+        }
+        let targets = checked_targets(tool, &scan.targets)?;
+        let proxy = checked_proxy(tool, scan.proxy.as_deref())?;
+        let templates = checked_templates(tool, &scan.templates)?;
+        let ports = checked_ports(tool, scan.ports.as_deref())?;
+
+        let now = now_ms();
+        for (raw, target, _) in &targets {
+            if let Decision::Deny(reason) = self.check_scope(target, Operation::ActiveScan, now)? {
+                let reason = format!("{reason:?}");
+                audit::append(
+                    &self.conn,
+                    AuditEvent {
+                        name: "tool.denied",
+                        actor: None,
+                        data: json!({ "tool": tool.name(), "target": raw, "reason": reason }),
+                    },
+                    now,
+                )?;
+                return Err(Error::OutOfScope {
+                    target: raw.clone(),
+                    reason,
+                });
+            }
+        }
+
+        let args: Vec<String> = targets.into_iter().map(|(_, _, arg)| arg).collect();
+        let config = EmptyConfig::create(tool)?;
+        let mut command = Command::new(&scan.binary);
+        match tool {
+            ScanTool::Nuclei => {
+                // HTTP templates only: DNS, network or headless templates
+                // would reach targets without passing the proxy. Interactsh
+                // would send callbacks to a public OAST server.
+                command.args(["-jsonl", "-silent", "-no-color", "-disable-update-check"]);
+                command.args(["-no-interactsh", "-type", "http"]);
+                for template in &templates {
+                    command.arg("-t").arg(template);
+                }
+            }
+            ScanTool::Httpx => {
+                command.args(["-json", "-silent", "-no-color", "-disable-update-check"]);
+            }
+            ScanTool::Nmap => {
+                command.args(["-n", "-oX", "-"]);
+                if args.iter().any(|a| a.contains(':')) {
+                    command.arg("-6");
+                }
+                if let Some(ports) = &ports {
+                    command.args(["-p", ports]);
+                }
+            }
+        }
+        if let Some(config) = &config {
+            command.arg("-config").arg(&config.0);
+        }
+        if let Some(proxy) = &proxy {
+            command.args(["-proxy", proxy]);
+        }
+        if tool == ScanTool::Nmap {
+            command.args(&args);
+        } else {
+            for arg in &args {
+                command.args(["-u", arg]);
+            }
+        }
+        command.stdin(Stdio::null());
+        for key in leaky_variables() {
+            command.env_remove(key);
+        }
+        let output = command.output().map_err(|source| Error::Io {
+            path: scan.binary.clone(),
+            source,
+        });
+        drop(config);
+        let output = output?;
+
+        let exit_code = output.status.code();
+        audit::append(
+            &self.conn,
+            AuditEvent {
+                name: "tool.ran",
+                actor: None,
+                data: json!({
+                    "tool": tool.name(),
+                    "binary": scan.binary.display().to_string(),
+                    "targets": args,
+                    "proxy": proxy,
+                    "templates": templates.iter().map(|t| t.display().to_string()).collect::<Vec<_>>(),
+                    "ports": ports,
+                    "exit_code": exit_code,
+                    "stdout_bytes": output.stdout.len(),
+                }),
+            },
+            now_ms(),
+        )?;
+        if exit_code != Some(0) {
+            return Err(failure(tool.name(), &output));
+        }
+        self.import_tool_output(tool.format(), &output.stdout)
+    }
+}
+
+/// Validates every target; returns the input, its scope target and the
+/// argument passed to the tool.
+fn checked_targets(tool: ScanTool, targets: &[String]) -> Result<Vec<(String, Target, String)>> {
+    if targets.is_empty() {
+        return Err(invalid(
+            "scan target",
+            "",
+            "at least one target is required",
+        ));
+    }
+    let field = match tool {
+        ScanTool::Nmap => "nmap target",
+        _ => "scan target",
+    };
+    let mut out = Vec::with_capacity(targets.len());
+    for raw in targets {
+        let text = raw.trim();
+        if text.starts_with('-') || text.contains(',') || text.chars().any(char::is_whitespace) {
+            return Err(invalid(
+                field,
+                raw,
+                "commas, spaces and leading dashes are not allowed",
+            ));
+        }
+        if tool == ScanTool::Nmap {
+            // A name would be resolved by nmap itself, to addresses never checked.
+            let HostName::Ip(ip) = parse_host(field, text)? else {
+                return Err(invalid(field, raw, "nmap targets must be IP addresses"));
+            };
+            out.push((raw.clone(), Target::host(text)?, ip.to_string()));
+        } else {
+            let url = parse_web_url(field, text)?;
+            if !matches!(url.scheme(), "http" | "https") {
+                return Err(invalid(field, raw, "scheme must be http or https"));
+            }
+            out.push((raw.clone(), Target::url(text)?, text.to_owned()));
+        }
+    }
+    if tool == ScanTool::Nmap {
+        let v6 = out.iter().filter(|(_, _, a)| a.contains(':')).count();
+        if v6 != 0 && v6 != out.len() {
+            return Err(invalid(
+                field,
+                &targets.join(" "),
+                "nmap cannot mix IPv4 and IPv6 in one run",
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// The proxy must be a loopback HTTP endpoint: that is where tandemsec's own
+/// proxy listens, and anything else would carry scan traffic unchecked.
+fn checked_proxy(tool: ScanTool, proxy: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = proxy else {
+        if tool.uses_proxy() {
+            return Err(invalid(
+                "scan proxy",
+                "",
+                "nuclei and httpx must run through the local proxy",
+            ));
+        }
+        return Ok(None);
+    };
+    if !tool.uses_proxy() {
+        return Err(invalid("scan proxy", raw, "nmap cannot use an HTTP proxy"));
+    }
+    let text = raw.trim();
+    let url = url::Url::parse(text).map_err(|_| invalid("scan proxy", raw, "not a URL"))?;
+    let loopback = match url.host() {
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        Some(url::Host::Domain(d)) => d.eq_ignore_ascii_case("localhost"),
+        None => false,
+    };
+    if url.scheme() != "http"
+        || !loopback
+        || url.port().is_none()
+        || !url.username().is_empty()
+        || url.path() != "/"
+        || url.query().is_some()
+        || text.contains(',')
+    {
+        return Err(invalid(
+            "scan proxy",
+            raw,
+            "must be http://127.0.0.1:<port>",
+        ));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+fn checked_templates(tool: ScanTool, templates: &[PathBuf]) -> Result<Vec<PathBuf>> {
+    if tool != ScanTool::Nuclei {
+        if let Some(first) = templates.first() {
+            return Err(invalid(
+                "nuclei templates",
+                &first.display().to_string(),
+                "only nuclei takes templates",
+            ));
+        }
+        return Ok(Vec::new());
+    }
+    templates
+        .iter()
+        .map(|template| {
+            let shown = template.display().to_string();
+            // nuclei fetches anything that is not a local path; goflags splits on commas.
+            if !template.exists() || shown.contains(',') {
+                return Err(invalid(
+                    "nuclei templates",
+                    &shown,
+                    "not an existing local template file or directory",
+                ));
+            }
+            std::path::absolute(template)
+                .map_err(|_| invalid("nuclei templates", &shown, "unresolvable path"))
+        })
+        .collect()
+}
+
+fn checked_ports(tool: ScanTool, ports: Option<&str>) -> Result<Option<String>> {
+    let Some(raw) = ports else {
+        return Ok(None);
+    };
+    if tool != ScanTool::Nmap {
+        return Err(invalid("scan ports", raw, "only nmap takes a port list"));
+    }
+    let text = raw.trim();
+    let well_formed = !text.is_empty()
+        && text.split(',').all(|part| {
+            let mut bounds = part.splitn(2, '-');
+            bounds.all(|b| b.parse::<u16>().is_ok())
+        });
+    if !well_formed {
+        return Err(invalid(
+            "scan ports",
+            raw,
+            "use numbers and ranges such as 80,443,8000-8100",
+        ));
+    }
+    Ok(Some(text.to_owned()))
+}
+
+/// Environment variables to drop, matched case-insensitively since Windows
+/// treats them so and Go's proxy lookup reads both spellings.
+fn leaky_variables() -> Vec<OsString> {
+    std::env::vars_os()
+        .map(|(key, _)| key)
+        .filter(|key| {
+            let upper = key.to_string_lossy().to_ascii_uppercase();
+            PROXY_VARIABLES.contains(&upper.as_str())
+                || TOOL_PREFIXES.iter().any(|prefix| upper.starts_with(prefix))
+        })
+        .collect()
+}
+
+/// An empty config file passed as `-config`, so the user's default config
+/// (`~/.config/<tool>/config.yaml`) cannot re-enable what the arguments turn
+/// off. Removed on drop.
+struct EmptyConfig(PathBuf);
+
+impl EmptyConfig {
+    fn create(tool: ScanTool) -> Result<Option<Self>> {
+        if !tool.uses_proxy() {
+            return Ok(None);
+        }
+        let path = std::env::temp_dir().join(format!(
+            "tandemsec-{}-{}.yaml",
+            tool.name(),
+            uuid::Uuid::now_v7()
+        ));
+        std::fs::write(&path, "{}\n").map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(Some(Self(path)))
+    }
+}
+
+impl Drop for EmptyConfig {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+fn failure(tool: &'static str, output: &Output) -> Error {
+    let status = match output.status.code() {
+        Some(code) => format!("exit code {code}"),
+        None => "terminated by a signal".to_owned(),
+    };
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let stderr = stderr.trim();
+    let tail = match stderr.char_indices().rev().nth(STDERR_TAIL) {
+        Some((at, _)) => &stderr[at..],
+        None => stderr,
+    };
+    Error::ToolFailed {
+        tool,
+        reason: format!("{status}: {tail}"),
+    }
+}

@@ -30,7 +30,9 @@ use tandem_project::{
     OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, Scenario, Severity,
     TargetKind, ToolFormat, ToolImport, Workspace,
 };
-use tandem_proxy::{LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls};
+use tandem_proxy::{
+    Client, LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls,
+};
 
 pub type Error = Box<dyn std::error::Error>;
 pub type Result<T, E = Error> = std::result::Result<T, E>;
@@ -1628,6 +1630,7 @@ fn proxy(
             listener,
             project,
             ca,
+            client: Client::Browser,
             out_of_scope: if block {
                 OutOfScope::Block
             } else {

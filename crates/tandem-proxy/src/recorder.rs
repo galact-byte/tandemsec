@@ -35,6 +35,7 @@ pub(crate) struct Recorder {
 struct Shared {
     max_body_bytes: usize,
     scope: Arc<RwLock<ScopeSnapshot>>,
+    operation: Operation,
     out_of_scope: OutOfScope,
     tx: UnboundedSender<Finished>,
 }
@@ -43,6 +44,7 @@ impl Recorder {
     pub(crate) fn new(
         max_body_bytes: usize,
         scope: Arc<RwLock<ScopeSnapshot>>,
+        operation: Operation,
         out_of_scope: OutOfScope,
         tx: UnboundedSender<Finished>,
     ) -> Self {
@@ -50,6 +52,7 @@ impl Recorder {
             shared: Arc::new(Shared {
                 max_body_bytes,
                 scope,
+                operation,
                 out_of_scope,
                 tx,
             }),
@@ -57,7 +60,8 @@ impl Recorder {
         }
     }
 
-    /// Passive-scope decision for a request URL; `None` means allowed.
+    /// Scope decision for a request URL under the client's operation; `None`
+    /// means allowed.
     /// Unparseable URLs and failed checks count as denied (ADR 0002).
     fn denial(&self, url: &str, now_ms: i64) -> Option<String> {
         let target = match Target::url(url) {
@@ -69,7 +73,7 @@ impl Recorder {
             .scope
             .read()
             .unwrap_or_else(PoisonError::into_inner);
-        match scope.check(&target, Operation::Passive, now_ms) {
+        match scope.check(&target, self.shared.operation, now_ms) {
             Ok(Decision::Allow { .. }) => None,
             Ok(Decision::Deny(reason)) => Some(format!("{reason:?}")),
             Err(e) => Some(format!("scope check failed: {e}")),

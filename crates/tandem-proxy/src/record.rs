@@ -30,7 +30,7 @@ pub(crate) struct Finished {
 }
 
 impl Finished {
-    fn into_new_exchange(self) -> NewExchange {
+    fn into_new_exchange(self, source: ExchangeSource, origin_detail: &str) -> NewExchange {
         let mut error = self.error;
         for (side, body) in [
             ("request", &self.request_body),
@@ -45,7 +45,7 @@ impl Finished {
             original_size: b.size,
         };
         NewExchange {
-            source: ExchangeSource::Proxy,
+            source,
             started_at: self.started_at_ms,
             duration_ms: Some(self.duration_ms),
             client_addr: Some(self.client_addr),
@@ -59,17 +59,23 @@ impl Finished {
             response_body: self.response_body.map(body),
             error,
             origin: Actor::Tool,
-            origin_detail: Some(ORIGIN_DETAIL.to_owned()),
+            origin_detail: Some(origin_detail.to_owned()),
         }
     }
 }
 
 /// Blocking writer loop; ends when every sender (handlers, exchanges) is gone.
-pub(crate) fn write_loop(mut rx: UnboundedReceiver<Finished>, mut project: Project) {
+pub(crate) fn write_loop(
+    mut rx: UnboundedReceiver<Finished>,
+    mut project: Project,
+    source: ExchangeSource,
+    origin_detail: String,
+) {
     while let Some(finished) = rx.blocking_recv() {
         // A failed write must not take the proxy down; the traffic itself is
         // unaffected. The audit log (M1) will surface this instead of stderr.
-        if let Err(e) = project.record_exchange(finished.into_new_exchange()) {
+        if let Err(e) = project.record_exchange(finished.into_new_exchange(source, &origin_detail))
+        {
             eprintln!("tandem-proxy: failed to store exchange: {e}");
         }
     }

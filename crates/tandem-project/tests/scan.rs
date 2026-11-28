@@ -1,0 +1,436 @@
+//! Runs `Project::scan_tool` against stand-ins for nuclei, httpx and nmap:
+//! this test executable copied under the tool's name. Started under such a
+//! name it logs its arguments and the proxy-related environment it received
+//! to `args.log`, prints `control.json`'s output and exits with its code.
+//! That keeps the process boundary real on all three CI platforms without
+//! shipping the scanners. Hence `harness = false`.
+
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{TempRoot, new_project};
+use serde_json::{Value, json};
+use tandem_project::{
+    Actor, Error, NewRule, Operation, Operations, Project, RuleEffect, ScanTool, Scenario,
+    TargetKind, ToolScan,
+};
+
+const TOOLS: [&str; 3] = ["nuclei", "httpx", "nmap"];
+/// Variables that could route scanner traffic around the proxy or send
+/// results elsewhere; the parent sets them so the test sees they are dropped.
+const LEAKY_ENV: [&str; 4] = ["NO_PROXY", "HTTPS_PROXY", "ALL_PROXY", "PDCP_API_KEY"];
+const REEXEC: &str = "TANDEM_SCAN_TEST_CHILD";
+const PROXY: &str = "http://127.0.0.1:18898";
+
+const NUCLEI_HIT: &str = r#"{"template-id":"exposed-panel","info":{"name":"Exposed Admin Panel","author":["pdteam"],"severity":"medium"},"type":"http","host":"127.0.0.1","port":"8080","scheme":"http","url":"http://127.0.0.1:8080","matched-at":"http://127.0.0.1:8080/admin","timestamp":"2026-11-28T10:00:00+08:00","matcher-status":true}"#;
+const HTTPX_OK: &str = r#"{"timestamp":"2026-11-28T10:00:00+08:00","port":"8080","url":"http://127.0.0.1:8080","input":"http://127.0.0.1:8080","title":"Lab","scheme":"http","webserver":"nginx","method":"GET","host":"127.0.0.1","path":"/","status_code":200,"content_length":12,"failed":false}"#;
+const NMAP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
+<nmaprun scanner="nmap" args="nmap" xmloutputversion="1.05">
+<host><status state="up"/><address addr="127.0.0.1" addrtype="ipv4"/>
+<ports><port protocol="tcp" portid="8080"><state state="open"/><service name="http" product="nginx"/></port></ports>
+</host>
+</nmaprun>
+"#;
+
+fn main() {
+    let exe = std::env::current_exe().unwrap();
+    let stem = exe.file_stem().unwrap().to_string_lossy().into_owned();
+    if TOOLS.contains(&stem.as_str()) {
+        fake_tool(&exe);
+    }
+    // The tests need these variables set in the process that runs the scans;
+    // re-running under them avoids mutating this process's environment.
+    if std::env::var_os(REEXEC).is_none() {
+        let mut child = std::process::Command::new(&exe);
+        child.env(REEXEC, "1");
+        for key in LEAKY_ENV {
+            child.env(key, "leak");
+        }
+        let status = child.status().unwrap();
+        std::process::exit(status.code().unwrap_or(1));
+    }
+    let tests: [(&str, fn()); 7] = [
+        (
+            "nuclei_runs_through_the_proxy_and_imports_results",
+            nuclei_runs_through_the_proxy_and_imports_results,
+        ),
+        ("httpx_runs_through_the_proxy", httpx_runs_through_the_proxy),
+        (
+            "nmap_scans_in_scope_addresses_only",
+            nmap_scans_in_scope_addresses_only,
+        ),
+        (
+            "out_of_scope_targets_never_start_the_tool",
+            out_of_scope_targets_never_start_the_tool,
+        ),
+        (
+            "passive_grants_do_not_cover_scanning",
+            passive_grants_do_not_cover_scanning,
+        ),
+        (
+            "bad_inputs_are_refused_before_running",
+            bad_inputs_are_refused_before_running,
+        ),
+        ("failed_runs_store_nothing", failed_runs_store_nothing),
+    ];
+    for (name, test) in tests {
+        test();
+        println!("test {name} ... ok");
+    }
+    println!("test result: ok. {} passed", tests.len());
+}
+
+fn fake_tool(exe: &Path) -> ! {
+    let dir = exe.parent().unwrap();
+    let control: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("control.json")).unwrap()).unwrap();
+    let env: Vec<&str> = LEAKY_ENV
+        .into_iter()
+        .filter(|key| std::env::var_os(key).is_some())
+        .collect();
+    let log = json!({
+        "args": std::env::args().skip(1).collect::<Vec<_>>(),
+        "env": env,
+    });
+    std::fs::write(dir.join("args.log"), log.to_string()).unwrap();
+    print!("{}", control["stdout"].as_str().unwrap_or(""));
+    eprint!("{}", control["stderr"].as_str().unwrap_or(""));
+    std::process::exit(control["exit"].as_i64().unwrap_or(0) as i32);
+}
+
+/// Copies this executable to `<root>/<case>/<tool>[.exe]` with its canned output.
+fn install(root: &TempRoot, case: &str, tool: &str, stdout: &str, exit: i32) -> PathBuf {
+    let dir = root.path().join(case);
+    std::fs::create_dir_all(&dir).unwrap();
+    let binary = dir
+        .join(tool)
+        .with_extension(std::env::consts::EXE_EXTENSION);
+    std::fs::copy(std::env::current_exe().unwrap(), &binary).unwrap();
+    let control = json!({ "stdout": stdout, "stderr": "template error: boom", "exit": exit });
+    std::fs::write(dir.join("control.json"), control.to_string()).unwrap();
+    binary
+}
+
+fn ran(binary: &Path) -> Option<Value> {
+    let log = std::fs::read(binary.with_file_name("args.log")).ok()?;
+    Some(serde_json::from_slice(&log).unwrap())
+}
+
+fn args(log: &Value) -> Vec<String> {
+    log["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| a.as_str().unwrap().to_owned())
+        .collect()
+}
+
+/// The value after `flag`, asserting the flag is present.
+fn flag(args: &[String], name: &str) -> String {
+    let at = args
+        .iter()
+        .position(|a| a == name)
+        .unwrap_or_else(|| panic!("{name} missing from {args:?}"));
+    args[at + 1].clone()
+}
+
+fn events(p: &Project) -> Vec<Value> {
+    std::fs::read_to_string(p.path().parent().unwrap().join("audit.jsonl"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+fn project(root: &TempRoot, operations: Operations) -> Project {
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let mut rule = NewRule::new(RuleEffect::Allow, TargetKind::Host, "127.0.0.1");
+    rule.operations = operations;
+    p.add_rule(rule).unwrap();
+    p
+}
+
+fn scan(tool: ScanTool, binary: PathBuf, targets: &[&str]) -> ToolScan {
+    ToolScan {
+        tool,
+        binary,
+        targets: targets.iter().map(|t| (*t).to_owned()).collect(),
+        proxy: Some(PROXY.to_owned()),
+        templates: Vec::new(),
+        ports: None,
+    }
+}
+
+fn nuclei_runs_through_the_proxy_and_imports_results() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let templates = root.path().join("templates");
+    std::fs::create_dir_all(&templates).unwrap();
+    let binary = install(&root, "nuclei", "nuclei", &format!("{NUCLEI_HIT}\n"), 0);
+    let mut job = scan(
+        ScanTool::Nuclei,
+        binary.clone(),
+        &["http://127.0.0.1:8080/"],
+    );
+    job.templates = vec![templates.clone()];
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    let obs = &p.observations().unwrap()[0];
+    assert_eq!(obs.origin, Actor::Tool);
+    assert_eq!(obs.origin_detail.as_deref(), Some("nuclei"));
+    assert!(!obs.trusted);
+
+    let log = ran(&binary).expect("nuclei ran");
+    let args = args(&log);
+    assert_eq!(flag(&args, "-u"), "http://127.0.0.1:8080/");
+    assert_eq!(flag(&args, "-proxy"), PROXY);
+    // HTTP templates only: other protocols would not go through the proxy.
+    assert_eq!(flag(&args, "-type"), "http");
+    assert_eq!(
+        PathBuf::from(flag(&args, "-t")),
+        std::path::absolute(&templates).unwrap()
+    );
+    for required in [
+        "-jsonl",
+        "-no-interactsh",
+        "-disable-update-check",
+        "-no-color",
+    ] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    // A user config could re-enable what the arguments turn off.
+    let config = PathBuf::from(flag(&args, "-config"));
+    assert!(!config.exists(), "the empty config is cleaned up");
+    assert_eq!(log["env"], json!([]), "proxy bypass variables are dropped");
+
+    let ran = events(&p)
+        .into_iter()
+        .find(|e| e["event"] == "tool.ran")
+        .expect("tool.ran audited");
+    assert_eq!(ran["data"]["tool"], "nuclei");
+    assert_eq!(ran["data"]["targets"], json!(["http://127.0.0.1:8080/"]));
+    assert_eq!(ran["data"]["proxy"], PROXY);
+    assert_eq!(ran["data"]["exit_code"], 0);
+}
+
+fn httpx_runs_through_the_proxy() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "httpx", "httpx", &format!("{HTTPX_OK}\n"), 0);
+    let job = scan(
+        ScanTool::Httpx,
+        binary.clone(),
+        &["http://127.0.0.1:8080", "https://127.0.0.1:8443/app"],
+    );
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("httpx")
+    );
+    let log = ran(&binary).expect("httpx ran");
+    let args = args(&log);
+    assert_eq!(flag(&args, "-proxy"), PROXY);
+    let targets: Vec<&str> = args
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| *i > 0 && args[i - 1] == "-u")
+        .map(|(_, a)| a.as_str())
+        .collect();
+    assert_eq!(
+        targets,
+        vec!["http://127.0.0.1:8080", "https://127.0.0.1:8443/app"]
+    );
+    for required in ["-json", "-disable-update-check", "-no-color"] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    assert!(flag(&args, "-config").ends_with(".yaml"));
+    assert_eq!(log["env"], json!([]));
+}
+
+fn nmap_scans_in_scope_addresses_only() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "nmap", "nmap", NMAP_XML, 0);
+    let mut job = scan(ScanTool::Nmap, binary.clone(), &["127.0.0.1"]);
+    // nmap does not speak HTTP proxies; the address check is its whole guard.
+    job.proxy = None;
+    job.ports = Some("80,443,8000-8100".into());
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    let args = args(&ran(&binary).expect("nmap ran"));
+    assert_eq!(flag(&args, "-p"), "80,443,8000-8100");
+    assert_eq!(flag(&args, "-oX"), "-");
+    // -n: no DNS lookups, so nothing leaves for a resolver either.
+    assert!(args.iter().any(|a| a == "-n"), "{args:?}");
+    assert_eq!(args.last().unwrap(), "127.0.0.1");
+
+    // A host name would be resolved by nmap itself, to addresses never checked.
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    p.add_rule(NewRule::new(
+        RuleEffect::Allow,
+        TargetKind::Domain,
+        "shop.example.com",
+    ))
+    .unwrap();
+    let binary = install(&root, "nmap", "nmap", NMAP_XML, 0);
+    let mut job = scan(ScanTool::Nmap, binary.clone(), &["shop.example.com"]);
+    job.proxy = None;
+    let err = p.scan_tool(&job).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            Error::InvalidValue {
+                field: "nmap target",
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    assert!(ran(&binary).is_none());
+}
+
+fn out_of_scope_targets_never_start_the_tool() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    p.add_rule(NewRule::new(
+        RuleEffect::Deny,
+        TargetKind::Host,
+        "127.0.0.2",
+    ))
+    .unwrap();
+    for (tool, kind, targets) in [
+        (
+            "nuclei",
+            ScanTool::Nuclei,
+            vec!["http://127.0.0.1:8080/", "http://10.9.9.9/"],
+        ),
+        ("httpx", ScanTool::Httpx, vec!["http://127.0.0.2/"]),
+        ("nmap", ScanTool::Nmap, vec!["127.0.0.1", "10.9.9.9"]),
+    ] {
+        let binary = install(&root, tool, tool, "", 0);
+        let mut job = scan(kind, binary.clone(), &targets);
+        if kind == ScanTool::Nmap {
+            job.proxy = None;
+        }
+        let err = p.scan_tool(&job).unwrap_err();
+        let Error::OutOfScope { target, .. } = &err else {
+            panic!("{tool}: {err:?}");
+        };
+        assert_eq!(target, targets.last().unwrap(), "{tool}");
+        assert!(ran(&binary).is_none(), "{tool} must not start");
+    }
+    let denied: Vec<Value> = events(&p)
+        .into_iter()
+        .filter(|e| e["event"] == "tool.denied")
+        .collect();
+    assert_eq!(denied.len(), 3, "every refusal is audited");
+    assert_eq!(denied[0]["data"]["target"], "http://10.9.9.9/");
+    assert!(events(&p).iter().all(|e| e["event"] != "tool.ran"));
+    assert!(p.observations().unwrap().is_empty());
+}
+
+fn passive_grants_do_not_cover_scanning() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::Passive]));
+    let binary = install(&root, "nuclei", "nuclei", "", 0);
+    let err = p
+        .scan_tool(&scan(
+            ScanTool::Nuclei,
+            binary.clone(),
+            &["http://127.0.0.1/"],
+        ))
+        .unwrap_err();
+    assert!(matches!(err, Error::OutOfScope { .. }), "{err:?}");
+    assert!(ran(&binary).is_none());
+}
+
+fn bad_inputs_are_refused_before_running() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "nuclei", "nuclei", "", 0);
+    let missing = root.path().join("no-such-templates");
+    let cases: Vec<(&str, ToolScan)> = vec![
+        ("no targets", scan(ScanTool::Nuclei, binary.clone(), &[])),
+        ("no proxy", {
+            let mut job = scan(ScanTool::Nuclei, binary.clone(), &["http://127.0.0.1/"]);
+            job.proxy = None;
+            job
+        }),
+        ("remote proxy", {
+            let mut job = scan(ScanTool::Httpx, binary.clone(), &["http://127.0.0.1/"]);
+            job.proxy = Some("http://203.0.113.5:8080".into());
+            job
+        }),
+        (
+            "comma splits into a second target",
+            scan(
+                ScanTool::Nuclei,
+                binary.clone(),
+                &["http://127.0.0.1/a,http://evil.test/"],
+            ),
+        ),
+        (
+            "option-like target",
+            scan(ScanTool::Httpx, binary.clone(), &["-proxy"]),
+        ),
+        (
+            "not http",
+            scan(ScanTool::Nuclei, binary.clone(), &["ws://127.0.0.1/"]),
+        ),
+        ("remote template", {
+            let mut job = scan(ScanTool::Nuclei, binary.clone(), &["http://127.0.0.1/"]);
+            job.templates = vec![PathBuf::from("https://example.com/t.yaml")];
+            job
+        }),
+        ("missing template", {
+            let mut job = scan(ScanTool::Nuclei, binary.clone(), &["http://127.0.0.1/"]);
+            job.templates = vec![missing];
+            job
+        }),
+        ("nmap port injection", {
+            let mut job = scan(ScanTool::Nmap, binary.clone(), &["127.0.0.1"]);
+            job.proxy = None;
+            job.ports = Some("80 --script=evil".into());
+            job
+        }),
+        ("ports for an http tool", {
+            let mut job = scan(ScanTool::Httpx, binary.clone(), &["http://127.0.0.1/"]);
+            job.ports = Some("80".into());
+            job
+        }),
+    ];
+    for (case, job) in cases {
+        let err = p.scan_tool(&job).unwrap_err();
+        assert!(matches!(err, Error::InvalidValue { .. }), "{case}: {err:?}");
+        assert!(ran(&binary).is_none(), "{case}: tool must not start");
+    }
+}
+
+fn failed_runs_store_nothing() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "nuclei", "nuclei", &format!("{NUCLEI_HIT}\n"), 2);
+    let err = p
+        .scan_tool(&scan(ScanTool::Nuclei, binary, &["http://127.0.0.1/"]))
+        .unwrap_err();
+    let Error::ToolFailed { tool, reason } = &err else {
+        panic!("{err:?}");
+    };
+    assert_eq!(*tool, "nuclei");
+    assert!(
+        reason.contains("exit code 2") && reason.contains("boom"),
+        "{reason}"
+    );
+    assert!(p.observations().unwrap().is_empty());
+    let ran = events(&p)
+        .into_iter()
+        .find(|e| e["event"] == "tool.ran")
+        .expect("failed runs are audited too");
+    assert_eq!(ran["data"]["exit_code"], 2);
+}
