@@ -1,6 +1,6 @@
 [package]
 name = "tandemsec"
-description = "Command line and terminal workbench"
+description = "Human-AI collaborative security workbench: CLI, terminal UI and local web UI"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

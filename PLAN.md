@@ -5,10 +5,10 @@
 - 仓库代号：tandemsec（正式产品名待定，私有仓库改名成本低）
 - 英文定位：Human-AI Collaborative Security Workbench
 - 使用方式：个人开发、个人使用，不做团队或多用户功能
-- 当前阶段：M0
+- 当前阶段：M3（白盒审计）进行中，M1、M2 已完成
 - 开发语言：Rust（已锁定，不设中途换语言的退路，理由见 §11）
 - 支持平台：Windows（主力开发与实机验证）、macOS、Linux（通过远端 CI 编译与测试）
-- 开源策略：先闭源开发，合适时机再决定是否开源；依赖只选 MIT / Apache-2.0 / BSD / MPL 等宽松许可，为开源留余地
+- 开源策略：仓库已公开（便于三平台构建与验证），开源许可证尚未选定；依赖只选 MIT / Apache-2.0 / BSD / MPL 等宽松许可，为开源留余地
 - 相关文档：`AGENTS.md`（AI 编程 Agent 开发约束）、`docs/whitebox-data-protection.md`（白盒审计数据保护附录）
 
 本文档是总体研发纲领，不是一次性任务清单。具体任务按里程碑拆分。
