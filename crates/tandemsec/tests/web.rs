@@ -239,6 +239,16 @@ fn pages_carry_a_strict_content_security_policy() {
 }
 
 #[test]
+fn the_page_is_light_by_default_with_a_dark_switch() {
+    let web = Web::new();
+    assert!(web.get("/").body.contains("id=\"theme\""));
+    let css = web.get("/app.css").body;
+    assert!(css.contains("[data-theme=\"dark\"]"));
+    // The system setting must not turn the page dark on its own.
+    assert!(!css.contains("prefers-color-scheme"));
+}
+
+#[test]
 fn a_foreign_host_header_is_refused() {
     let web = Web::new();
     // DNS rebinding: a page on evil.example resolving to 127.0.0.1.

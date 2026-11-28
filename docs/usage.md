@@ -172,7 +172,7 @@ tandemsec web                 # 在 127.0.0.1:8898 启动并打开浏览器
 tandemsec web --port 0 --no-open   # 自动选端口，只打印链接
 ```
 
-终端里打印的链接带本次运行的访问令牌，不要分享；程序退出后令牌失效。界面可以浏览流量、Observation、Finding、授权规则、资产和审计日志校验结果，并可以提升或驳回 Observation、修改 Finding 状态（都需要填写理由）、重放流量（仍按授权范围检查）。授权规则、外发设置和 Copilot 在界面里不能修改，仍用命令行。设计说明见 [ADR 0012](adr/0012-web-interface.md)。
+终端里打印的链接带本次运行的访问令牌，不要分享；程序退出后令牌失效。界面可以浏览流量、Observation、Finding、授权规则、资产和审计日志校验结果，并可以提升或驳回 Observation、修改 Finding 状态（都需要填写理由）、重放流量（仍按授权范围检查）。授权规则、外发设置和 Copilot 在界面里不能修改，仍用命令行。界面默认浅色，侧栏左下角的按钮可切换深色，选择会记在当前浏览器里。设计说明见 [ADR 0012](adr/0012-web-interface.md)。
 
 桌面窗口：运行 `tandemsec-desktop`（Windows 上双击 `tandemsec-desktop.exe`）会在独立窗口里打开同一个 Web 界面，不需要浏览器，也不用复制链接。它和 `tandemsec` 使用同一个数据目录（`TANDEMSEC_DATA`，否则为程序同目录下的 `tandemsec-data`），把两个程序放在同一文件夹即可共用项目。窗口只显示本地界面，不会跳转到外部网站。Windows 需要系统自带的 WebView2 Runtime，Linux 需要安装 WebKitGTK 4.1 运行库。设计说明见 [ADR 0016](adr/0016-desktop-window.md)。
 
