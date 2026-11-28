@@ -86,8 +86,23 @@ function time(ms) {
   return Number.isNaN(d.getTime()) ? String(ms) : d.toLocaleString();
 }
 
+function pad2(n) { return String(n).padStart(2, "0"); }
+
+// Lists show HH:MM:SS for today and MM-DD HH:MM otherwise; the full value is in the tooltip.
+function shortTime(ms) {
+  if (ms === null || ms === undefined) return "";
+  const d = new Date(ms);
+  if (Number.isNaN(d.getTime())) return String(ms);
+  const now = new Date();
+  const today = d.toDateString() === now.toDateString();
+  const text = today
+    ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
+    : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
+  return el("span", { title: d.toLocaleString(), text });
+}
+
 function scopeTag(inScope) {
-  if (inScope === true) return el("span", { class: "tag in", text: "范围内" });
+  if (inScope === true) return el("span", { class: "tag in quiet", text: "范围内" });
   if (inScope === false) return el("span", { class: "tag out", text: "范围外" });
   return el("span", { class: "tag", text: "未判定" });
 }
@@ -244,7 +259,7 @@ const SEVERITIES = ["critical", "high", "medium", "low", "info"];
 function severityCards(rows) {
   return el("div", { class: "cards" }, SEVERITIES.map((s) => {
     const n = rows.filter((r) => r.severity === s).length;
-    return el("div", { class: `card ${n ? s : "zero"}` }, el("div", { class: "n", text: String(n) }), el("div", { class: "l", text: label(s) }));
+    return el("div", { class: `card ${n ? s : "zero"}` }, el("div", { class: "l", text: label(s) }), el("div", { class: "n", text: String(n) }));
   }));
 }
 
@@ -268,7 +283,7 @@ const views = {
       const rows = await api(projectPath(`exchanges?${query}`));
       count.textContent = rows.length >= 500 ? "仅显示最近 500 条" : `共 ${rows.length} 条`;
       list.replaceWith(list = table([
-        { label: "时间", cls: "num hide-sm", cell: (r) => time(r.started_at) },
+        { label: "时间", cls: "num hide-sm", cell: (r) => shortTime(r.started_at) },
         { label: "方法", cls: "tight", cell: (r) => methodText(r.method) },
         { label: "URL", cls: "url", cell: (r) => urlLine(r.url) },
         { label: "状态码", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(r.status) },
@@ -335,7 +350,7 @@ const views = {
         { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
         { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "更新时间", cls: "num hide-sm", cell: (r) => time(r.updated_at) },
+        { label: "更新时间", cls: "num hide-sm", cell: (r) => shortTime(r.updated_at) },
       ], rows, (r) => findingDetail(detailBox(detail), r.id, load)));
       detail.reset();
       reselect(list, rows, keep);
@@ -406,13 +421,13 @@ async function exchangeDetail(box, id, reload) {
     });
     box.replaceChildren(
       el("div", { class: "detail-head" },
-        el("div", { class: "detail-title mono" }, methodText(e.method), e.url),
+        el("div", { class: "address" }, methodText(e.method), el("span", { class: "address-url", text: e.url }), replay),
         el("div", { class: "chips" }, e.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(e.status),
-          scopeTag(e.in_scope), replay, el("span", { class: "muted", text: "仅在授权范围允许时才会重新发送。" }))),
+          e.duration_ms === null ? null : el("span", { class: "fact", text: `${e.duration_ms} ms` }),
+          scopeTag(e.in_scope), el("span", { class: "muted hint", text: "仅在授权范围允许时才会重新发送。" }))),
       kv([
         ["错误", e.error],
         ["开始时间", time(e.started_at)],
-        ["耗时", e.duration_ms === null ? "" : `${e.duration_ms} ms`],
         ["来源", `${label(e.source)} / ${label(e.origin)}`],
         ["备注", e.origin_detail],
       ]),
