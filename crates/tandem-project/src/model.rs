@@ -646,6 +646,8 @@ pub struct Observation {
     pub status: ObservationStatus,
     pub finding_id: Option<String>,
     pub origin: Actor,
+    /// Which tool, model or person; free text from the importer.
+    pub origin_detail: Option<String>,
     pub trusted: bool,
     pub created_at: i64,
     pub updated_at: i64,
@@ -664,6 +666,8 @@ pub struct Finding {
     pub remediation: Option<String>,
     pub status: FindingStatus,
     pub origin: Actor,
+    /// Which tool, model or person; free text from the importer.
+    pub origin_detail: Option<String>,
     pub trusted: bool,
     pub created_at: i64,
     pub updated_at: i64,

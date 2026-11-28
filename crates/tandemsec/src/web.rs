@@ -575,6 +575,7 @@ fn exchange_summary(e: &Exchange) -> Value {
         "error": e.error,
         "in_scope": e.in_scope,
         "origin": e.origin.as_str(),
+        "origin_detail": e.origin_detail,
     })
 }
 
@@ -601,7 +602,6 @@ fn exchange(project: &Project, id: &str) -> Reply {
     let mut value = exchange_summary(&e);
     value["http_version"] = json!(e.http_version);
     value["client_addr"] = json!(e.client_addr);
-    value["origin_detail"] = json!(e.origin_detail);
     value["request_headers"] = json!(e.request_headers);
     value["response_headers"] = json!(e.response_headers);
     value["request_body"] = body(project, e.request_body.as_ref())?;
@@ -713,6 +713,7 @@ fn observation_json(o: &Observation) -> Value {
         "status": o.status.as_str(),
         "finding_id": o.finding_id,
         "origin": o.origin.as_str(),
+        "origin_detail": o.origin_detail,
         "trusted": o.trusted,
         "created_at": o.created_at,
     })
@@ -763,6 +764,7 @@ fn finding_json(f: &Finding) -> Value {
         "remediation": f.remediation,
         "status": f.status.as_str(),
         "origin": f.origin.as_str(),
+        "origin_detail": f.origin_detail,
         "trusted": f.trusted,
         "created_at": f.created_at,
         "updated_at": f.updated_at,

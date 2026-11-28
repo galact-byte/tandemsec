@@ -565,7 +565,10 @@ button:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
   background: var(--color-pill);
 }
 
-.origin .icon { width: 14px; height: 14px; }
+.origin .icon { width: 14px; height: 14px; flex: none; }
+
+/* Imported names (HAR creator, tool versions) come from outside; cap the width. */
+.origin-text { max-width: 180px; overflow: hidden; text-overflow: ellipsis; }
 
 .origin.human { color: var(--color-primary); background: var(--color-primary-soft); }
 .origin.tool { color: var(--info); background: color-mix(in srgb, var(--info) 10%, transparent); }

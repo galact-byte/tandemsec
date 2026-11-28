@@ -251,8 +251,25 @@ fn the_page_is_light_by_default_with_a_dark_switch() {
 #[test]
 fn the_page_names_the_origin_and_leaves_trust_to_the_reviewer() {
     let js = Web::new().get("/app.js").body;
-    assert!(js.contains("originChip(r.origin)"));
+    assert!(js.contains("originChip(r.origin, r.origin_detail)"));
     assert!(!js.contains("不可信"));
+}
+
+#[test]
+fn rows_name_the_tool_that_produced_them() {
+    let web = Web::new();
+    let pid = web.project_id();
+    let list = web.get(&format!("/api/projects/{pid}/observations")).json();
+    assert_eq!(list[0]["origin"], "tool");
+    assert_eq!(list[0]["origin_detail"], "nuclei");
+    let oid = web.observation_id();
+    let reply = web.post(
+        &format!("/api/projects/{pid}/observations/promote"),
+        &format!(r#"{{"ids":["{oid}"],"reason":"seen"}}"#),
+    );
+    assert_eq!(reply.status, 200, "{}", reply.body);
+    let findings = web.get(&format!("/api/projects/{pid}/findings")).json();
+    assert_eq!(findings[0]["origin_detail"], "nuclei", "{findings}");
 }
 
 #[test]

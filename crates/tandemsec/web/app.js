@@ -186,10 +186,13 @@ const ORIGINS = ["human", "tool", "ai"];
 // Who produced a row is the main visual cue: people, tools and the model each
 // have a colour. Whether a row can be trusted is the reviewer's call, so the
 // page only says where it came from.
-function originChip(origin) {
+// The chip also names which tool or model it was, since that is what tells
+// results of the same kind apart.
+function originChip(origin, detail) {
   if (!origin) return "";
   const kind = ORIGINS.includes(origin) ? origin : "tool";
-  return el("span", { class: `origin ${kind}` }, icon(`i-${kind}`), label(origin));
+  const text = detail ? `${label(origin)} · ${detail}` : label(origin);
+  return el("span", { class: `origin ${kind}`, title: detail || "" }, icon(`i-${kind}`), el("span", { class: "origin-text", text }));
 }
 
 // Summary card at the top of a view. `extra` holds a chart or a share bar.
@@ -407,7 +410,7 @@ const views = {
         { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
         { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin) },
+        { label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin, r.origin_detail) },
       ], rows, (r) => observationDetail(detailBox(detail), r, load)));
       detail.reset();
     };
@@ -476,7 +479,7 @@ const views = {
       { label: "类型", cls: "tight", cell: (r) => label(r.kind) },
       { label: "值", cls: "mono", cell: (r) => r.value },
       { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-      { label: "来源", cls: "tight", cell: (r) => originChip(r.origin) },
+      { label: "来源", cls: "tight", cell: (r) => originChip(r.origin, r.origin_detail) },
     ], rows, null, "pane fill"));
   },
 
@@ -527,8 +530,7 @@ async function exchangeDetail(box, id, reload) {
       kv([
         ["错误", e.error],
         ["开始时间", time(e.started_at)],
-        ["来源", el("span", { class: "chips" }, originChip(e.origin), el("span", { class: "muted", text: label(e.source) }))],
-        ["备注", e.origin_detail],
+        ["来源", el("span", { class: "chips" }, originChip(e.origin, e.origin_detail), el("span", { class: "muted", text: label(e.source) }))],
       ]),
       ...tabs([
         ["请求", () => [el("h2", { text: "请求头" }), headersBlock(e.request_headers),
@@ -579,7 +581,7 @@ function observationDetail(box, o, reload) {
   box.replaceChildren(el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: o.title }), chips), kv([
     ["漏洞类型", o.vuln_class],
     ["可信度", label(o.confidence)],
-    ["来源", originChip(o.origin)],
+    ["来源", originChip(o.origin, o.origin_detail)],
     ...locationPairs(o.location),
     ["创建时间", time(o.created_at)],
   ]), ...(o.detail ? [el("h2", { text: "详情" }), el("pre", { class: "prose", text: o.detail })] : []));
@@ -612,7 +614,7 @@ async function findingDetail(box, id, reload) {
         el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), change)),
       kv([
         ["漏洞类型", f.vuln_class],
-        ["来源", originChip(f.origin)],
+        ["来源", originChip(f.origin, f.origin_detail)],
         ...locationPairs(f.location),
         ["更新时间", time(f.updated_at)],
       ]),

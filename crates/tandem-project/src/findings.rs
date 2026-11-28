@@ -22,13 +22,15 @@ use crate::traffic::{len_i64, sha256_hex, write_blob};
 const OBSERVATION_SELECT: &str = "SELECT o.id, o.title, o.asset_id, o.vuln_class, o.severity,
        o.confidence, o.detail, o.status, o.finding_id, o.origin, o.trust, o.created_at,
        o.updated_at, l.kind, l.url, l.method, l.parameter, l.http_exchange_id,
-       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column
+       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column,
+       o.origin_detail
      FROM observation o LEFT JOIN location l ON l.id = o.location_id";
 
 const FINDING_SELECT: &str = "SELECT f.id, f.asset_id, f.vuln_class, f.dedup_key, f.title,
        f.severity, f.description, f.remediation, f.status, f.origin, f.trust, f.created_at,
        f.updated_at, l.kind, l.url, l.method, l.parameter, l.http_exchange_id,
-       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column
+       l.repository_id, l.file_path, l.start_line, l.start_column, l.end_line, l.end_column,
+       f.origin_detail
      FROM finding f LEFT JOIN location l ON l.id = f.location_id";
 
 impl Project {
@@ -873,6 +875,7 @@ fn read_observation(row: &Row<'_>) -> Result<Observation> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
         location: read_location(row, 13)?,
+        origin_detail: row.get(24)?,
     })
 }
 
@@ -892,5 +895,6 @@ fn read_finding(row: &Row<'_>) -> Result<Finding> {
         created_at: row.get(11)?,
         updated_at: row.get(12)?,
         location: read_location(row, 13)?,
+        origin_detail: row.get(24)?,
     })
 }
