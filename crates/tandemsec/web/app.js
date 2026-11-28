@@ -670,10 +670,12 @@ async function render() {
 
 function updateMeta() {
   const p = state.projects.find((x) => x.id === state.pid);
-  const pill = (label, value) => el("span", { class: "pill" }, `${label} `, el("b", { text: value }));
+  const row = (name, value) => [el("span", { text: name }), el("b", { text: value })];
+  // An active project is the normal case, so its status only shows up when it is not.
   document.getElementById("project-meta").replaceChildren(...(p
-    ? [pill("场景", label(p.scenario)), pill("外发", label(p.outbound_level)), pill("状态", label(p.status))]
-    : []));
+    ? [...row("场景", label(p.scenario)), ...row("外发", label(p.outbound_level)),
+      p.status === "active" ? null : el("em", { text: `${label(p.status)} · 只读` })]
+    : []).filter(Boolean));
 }
 
 const THEME_KEY = "tandemsec-theme";

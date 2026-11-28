@@ -194,18 +194,30 @@ body {
 
 .project-pick select { width: 100%; font-weight: 600; background: var(--color-surface); }
 
-.meta { display: flex; gap: 6px; flex-wrap: wrap; margin-top: var(--s2); }
-
-.meta .pill {
-  padding: 1px 8px;
-  border-radius: 999px;
+.meta {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--s3);
+  margin-top: var(--s2);
+  padding: 0 2px;
   font-size: 12px;
   color: var(--color-muted);
-  background: var(--color-surface);
-  border: 1px solid var(--color-line);
 }
 
-.meta .pill b { color: var(--color-text); font-weight: 600; }
+.meta:empty { display: none; }
+
+.meta b { color: var(--color-text); font-weight: 600; }
+
+.meta em {
+  grid-column: 1 / -1;
+  justify-self: start;
+  margin-top: var(--s1);
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-style: normal;
+  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 12%, transparent);
+}
 
 .nav { display: flex; flex-direction: column; gap: 4px; }
 
