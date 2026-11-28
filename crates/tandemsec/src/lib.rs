@@ -27,8 +27,8 @@ use tandem_project::{
     Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSnippet, CodeSymbol, Exchange,
     ExchangeFilter, FieldWrite, FindingField, FindingStatus, GitleaksScan, HttpLocation, Location,
     NewAsset, NewEvidence, NewObservation, NewProject, NewRepository, NewRule, ObservationStatus,
-    OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, Scenario, Severity,
-    TargetKind, ToolFormat, ToolImport, Workspace,
+    OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, ScanTool, Scenario,
+    Severity, TargetKind, ToolFormat, ToolImport, ToolScan, Workspace,
 };
 use tandem_proxy::{
     Client, LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls,
@@ -152,6 +152,29 @@ enum Command {
     Audit {
         #[command(flatten)]
         sel: Sel,
+    },
+    /// Run nuclei, httpx or nmap on authorized targets and import the results.
+    /// nuclei and httpx go through a local proxy that blocks anything out of
+    /// scope; nmap gets IP addresses only and does not resolve names.
+    Scan {
+        #[command(flatten)]
+        sel: Sel,
+        tool: ScanArg,
+        /// http(s) URLs for nuclei and httpx; IP addresses for nmap
+        #[arg(required = true)]
+        targets: Vec<String>,
+        /// Scanner executable [default: the tool's name on PATH]
+        #[arg(long)]
+        bin: Option<PathBuf>,
+        /// nuclei: local template file or directory; repeatable
+        #[arg(long = "template")]
+        templates: Vec<PathBuf>,
+        /// nmap: ports such as 80,443,8000-8100
+        #[arg(long)]
+        ports: Option<String>,
+        /// Accept invalid upstream certificates, as the scanners do by default
+        #[arg(long)]
+        insecure: bool,
     },
     /// Run the recording HTTPS proxy on 127.0.0.1
     Proxy {
@@ -458,6 +481,23 @@ enum FindingCmd {
 }
 
 #[derive(Clone, Copy, ValueEnum)]
+enum ScanArg {
+    Nuclei,
+    Httpx,
+    Nmap,
+}
+
+impl From<ScanArg> for ScanTool {
+    fn from(arg: ScanArg) -> Self {
+        match arg {
+            ScanArg::Nuclei => Self::Nuclei,
+            ScanArg::Httpx => Self::Httpx,
+            ScanArg::Nmap => Self::Nmap,
+        }
+    }
+}
+
+#[derive(Clone, Copy, ValueEnum)]
 enum ImportFormat {
     Har,
     Nuclei,
@@ -574,6 +614,32 @@ where
         // clap requires -p and --out when no subcommand is given.
         Command::Report { .. } => Err("pass -p and --out".into()),
         Command::Audit { sel } => audit(&open(&data, &sel.project)?, out),
+        Command::Scan {
+            sel,
+            tool,
+            targets,
+            bin,
+            templates,
+            ports,
+            insecure,
+        } => {
+            let tool = ScanTool::from(tool);
+            let binary = match bin {
+                Some(path) => path,
+                None => find_on_path(tool.name()).ok_or_else(|| {
+                    format!("{} not found on PATH; pass --bin <path>", tool.name())
+                })?,
+            };
+            let scan = ToolScan {
+                tool,
+                binary,
+                targets,
+                proxy: None,
+                templates,
+                ports,
+            };
+            run_scan(&data, &sel, scan, insecure, out)
+        }
         Command::Proxy {
             sel,
             port,
@@ -1660,6 +1726,43 @@ fn proxy(
         writeln!(out, "stopped")?;
         Ok(())
     })
+}
+
+/// Runs `scan`; nuclei and httpx get a proxy on a free loopback port that
+/// checks their requests against the active-scan scope, blocks the rest and
+/// records everything as this tool's traffic.
+fn run_scan(
+    data: &Path,
+    sel: &Sel,
+    mut scan: ToolScan,
+    insecure: bool,
+    out: &mut dyn Write,
+) -> Result<()> {
+    let mut project = open(data, &sel.project)?;
+    if !scan.tool.uses_proxy() {
+        return report_tool_import(&project.scan_tool(&scan)?, out);
+    }
+    let recorder = open(data, &sel.project)?;
+    let ca = LocalCa::load_or_create(&data.join("ca"))?;
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    let imported = runtime()?.block_on(async {
+        let proxy = tandem_proxy::start(ProxyConfig {
+            listener,
+            project: recorder,
+            ca,
+            client: Client::Tool(scan.tool.name().to_owned()),
+            out_of_scope: OutOfScope::Block,
+            upstream_tls: upstream(insecure),
+            max_body_bytes: MAX_BODY_BYTES,
+        })
+        .await?;
+        scan.proxy = Some(format!("http://{}", proxy.addr()));
+        let ran = tokio::task::spawn_blocking(move || project.scan_tool(&scan)).await;
+        // Shutting down first lets the recorder store the last exchanges.
+        proxy.shutdown().await;
+        Ok::<_, Error>(ran??)
+    })?;
+    report_tool_import(&imported, out)
 }
 
 /// Escapes control characters so target content cannot drive the terminal.

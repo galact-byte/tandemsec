@@ -30,5 +30,9 @@ url.workspace = true
 [dev-dependencies]
 zip.workspace = true
 
+[[test]]
+name = "scan"
+harness = false
+
 [lints]
 workspace = true
