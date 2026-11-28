@@ -75,7 +75,7 @@
 | Opengrep | 2.1.0 | LGPL-2.1 | `repo scan` | 静态分析，输出 SARIF |
 | Gitleaks | 8.30.1 | MIT | `repo secrets` | 密钥识别，输出 SARIF；不使用其内置规则以外的远程规则源 |
 | nuclei | 3.4.10 | MIT | `scan … nuclei` | 按本地模板扫描，输出 JSONL |
-| httpx（ProjectDiscovery） | — | MIT | `scan … httpx` | HTTP 探测，输出 JSONL；未实机运行，许可依据其仓库 LICENSE.md |
+| httpx（ProjectDiscovery） | 1.12.0 | MIT | `scan … httpx` | HTTP 探测，输出 JSONL |
 | Nmap | 7.95 | Nmap Public Source License 0.95 | `scan … nmap` | 端口扫描，输出 XML |
 | adb（Android SDK Platform-Tools） | 模拟器自带 | Apache-2.0（AOSP 源码） | `android` | 向模拟器推送 CA、设置代理 |
 

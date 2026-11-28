@@ -244,7 +244,12 @@ fn httpx_runs_through_the_proxy() {
         targets,
         vec!["http://127.0.0.1:8080", "https://127.0.0.1:8443/app"]
     );
-    for required in ["-json", "-disable-update-check", "-no-color"] {
+    for required in [
+        "-json",
+        "-disable-update-check",
+        "-no-color",
+        "-no-fallback-scheme",
+    ] {
         assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
     }
     assert!(flag(&args, "-config").ends_with(".yaml"));

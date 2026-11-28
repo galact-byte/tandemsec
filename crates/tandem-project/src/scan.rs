@@ -142,7 +142,11 @@ impl Project {
                 }
             }
             ScanTool::Httpx => {
+                // Without -no-fallback-scheme httpx 1.12 tries HTTPS first
+                // even for an http:// URL; through the proxy that attempt
+                // fails with 502 and is reported instead of the HTTP result.
                 command.args(["-json", "-silent", "-no-color", "-disable-update-check"]);
+                command.arg("-no-fallback-scheme");
             }
             ScanTool::Nmap => {
                 command.args(["-n", "-oX", "-"]);

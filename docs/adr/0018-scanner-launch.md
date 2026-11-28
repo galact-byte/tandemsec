@@ -15,7 +15,7 @@
 - nuclei 与 httpx 的流量强制经过 tandemsec 代理：CLI 自动在 127.0.0.1 随机端口启动一个只服务本次扫描的代理，按工具客户端处理，范围外请求直接拒绝，其余写入流量历史。只接受回环地址作为代理，防止扫描流量经由其他代理绕过检查。
 - nmap 不能使用 HTTP 代理，只接受字面 IP 地址并加 `-n`，不做域名解析，不会扫描未经判定的主机。
 - 以参数数组启动，参数按各工具源码中的参数定义核对（nuclei `cmd/nuclei/main.go`、httpx `runner/options.go`、nmap 参考手册）。目标中含逗号时拒绝，因为两者的 `-u`、`-proxy` 会按逗号拆分。
-- 关闭会产生额外外联的功能：nuclei 加 `-no-interactsh`、`-disable-update-check`，httpx 加 `-disable-update-check`；传入空的 `-config` 文件，避免用户默认配置重新打开这些功能。
+- 关闭会产生额外外联的功能：nuclei 加 `-no-interactsh`、`-disable-update-check`，httpx 加 `-disable-update-check`；传入空的 `-config` 文件，避免用户默认配置重新打开这些功能。httpx 另加 `-no-fallback-scheme`：httpx 1.12.0 对 `http://` 目标默认先试 HTTPS，经代理时这次尝试以 502 失败并被当作结果输出，实际的 HTTP 响应反而不报告（实机复现）。
 - 子进程环境中剔除代理相关变量（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`，不区分大小写）、`ENABLE_CLOUD_UPLOAD` 以及 `PDCP_`、`NUCLEI_`、`HTTPX_` 前缀变量，防止改走其他代理、豁免主机或上传到 ProjectDiscovery Cloud。
 - nuclei 只使用 `--template` 指定的本地模板文件或目录，不自动下载模板库。
 - 可执行文件默认取 PATH 上的同名程序，可用 `--bin` 指定。Windows 上 Python 的 httpx 包会在 PATH 上放一个同名命令，与 ProjectDiscovery 的 httpx 不是同一个程序，文档提示用 `--bin` 指定。
@@ -31,4 +31,4 @@
 - 用户需要自行安装扫描器；程序不打包、不链接它们，许可证登记见 [第三方许可](../third-party-licenses.md) 的“外部工具”一节。
 - 扫描中被代理拒绝的请求会让工具报告连接错误，结果可能少于直接运行工具时的结果。
 - nmap 的流量不经过代理，不出现在流量历史中，其范围控制只依赖启动前的目标判定与 `-n`。
-- Windows 实机验证：nuclei 3.4.10（本地模板）经自动代理扫描本地靶站并导入 1 条结果，流量历史记录了请求；nmap 7.95 导入开放端口；范围外目标被拒绝且未启动工具。httpx 与 macOS / Linux 未实机验证。
+- Windows 实机验证：nuclei 3.4.10（本地模板）经自动代理扫描本地靶站并导入 1 条结果，流量历史记录了请求；nmap 7.95 导入开放端口；范围外目标被拒绝且未启动工具；httpx 1.12.0 经自动代理探测得到 200 / 302，跟随到范围外的重定向被代理以 403 拒绝、未到达目标。macOS / Linux 未实机验证。
