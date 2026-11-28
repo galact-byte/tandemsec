@@ -8,7 +8,8 @@
 //! `internal/reporter/json.go`, afrog `pkg/report/json.go` `JsonResult`,
 //! naabu `pkg/runner/output.go` `jsonResult`, masscan `src/out-json.c`,
 //! subfinder `-oJ` ({host, input, source}), kscan `-oJ` ({IP, Port,
-//! Service, URL, ...}), and nmap `-oX` (xmloutputversion 1.05).
+//! Service, URL, ...}), fscan `-f json` (one object with ports/services/vulns),
+//! and nmap `-oX` (xmloutputversion 1.05).
 
 use quick_xml::events::{BytesStart, Event};
 use quick_xml::{Reader, XmlVersion};
@@ -47,6 +48,8 @@ pub enum ToolFormat {
     Subfinder,
     /// kscan `-oJ`: a JSON array of fingerprinted services.
     Kscan,
+    /// fscan `-f json`: one object with ports, services and vulns sections.
+    Fscan,
 }
 
 impl ToolFormat {
@@ -61,6 +64,7 @@ impl ToolFormat {
             Self::Masscan => "masscan",
             Self::Subfinder => "subfinder",
             Self::Kscan => "kscan",
+            Self::Fscan => "fscan",
         }
     }
 }
@@ -95,6 +99,7 @@ impl Project {
             ToolFormat::Masscan => parse_json(text, masscan),
             ToolFormat::Subfinder => parse_json(text, subfinder),
             ToolFormat::Kscan => parse_json(text, kscan),
+            ToolFormat::Fscan => parse_fscan(text),
             ToolFormat::Nmap => parse_nmap(text),
         }
         .map_err(bad)?;
@@ -578,6 +583,129 @@ fn kscan(item: &Value, raw: Vec<u8>, parsed: &mut Parsed) -> Parse<()> {
         vuln_class: None,
         location,
         severity: Some(Severity::Info),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+/// fscan writes one object; its ports, services and vulns sections each hold
+/// `ScanResult { target, status, details }` entries (common/output/types.go).
+fn parse_fscan(text: &str) -> Parse<Parsed> {
+    let whole = text.trim_start_matches('\u{feff}').trim();
+    let root: Value = serde_json::from_str(whole).map_err(|e| format!("not JSON ({e})"))?;
+    object(&root)?;
+    let mut parsed = Parsed {
+        origin_detail: Some("fscan".to_owned()),
+        ..Parsed::default()
+    };
+    for item in array(&root, "/ports").to_vec() {
+        fscan_port(&item, &mut parsed)?;
+    }
+    for item in array(&root, "/services").to_vec() {
+        fscan_service(&item, &mut parsed)?;
+    }
+    for item in array(&root, "/vulns").to_vec() {
+        fscan_vuln(&item, &mut parsed)?;
+    }
+    Ok(parsed)
+}
+
+fn array<'a>(root: &'a Value, pointer: &str) -> &'a [Value] {
+    root.pointer(pointer)
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[])
+}
+
+fn fscan_port(item: &Value, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let target = required(item, "/target")?;
+    let host = target_host(target).ok_or("port target without a host")?;
+    let port = item
+        .pointer("/details/port")
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok());
+    let title = match port {
+        Some(p) => format!("{p}/tcp open"),
+        None => format!("{target} open"),
+    };
+    let raw = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+    parsed.records.push(Record {
+        assets: vec![(AssetKind::Host, host)],
+        title,
+        vuln_class: None,
+        location: None,
+        severity: Some(Severity::Info),
+        confidence: None,
+        detail: Vec::new(),
+        raw,
+    });
+    Ok(())
+}
+
+fn fscan_service(item: &Value, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let target = required(item, "/target")?;
+    let host = target_host(target).ok_or("service target without a host")?;
+    let service = text(item, "/details/service");
+    let port = item.pointer("/details/port").and_then(Value::as_u64);
+    let title = match (port, service) {
+        (Some(p), Some(name)) => format!("{p}/tcp {name}"),
+        (Some(p), None) => format!("{p}/tcp open"),
+        (None, Some(name)) => format!("{target} {name}"),
+        (None, None) => format!("{target} open"),
+    };
+    let mut detail = Vec::new();
+    for (label, pointer) in [
+        ("Product", "/details/product"),
+        ("Banner", "/details/banner"),
+        ("Plugin", "/details/plugin"),
+    ] {
+        detail.extend(text(item, pointer).map(|v| format!("{label}: {v}")));
+    }
+    let raw = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+    parsed.records.push(Record {
+        assets: vec![(AssetKind::Host, host)],
+        title,
+        vuln_class: None,
+        location: None,
+        severity: Some(Severity::Info),
+        confidence: None,
+        detail,
+        raw,
+    });
+    Ok(())
+}
+
+fn fscan_vuln(item: &Value, parsed: &mut Parsed) -> Parse<()> {
+    object(item)?;
+    let target = required(item, "/target")?;
+    let name = [
+        "/details/vulname",
+        "/details/name",
+        "/details/poc",
+        "/status",
+    ]
+    .iter()
+    .find_map(|p| text(item, p))
+    .ok_or("vuln without a name")?;
+    let mut detail = Vec::new();
+    detail.extend(text(item, "/details/details").map(str::to_owned));
+    detail.extend(text(item, "/details/description").map(str::to_owned));
+    detail.push(format!("Target: {target}"));
+    let location = web_url(target);
+    let mut assets = Vec::new();
+    assets.extend(target_host(target).map(|h| (AssetKind::Host, h)));
+    assets.extend(location.clone().map(|u| (AssetKind::Url, u)));
+    let raw = serde_json::to_vec(item).map_err(|e| e.to_string())?;
+    parsed.records.push(Record {
+        assets,
+        title: name.to_owned(),
+        vuln_class: Some(name.to_owned()),
+        location,
+        severity: Some(Severity::Medium),
         confidence: None,
         detail,
         raw,

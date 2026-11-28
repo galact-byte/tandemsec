@@ -85,6 +85,22 @@ const KSCAN: &str = r#"[
 {"IP":"203.0.113.10","Port":"443","Service":"https","URL":"https://203.0.113.10:443","ProductName":"nginx","Version":"1.25","Keyword":"nginx"}
 ]"#;
 
+// fscan 2.0.1 common/output/writers.go JSONOutput: one object with summary,
+// ports, services and vulns, each a ScanResult { type, target, status, details }.
+const FSCAN: &str = r#"{
+  "scan_time": "2026-11-29T06:36:20Z",
+  "summary": {"total_hosts": 1, "total_ports": 2, "total_services": 1, "total_vulns": 1},
+  "ports": [
+    {"type": "PORT", "target": "203.0.113.10", "status": "open", "details": {"port": 22}}
+  ],
+  "services": [
+    {"type": "SERVICE", "target": "203.0.113.10:3306", "status": "identified", "details": {"port": 3306, "service": "mysql", "product": "MySQL", "banner": "8.0.39"}}
+  ],
+  "vulns": [
+    {"type": "VULN", "target": "http://203.0.113.10:8080", "status": "vulnerable", "details": {"vulname": "tomcat-cve-2020-1938", "port": 8080, "details": "Ghostcat file read"}}
+  ]
+}"#;
+
 fn lines(records: &[&str]) -> Vec<u8> {
     records.join("\n").into_bytes()
 }
@@ -576,6 +592,64 @@ fn kscan_services_become_observations() {
     assert_eq!(
         https.location.as_ref().unwrap().as_http().unwrap().url,
         "https://203.0.113.10/"
+    );
+}
+
+#[test]
+fn fscan_ports_services_and_vulns_become_observations() {
+    let root = TempRoot::new();
+    let mut p = new_project(&root.workspace(), Scenario::Pentest);
+    let out = p
+        .import_tool_output(ToolFormat::Fscan, FSCAN.as_bytes())
+        .unwrap();
+    assert_eq!(out.observations.len(), 3);
+    let obs = imported(
+        &p,
+        &out.observations
+            .iter()
+            .map(|o| o.id.clone())
+            .collect::<Vec<_>>(),
+    );
+
+    // Port first, then service, then vuln (sections in that order).
+    let port = &obs[0];
+    assert_eq!(port.title, "22/tcp open");
+    assert_eq!(port.severity, Some(Severity::Info));
+    assert_eq!(port.vuln_class, None);
+    assert_eq!(
+        asset_value(&p, port.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.10".into())
+    );
+
+    let service = &obs[1];
+    assert!(service.title.contains("mysql"), "{}", service.title);
+    assert!(
+        service.detail.as_deref().unwrap().contains("MySQL"),
+        "{:?}",
+        service.detail
+    );
+    assert_eq!(
+        asset_value(&p, service.asset_id.as_deref().unwrap()),
+        (AssetKind::Host, "203.0.113.10".into())
+    );
+
+    let vuln = &obs[2];
+    assert_eq!(vuln.origin, Actor::Tool);
+    assert!(!vuln.trusted);
+    assert_eq!(vuln.vuln_class.as_deref(), Some("tomcat-cve-2020-1938"));
+    assert_eq!(
+        vuln.severity,
+        Some(Severity::Medium),
+        "a reported vuln is not info"
+    );
+    assert_eq!(
+        vuln.location.as_ref().unwrap().as_http().unwrap().url,
+        "http://203.0.113.10:8080/"
+    );
+    assert!(
+        vuln.detail.as_deref().unwrap().contains("Ghostcat"),
+        "{:?}",
+        vuln.detail
     );
 }
 

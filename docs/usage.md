@@ -60,6 +60,7 @@ tandemsec import -p demo naabu naabu.jsonl       # naabu -json 输出
 tandemsec import -p demo masscan masscan.json    # masscan -oJ 输出
 tandemsec import -p demo subfinder subs.jsonl    # subfinder -oJ 输出
 tandemsec import -p demo kscan kscan.json        # kscan -oJ 输出
+tandemsec import -p demo fscan fscan.json        # fscan -f json 输出
 tandemsec import -p demo dddd-next result.json
 ```
 
@@ -75,10 +76,11 @@ tandemsec scan -p demo naabu 192.0.2.10 --ports 80,443,8000-8100 --bin D:/CTF/na
 tandemsec scan -p demo masscan 192.0.2.10 --ports 80,443 --bin D:/CTF/masscan.exe
 tandemsec scan -p demo subfinder example.com --bin D:/CTF/subfinder.exe
 tandemsec scan -p demo kscan 192.0.2.10 --bin D:/CTF/kscan.exe
+tandemsec scan -p demo fscan 192.0.2.10 --bin D:/CTF/fscan.exe
 tandemsec scan -p demo nmap 192.0.2.10 --ports 80,443,8000-8100
 ```
 
-每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板；afrog、kscan 用各自已安装的能力，结果写到临时文件再读回。naabu、masscan、nmap 是端口扫描，只接受 IP、不走代理（masscan 必须填 `--ports`）；subfinder 做被动子域收集，接受域名、按 `passive` 授权、只查第三方数据源不碰目标。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
+每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板；afrog、kscan 用各自已安装的能力，结果写到临时文件再读回。naabu、masscan、nmap 是端口扫描，只接受 IP、不走代理（masscan 必须填 `--ports`）；subfinder 做被动子域收集，接受域名、按 `passive` 授权、只查第三方数据源不碰目标。fscan 做综合端口与服务扫描，接受网址或 IP、不走代理，默认关闭暴力破解与 POC（这两类 HTTP 探测会绕过代理）。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
 
 **4. 白盒：导入代码并扫描**
 

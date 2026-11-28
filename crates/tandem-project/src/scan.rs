@@ -56,6 +56,7 @@ pub enum ScanTool {
     Masscan,
     Subfinder,
     Kscan,
+    Fscan,
 }
 
 impl ScanTool {
@@ -73,6 +74,7 @@ impl ScanTool {
             Self::Masscan => ToolFormat::Masscan,
             Self::Subfinder => ToolFormat::Subfinder,
             Self::Kscan => ToolFormat::Kscan,
+            Self::Fscan => ToolFormat::Fscan,
         }
     }
 
@@ -90,7 +92,7 @@ impl ScanTool {
     /// kscan probes TCP ports and fingerprints services itself, so it cannot
     /// use an HTTP proxy, but it accepts a URL or an IP (not only an IP).
     pub fn fingerprints(self) -> bool {
-        matches!(self, Self::Kscan)
+        matches!(self, Self::Kscan | Self::Fscan)
     }
 
     /// The operation a run is authorised as.
@@ -238,6 +240,13 @@ impl Project {
                 // goes in with -t (below).
                 command.arg("-oJ").arg(output.as_ref().unwrap().path());
             }
+            ScanTool::Fscan => {
+                // JSON to the file after -o. Brute force (-nobr) and POC
+                // (-nopoc) are off: those HTTP probes would bypass the proxy.
+                // The target goes in with -h (below).
+                command.args(["-f", "json", "-nobr", "-nopoc"]);
+                command.arg("-o").arg(output.as_ref().unwrap().path());
+            }
         }
         if let Some(config) = &config {
             command.arg("-config").arg(&config.0);
@@ -249,6 +258,7 @@ impl Project {
             ScanTool::Afrog | ScanTool::Kscan => "-t",
             ScanTool::Naabu => "-host",
             ScanTool::Subfinder => "-d",
+            ScanTool::Fscan => "-h",
             _ => "-u",
         };
         if matches!(tool, ScanTool::Nmap | ScanTool::Masscan) {
@@ -315,6 +325,7 @@ fn checked_targets(tool: ScanTool, targets: &[String]) -> Result<Vec<(String, Ta
         ScanTool::Masscan => "masscan target",
         ScanTool::Subfinder => "subfinder domain",
         ScanTool::Kscan => "kscan target",
+        ScanTool::Fscan => "fscan target",
         _ => "scan target",
     };
     let mut out = Vec::with_capacity(targets.len());
@@ -532,7 +543,7 @@ struct ResultFile(PathBuf);
 
 impl ResultFile {
     fn create(tool: ScanTool) -> Result<Option<Self>> {
-        if !matches!(tool, ScanTool::Afrog | ScanTool::Kscan) {
+        if !matches!(tool, ScanTool::Afrog | ScanTool::Kscan | ScanTool::Fscan) {
             return Ok(None);
         }
         let path = std::env::temp_dir().join(format!(

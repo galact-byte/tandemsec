@@ -16,7 +16,7 @@ use tandem_project::{
     TargetKind, ToolScan,
 };
 
-const TOOLS: [&str; 8] = [
+const TOOLS: [&str; 9] = [
     "nuclei",
     "httpx",
     "nmap",
@@ -25,6 +25,7 @@ const TOOLS: [&str; 8] = [
     "masscan",
     "subfinder",
     "kscan",
+    "fscan",
 ];
 /// Variables that could route scanner traffic around the proxy or send
 /// results elsewhere; the parent sets them so the test sees they are dropped.
@@ -43,6 +44,7 @@ const NMAP_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </nmaprun>
 "#;
 
+const FSCAN_HIT: &str = r#"{"scan_time":"2026-11-29T06:36:20Z","summary":{"total_hosts":1,"total_ports":1,"total_services":0,"total_vulns":0},"ports":[{"type":"PORT","target":"127.0.0.1","status":"open","details":{"port":8080}}]}"#;
 const KSCAN_HIT: &str = r#"[{"IP":"127.0.0.1","Port":"8080","Service":"http","URL":"http://127.0.0.1:8080","ProductName":"nginx"}]"#;
 const SUBFINDER_HIT: &str =
     r#"{"host":"api.shop.example.com","input":"shop.example.com","source":"crtsh"}"#;
@@ -68,7 +70,7 @@ fn main() {
         let status = child.status().unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    let tests: [(&str, fn()); 12] = [
+    let tests: [(&str, fn()); 13] = [
         (
             "nuclei_runs_through_the_proxy_and_imports_results",
             nuclei_runs_through_the_proxy_and_imports_results,
@@ -111,6 +113,7 @@ fn main() {
             "kscan_fingerprints_in_scope_targets",
             kscan_fingerprints_in_scope_targets,
         ),
+        ("fscan_scans_in_scope_targets", fscan_scans_in_scope_targets),
     ];
     for (name, test) in tests {
         test();
@@ -135,10 +138,14 @@ fn fake_tool(exe: &Path, stem: &str) -> ! {
     // afrog writes results to the file after its -json flag, not to stdout, so
     // its output goes only there and tests see the file is what is read back.
     // (httpx also has a -json flag, but it is a boolean with no path.)
-    if stem == "afrog" || stem == "kscan" {
-        // Both write JSON to the file after their output flag (-json / -oJ).
+    if stem == "afrog" || stem == "kscan" || stem == "fscan" {
+        // These write JSON to the file after their output flag.
         let args: Vec<String> = std::env::args().collect();
-        let flag = if stem == "afrog" { "-json" } else { "-oJ" };
+        let flag = match stem {
+            "afrog" => "-json",
+            "fscan" => "-o",
+            _ => "-oJ",
+        };
         let at = args.iter().position(|a| a == flag).expect("output flag");
         std::fs::write(&args[at + 1], control["stdout"].as_str().unwrap_or("")).unwrap();
     } else {
@@ -544,6 +551,33 @@ fn kscan_fingerprints_in_scope_targets() {
     let out = PathBuf::from(flag(&args, "-oJ"));
     assert!(!out.exists(), "the output file is cleaned up");
     assert!(!args.iter().any(|a| a == "-proxy"), "no proxy for kscan");
+}
+
+fn fscan_scans_in_scope_targets() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "fscan", "fscan", FSCAN_HIT, 0);
+    let mut job = scan(ScanTool::Fscan, binary.clone(), &["127.0.0.1"]);
+    // fscan does its own TCP scanning; like nmap it does not use our proxy.
+    job.proxy = None;
+
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    assert_eq!(
+        p.observations().unwrap()[0].origin_detail.as_deref(),
+        Some("fscan")
+    );
+    let args = args(&ran(&binary).expect("fscan ran"));
+    assert_eq!(flag(&args, "-h"), "127.0.0.1");
+    assert_eq!(flag(&args, "-f"), "json");
+    // -o <file>: results go to a file we read back.
+    let out = PathBuf::from(flag(&args, "-o"));
+    assert!(!out.exists(), "the output file is cleaned up");
+    // Brute force and POC are off: their probes would escape the proxy.
+    for required in ["-nobr", "-nopoc"] {
+        assert!(args.iter().any(|a| a == required), "{required} in {args:?}");
+    }
+    assert!(!args.iter().any(|a| a == "-proxy"), "no proxy for fscan");
 }
 
 fn out_of_scope_targets_never_start_the_tool() {

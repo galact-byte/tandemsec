@@ -499,6 +499,7 @@ enum ScanArg {
     Masscan,
     Subfinder,
     Kscan,
+    Fscan,
 }
 
 impl From<ScanArg> for ScanTool {
@@ -512,6 +513,7 @@ impl From<ScanArg> for ScanTool {
             ScanArg::Masscan => Self::Masscan,
             ScanArg::Subfinder => Self::Subfinder,
             ScanArg::Kscan => Self::Kscan,
+            ScanArg::Fscan => Self::Fscan,
         }
     }
 }
@@ -528,6 +530,7 @@ enum ImportFormat {
     Masscan,
     Subfinder,
     Kscan,
+    Fscan,
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -1167,6 +1170,7 @@ fn import(
         ImportFormat::Masscan => ToolFormat::Masscan,
         ImportFormat::Subfinder => ToolFormat::Subfinder,
         ImportFormat::Kscan => ToolFormat::Kscan,
+        ImportFormat::Fscan => ToolFormat::Fscan,
     };
     let imported = project.import_tool_output(tool, &bytes)?;
     report_tool_import(&imported, out)

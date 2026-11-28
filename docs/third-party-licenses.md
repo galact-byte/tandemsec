@@ -82,6 +82,7 @@
 | masscan | 1.0.6 | AGPL-3.0 | `scan … masscan` | 大范围端口扫描，`-oJ -` 输出 JSON |
 | subfinder（ProjectDiscovery） | 2.17.0 | MIT | `scan … subfinder` | 被动子域收集，输出 JSONL |
 | kscan | 1.85 | GPL-3.0 | `scan … kscan` | 端口扫描与服务指纹，结果写 JSON 文件后读回 |
+| fscan | 2.0.1 | MIT | `scan … fscan` | 综合端口与服务扫描，`-f json -o` 写文件后读回；默认关闭暴力破解与 POC |
 | adb（Android SDK Platform-Tools） | 模拟器自带 | Apache-2.0（AOSP 源码） | `android` | 向模拟器推送 CA、设置代理 |
 
 > masscan（AGPL-3.0）、kscan（GPL-3.0）、Nmap（Nmap Public Source License）为用户自行安装、由本程序以独立进程调用的外部工具，不链接进 tandemsec，其 copyleft 条款不传染到本程序源码。

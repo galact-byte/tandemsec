@@ -678,7 +678,7 @@ async fn replay(project: &mut Project, id: &str) -> Reply {
     })))
 }
 
-/// `{"format": "har" | "nuclei" | "httpx" | "nmap" | "dddd-next" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan",
+/// `{"format": "har" | "nuclei" | "httpx" | "nmap" | "dddd-next" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan" | "fscan",
 /// "content": "..."}`, the same imports as `tandemsec import`.
 fn import(project: &mut Project, body: &Value) -> Reply {
     let content = text(body, "content")?.as_bytes();
@@ -703,6 +703,7 @@ fn import(project: &mut Project, body: &Value) -> Reply {
         "masscan" => ToolFormat::Masscan,
         "subfinder" => ToolFormat::Subfinder,
         "kscan" => ToolFormat::Kscan,
+        "fscan" => ToolFormat::Fscan,
         other => {
             return Err(Fail::new(
                 StatusCode::BAD_REQUEST,
@@ -729,7 +730,7 @@ fn tool_import_reply(imported: &ToolImport) -> Response<Full<Bytes>> {
     }))
 }
 
-/// `{"tool": "nuclei" | "httpx" | "nmap" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan", "targets": [...], "templates"?:
+/// `{"tool": "nuclei" | "httpx" | "nmap" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan" | "fscan", "targets": [...], "templates"?:
 /// [...], "ports"?: "...", "insecure"?: bool}`, run as `tandemsec scan` does:
 /// the scope is checked before the tool starts and HTTP scanners go through a
 /// proxy that blocks anything else.
@@ -743,6 +744,7 @@ async fn scan(ctx: &Ctx, pid: &str, body: &Value) -> Reply {
         "masscan" => ScanTool::Masscan,
         "subfinder" => ScanTool::Subfinder,
         "kscan" => ScanTool::Kscan,
+        "fscan" => ScanTool::Fscan,
         other => {
             return Err(Fail::new(
                 StatusCode::BAD_REQUEST,

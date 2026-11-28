@@ -1,4 +1,4 @@
-# ADR 0018：由 tandemsec 启动 nuclei、httpx、afrog、nmap、naabu、masscan、subfinder、kscan
+# ADR 0018：由 tandemsec 启动 nuclei、httpx、afrog、nmap、naabu、masscan、subfinder、kscan、fscan
 
 - 状态：已采纳
 - 日期：2026-11-28
@@ -10,15 +10,15 @@
 
 ## 决定
 
-- 新增 `tandemsec scan -p <项目> <nuclei|httpx|afrog|nmap|naabu|masscan|subfinder|kscan> <目标>...`，Web 界面的原始结果页提供同样的入口。结果按 `import` 相同的校验与单事务写入流程保存为工具原始结果，每次运行写审计（`tool.ran` / `tool.denied` / `tool.imported`）。
+- 新增 `tandemsec scan -p <项目> <nuclei|httpx|afrog|nmap|naabu|masscan|subfinder|kscan|fscan> <目标>...`，Web 界面的原始结果页提供同样的入口。结果按 `import` 相同的校验与单事务写入流程保存为工具原始结果，每次运行写审计（`tool.ran` / `tool.denied` / `tool.imported`）。
 - 启动前逐个目标按 `active_scan` 做本地授权判定，判定与代理、重放共用同一入口（ADR 0002）。任一目标被拒绝则整次不启动，并记 `tool.denied`。
 - nuclei、httpx 与 afrog 的流量强制经过 tandemsec 代理：CLI 自动在 127.0.0.1 随机端口启动一个只服务本次扫描的代理，按工具客户端处理，范围外请求直接拒绝，其余写入流量历史。只接受回环地址作为代理，防止扫描流量经由其他代理绕过检查。
 - nmap 不能使用 HTTP 代理，只接受字面 IP 地址并加 `-n`，不做域名解析，不会扫描未经判定的主机。
-- 以参数数组启动，参数按各工具源码中的参数定义核对（nuclei `cmd/nuclei/main.go`、httpx `runner/options.go`、afrog `pkg/config/options.go`，nmap 参考手册）。目标中含逗号时拒绝，因为 `-u`、`-t`、`-proxy` 会按逗号拆分。目标参数：afrog/kscan 用 `-t`，naabu 用 `-host`，subfinder 用 `-d`，nmap/masscan 用位置参数，其余 HTTP 工具用 `-u`。
+- 以参数数组启动，参数按各工具源码中的参数定义核对（nuclei `cmd/nuclei/main.go`、httpx `runner/options.go`、afrog `pkg/config/options.go`，nmap 参考手册）。目标中含逗号时拒绝，因为 `-u`、`-t`、`-proxy` 会按逗号拆分。目标参数：afrog/kscan 用 `-t`，naabu 用 `-host`，subfinder 用 `-d`，fscan 用 `-h`，nmap/masscan 用位置参数，其余 HTTP 工具用 `-u`。
 - 关闭会产生额外外联的功能：nuclei 加 `-no-interactsh`、`-disable-update-check`，httpx 加 `-disable-update-check`；传入空的 `-config` 文件，避免用户默认配置重新打开这些功能。httpx 另加 `-no-fallback-scheme`：httpx 1.12.0 对 `http://` 目标默认先试 HTTPS，经代理时这次尝试以 502 失败并被当作结果输出，实际的 HTTP 响应反而不报告（实机复现）。afrog 加 `-disable-update-check`、`-silent`、`-doh`（不额外写 HTML 报告），不传 `-oob`（带外回连需显式开启）；实机确认：剥离代理变量并加 `-disable-update-check` 后，afrog 启动时不再发起任何非目标外联（默认会连百度做 POC 更新检查）。
 - 子进程环境中剔除代理相关变量（`HTTP_PROXY`、`HTTPS_PROXY`、`ALL_PROXY`、`NO_PROXY`，不区分大小写）、`ENABLE_CLOUD_UPLOAD` 以及 `PDCP_`、`NUCLEI_`、`HTTPX_` 前缀变量，防止改走其他代理、豁免主机或上传到 ProjectDiscovery Cloud。
 - nuclei 只使用 `--template` 指定的本地模板文件或目录，不自动下载模板库。afrog 使用其已安装的 POC 库（`~/afrog-pocs`），不接受 `--template`。
-- afrog 把结果写到 `-json` 指定的文件而非标准输出（`pkg/report/json.go` 的 `JsonResult`，严重度键为 `infoseg`）：程序在临时目录建一个文件传给它，运行后读回再删除。kscan 同理（`-oJ <文件>`）。其余工具读标准输出。
+- afrog 把结果写到 `-json` 指定的文件而非标准输出（`pkg/report/json.go` 的 `JsonResult`，严重度键为 `infoseg`）：程序在临时目录建一个文件传给它，运行后读回再删除。kscan（`-oJ <文件>`）、fscan（`-f json -o <文件>`）同理。其余工具读标准输出。fscan 自带暴力破解与 POC，默认用 `-nobr`、`-nopoc` 关闭——它们的 HTTP 探测不走代理、会绕过授权拦截，只保留端口与服务识别。
 - 端口扫描类（nmap、naabu、masscan）与指纹类（kscan）自己做 TCP 探测，不能走 HTTP 代理；naabu、masscan 只接受 IP 目标（`-host` / 位置参数，加 `-n` 等不解析域名），kscan 接受网址或 IP（`-t`）。masscan 没有默认端口，必须传 `--ports`；masscan `-oJ -` 输出 JSON 到标准输出（`src/out-json.c`），结构为 `[{ip, timestamp, ports:[{port,proto,status,...}]}]`。naabu `-json` 输出每行一个开放端口（`pkg/runner/output.go` `jsonResult`）。
 - subfinder 做被动子域收集，只查第三方数据源、不触碰目标：它按 `passive` 授权判定（其余扫描器按 `active_scan`），接受域名（`-d`），不走代理，输出每行一个子域（`{host, input, source}`）。
 - 可执行文件默认取 PATH 上的同名程序，可用 `--bin` 指定。Windows 上 Python 的 httpx 包会在 PATH 上放一个同名命令，与 ProjectDiscovery 的 httpx 不是同一个程序，文档提示用 `--bin` 指定。
