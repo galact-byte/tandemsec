@@ -55,6 +55,14 @@ impl Image {
             height_px: h,
         })
     }
+
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    pub fn content_type(&self) -> &'static str {
+        self.format.content_type()
+    }
 }
 
 fn png_size(b: &[u8]) -> Result<(u32, u32), RenderError> {

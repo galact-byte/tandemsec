@@ -23,7 +23,7 @@
 | regex（启用默认特性） | 1.13.2 | MIT OR Apache-2.0 | tandem-project | 外发网关脱敏：识别密钥、邮箱、IP 与主机名 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
 | time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
-| base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project | 解码 HAR 中 base64 编码的响应正文 |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project, tandem-report | 解码 HAR 中 base64 编码的响应正文；HTML 报告内嵌截图 |
 | ring（默认特性） | 0.17.14 | Apache-2.0 AND ISC | tandem-project | 脱敏映射原值加密（ChaCha20-Poly1305）、查找键与密钥校验值（HMAC-SHA256）、生成项目数据密钥（系统随机数）；本来就经 rcgen 编译进程序，不新增加密后端，见 ADR 0009 |
 | clap（`derive` 特性） | 4.6.10 | MIT OR Apache-2.0 | tandemsec | 命令行子命令与参数解析 |
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |

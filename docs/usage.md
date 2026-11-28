@@ -83,9 +83,10 @@ tandemsec finding status -p demo --reason "复测确认" <漏洞编号> confirme
 
 ```sh
 tandemsec report -p demo --template 模板.docx --out 报告.docx
+tandemsec report -p demo --out 报告.html   # 不用模板，内置排版，浏览器直接打开
 ```
 
-在自己的 Word 模板里写占位符即可，写法和可用字段见 [docs/report-template.md](report-template.md)。报告收录状态为 `confirmed`、`fixed`、`pending_retest` 的漏洞，按严重度排序。
+在自己的 Word 模板里写占位符即可，写法和可用字段见 [docs/report-template.md](report-template.md)。报告收录状态为 `confirmed`、`fixed`、`pending_retest` 的漏洞，按严重度排序。`--out` 以 `.html` 结尾时不需要模板，截图直接嵌在文件里，可单独发送；页面不含脚本，目标返回的内容一律转义后显示。
 
 手上只有一份填好内容的旧报告时，可以让模型把它改成模板（需先按第 8 步配置外发服务）：
 

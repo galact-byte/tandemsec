@@ -133,8 +133,10 @@ enum Command {
         /// Project name or id
         #[arg(short, long, value_name = "PROJECT", required = true)]
         project: Option<String>,
-        #[arg(long, required = true)]
+        /// Word template; not used when --out ends in .html
+        #[arg(long)]
         template: Option<PathBuf>,
+        /// Output file: .docx (needs --template) or .html (built-in layout)
         #[arg(long, required = true)]
         out: Option<PathBuf>,
         /// Report date [default: today]
@@ -554,13 +556,21 @@ where
         Command::Report {
             cmd: None,
             project: Some(project),
-            template: Some(template),
+            template,
             out: Some(path),
             date,
             force,
-        } => report(&data, &Sel { project }, &template, &path, date, force, out),
-        // clap requires all three when no subcommand is given.
-        Command::Report { .. } => Err("pass -p, --template and --out".into()),
+        } => report(
+            &data,
+            &Sel { project },
+            template.as_deref(),
+            &path,
+            date,
+            force,
+            out,
+        ),
+        // clap requires -p and --out when no subcommand is given.
+        Command::Report { .. } => Err("pass -p and --out".into()),
         Command::Audit { sel } => audit(&open(&data, &sel.project)?, out),
         Command::Proxy {
             sel,
@@ -1528,21 +1538,39 @@ pub(crate) fn finding_text(project: &Project, id: &str) -> Result<String> {
 fn report(
     data: &Path,
     sel: &Sel,
-    template: &Path,
+    template: Option<&Path>,
     path: &Path,
     date: Option<String>,
     force: bool,
     out: &mut dyn Write,
 ) -> Result<()> {
+    let html = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("html") || e.eq_ignore_ascii_case("htm"));
+    match (html, template) {
+        (true, Some(_)) => {
+            return Err("an HTML report uses the built-in layout; drop --template".into());
+        }
+        (false, None) => {
+            return Err(
+                "pass --template for a Word report, or an --out path ending in .html".into(),
+            );
+        }
+        _ => {}
+    }
     if path.exists() && !force {
         return Err(format!("{} exists; pass --force to overwrite it", path.display()).into());
     }
-    let template = std::fs::read(template)
-        .map_err(|e| format!("cannot read template {}: {e}", template.display()))?;
+    let template = template
+        .map(|t| std::fs::read(t).map_err(|e| format!("cannot read template {}: {e}", t.display())))
+        .transpose()?;
     let project = open(data, &sel.project)?;
     let date = date.unwrap_or_else(today);
-    let docx = tandem_report::render_report(&project, &template, &date)?;
-    std::fs::write(path, docx).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let bytes = match template {
+        Some(t) => tandem_report::render_report(&project, &t, &date)?,
+        None => tandem_report::render_html(&project, &date)?.into_bytes(),
+    };
+    std::fs::write(path, bytes).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     writeln!(out, "wrote {}", path.display())?;
     Ok(())
 }

@@ -256,6 +256,39 @@ fn tool_findings_go_from_import_to_a_report() {
         &out,
         "--force",
     ]);
+
+    let html = data.path().join("report.html").display().to_string();
+    data.ok(&[
+        "report",
+        "-p",
+        "靶场",
+        "--out",
+        &html,
+        "--date",
+        "2026-11-26",
+    ]);
+    let page = std::fs::read_to_string(&html).unwrap();
+    for needle in ["靶场 安全测试报告", "Apache Log4j2 RCE", "升级 log4j"] {
+        assert!(page.contains(needle), "missing {needle}");
+    }
+    let err = data
+        .run(&[
+            "report",
+            "-p",
+            "靶场",
+            "--template",
+            &template,
+            "--out",
+            &html,
+            "--force",
+        ])
+        .unwrap_err();
+    assert!(err.contains("HTML"), "{err}");
+    let docx_out = data.path().join("plain.docx").display().to_string();
+    let err = data
+        .run(&["report", "-p", "靶场", "--out", &docx_out])
+        .unwrap_err();
+    assert!(err.contains("--template"), "{err}");
 }
 
 #[test]

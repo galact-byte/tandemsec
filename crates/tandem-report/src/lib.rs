@@ -5,8 +5,10 @@
 //!
 //! Only findings a person has confirmed are reported (PLAN §10.2).
 
+mod html;
 mod learn;
 
+pub use html::render_html;
 pub use learn::{
     STATUS_PROPERTY, accept_template, draft_template, example_report, is_draft, learn_messages,
     parse_edits,

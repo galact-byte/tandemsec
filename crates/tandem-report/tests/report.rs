@@ -8,7 +8,7 @@ use tandem_project::{
     NewBody, NewEvidence, NewExchange, NewObservation, NewProject, Project, Scenario, Severity,
     Workspace,
 };
-use tandem_report::{Error, render_report, report_data};
+use tandem_report::{Error, render_html, render_report, report_data};
 
 /// Workspace under the system temp dir, removed on drop. Declare before any `Project`.
 struct TempRoot(std::path::PathBuf);
@@ -410,6 +410,57 @@ fn the_example_data_has_exactly_the_fields_a_real_report_has() {
     real.sort();
     example.sort();
     assert_eq!(example, real);
+}
+
+#[test]
+fn html_report_embeds_screenshots_and_escapes_target_content() {
+    let root = TempRoot::new();
+    let mut p = root.project();
+    let ex = exchange(&mut p);
+    let ev = vec![
+        NewEvidence::Exchange {
+            http_exchange_id: ex,
+            caption: Some("回显".into()),
+        },
+        NewEvidence::Content {
+            kind: EvidenceKind::Screenshot,
+            bytes: fake_png(64, 32),
+            media_type: Some("image/png".into()),
+            caption: Some("弹窗".into()),
+        },
+    ];
+    finding(
+        &mut p,
+        observation("<img src=x onerror=alert(1)>", "CWE-79", Severity::High, ev),
+        FindingStatus::Confirmed,
+    );
+    finding(
+        &mut p,
+        observation("待复核项", "CWE-89", Severity::Critical, vec![]),
+        FindingStatus::PendingReview,
+    );
+
+    let html = render_html(&p, "2026-11-26").unwrap();
+    assert!(html.starts_with("<!doctype html>"), "{html}");
+    assert!(html.contains("靶场演练 安全测试报告"), "{html}");
+    assert!(html.contains("2026-11-26"), "{html}");
+    assert!(html.contains("高危"), "{html}");
+    assert!(html.contains("data:image/png;base64,"), "{html}");
+    assert!(html.contains("弹窗"), "{html}");
+    // Target content and finding text are data, never markup.
+    assert!(html.contains("&lt;p&gt;&lt;script&gt;&lt;/p&gt;"), "{html}");
+    assert!(!html.contains("<script"), "{html}");
+    assert!(!html.contains("<img src=x"), "{html}");
+    assert!(html.contains("default-src 'none'"), "{html}");
+    assert!(!html.contains("待复核项"), "{html}");
+}
+
+#[test]
+fn html_report_without_findings_says_so() {
+    let root = TempRoot::new();
+    let p = root.project();
+    let html = render_html(&p, "2026-11-26").unwrap();
+    assert!(html.contains("没有已确认的问题"), "{html}");
 }
 
 #[test]

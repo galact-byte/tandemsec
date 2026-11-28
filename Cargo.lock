@@ -3072,6 +3072,7 @@ dependencies = [
 name = "tandem-report"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "serde_json",
  "tandem-docx",
  "tandem-project",
