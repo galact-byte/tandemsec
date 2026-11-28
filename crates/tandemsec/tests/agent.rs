@@ -407,7 +407,13 @@ fn selected_code_is_shown_as_untrusted_data_and_code_requests_are_listed() {
     let repo = data.project().repositories().unwrap()[0].id.clone();
     let content = format!(
         "Concatenated.\n```json\n{{\"code\": [{{\"repository\": \"{repo}\", \
-         \"file\": \"src/Db.java\", \"line\": 2, \"why\": \"see run()\"}}]}}\n```"
+         \"file\": \"src/Db.java\", \"line\": 2, \"why\": \"see run()\"}}], \
+         \"observations\": [{{\"title\": \"run() gets raw input\", \"severity\": \"high\", \
+         \"repository\": \"{repo}\", \"file\": \"src/Login.java\", \"line\": 3}}, \
+         {{\"title\": \"made up\", \"repository\": \"{repo}\", \"file\": \"src/Nope.java\", \
+         \"line\": 1}}, \
+         {{\"title\": \"past the end\", \"repository\": \"{repo}\", \"file\": \"src/Login.java\", \
+         \"line\": 99}}]}}\n```"
     );
     let (endpoint, server) = fake_ollama(&content);
     data.ok(&["project", "autonomy", "-p", "t", "copilot"]);
@@ -466,4 +472,20 @@ fn selected_code_is_shown_as_untrusted_data_and_code_requests_are_listed() {
         out.contains(&format!("--code {repo}:src/Db.java:2")),
         "{out}"
     );
+
+    // Observations at code the snapshot does not have are dropped, not the turn.
+    let observations = data.project().observations().unwrap();
+    assert_eq!(observations.len(), 1, "{out}");
+    let o = &observations[0];
+    assert_eq!(o.title, "run() gets raw input");
+    assert_eq!(o.origin, tandem_project::Actor::Ai);
+    let l = o.location.as_ref().unwrap().as_code().unwrap();
+    assert_eq!(
+        (l.repository_id.as_str(), l.file_path.as_str()),
+        (repo.as_str(), "src/Login.java")
+    );
+    assert_eq!(l.start_line, Some(3));
+    assert!(out.contains("src/Nope.java"), "{out}");
+    assert!(out.contains("past the end"), "{out}");
+    assert_eq!(out.matches("ignored     observation").count(), 2, "{out}");
 }

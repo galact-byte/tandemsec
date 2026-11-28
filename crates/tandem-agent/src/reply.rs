@@ -2,8 +2,8 @@
 
 use serde_json::{Map, Value};
 use tandem_project::{
-    Actor, Confidence, HttpLocation, MAX_OBSERVATIONS, MAX_PROPOSALS, NewObservation, NewProposal,
-    ProposedRequest, Severity,
+    Actor, CodeLocation, Confidence, HttpLocation, MAX_OBSERVATIONS, MAX_PROPOSALS, NewObservation,
+    NewProposal, ProposedRequest, Severity,
 };
 
 /// Code requests read from one reply; the person sees them as suggestions.
@@ -181,7 +181,24 @@ fn observation(entry: &Value) -> Checked<NewObservation> {
         }
     }
     let location = match text(obj, "url")? {
+        None if obj.contains_key("repository") || obj.contains_key("file") => {
+            let c = code(entry)?;
+            Some(
+                CodeLocation {
+                    repository_id: c.repository,
+                    file_path: c.file_path,
+                    start_line: Some(c.line),
+                    start_column: None,
+                    end_line: None,
+                    end_column: None,
+                }
+                .into(),
+            )
+        }
         None => None,
+        Some(_) if obj.contains_key("repository") || obj.contains_key("file") => {
+            return Err("give either a url or a repository file, not both".into());
+        }
         Some(url) => {
             check_url(&url)?;
             let method = text(obj, "method")?;

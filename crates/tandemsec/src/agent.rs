@@ -10,12 +10,12 @@ use std::path::Path;
 
 use clap::Subcommand;
 use tandem_agent::{
-    CodeExcerpt, Context, ExchangeSummary, MAX_CODE_EXCERPTS, PastProposal, PastTurn, ScopeRule,
-    UrlCheck, parse_reply,
+    CodeExcerpt, Context, ExchangeSummary, MAX_CODE_EXCERPTS, ParsedReply, PastProposal, PastTurn,
+    ScopeRule, UrlCheck, parse_reply,
 };
 use tandem_project::{
-    Actor, AgentProposal, AutonomyLevel, NewAgentTurn, Operation, Project, ProposalOutcome,
-    RuleStatus, Target,
+    Actor, AgentProposal, AutonomyLevel, Location, NewAgentTurn, Operation, Project,
+    ProposalOutcome, RuleStatus, Target,
 };
 use tandem_proxy::{ProxyError, ReplayRequest};
 
@@ -206,7 +206,8 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
             project.start_agent_session(&title)?.id
         }
     };
-    let parsed = parse_reply(&answer.completion.text);
+    let mut parsed = parse_reply(&answer.completion.text);
+    drop_missing_code(project, &mut parsed)?;
     let recorded = project.record_agent_turn(NewAgentTurn {
         session_id: session_id.clone(),
         outbound_record_id: record_id.clone(),
@@ -293,6 +294,28 @@ fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
 
 /// The functions holding each `REPO:FILE:LINE`, read from the snapshots
 /// before anything is released.
+/// The model may point an observation at code the snapshot does not have;
+/// such observations are left out so the rest of the turn is still recorded.
+fn drop_missing_code(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
+    let mut kept = Vec::with_capacity(parsed.observations.len());
+    for o in std::mem::take(&mut parsed.observations) {
+        if let Some(l) = o.location.as_ref().and_then(Location::as_code) {
+            let file = project.restore_placeholders(&l.file_path)?;
+            let line = l.start_line.unwrap_or(1);
+            if let Err(e) = project.code_snippet(&l.repository_id, &file, line) {
+                let title = project.restore_placeholders(&o.title)?;
+                parsed
+                    .dropped
+                    .push(format!("observation {title:?} at {file}:{line}: {e}"));
+                continue;
+            }
+        }
+        kept.push(o);
+    }
+    parsed.observations = kept;
+    Ok(())
+}
+
 fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>> {
     if selections.len() > MAX_CODE_EXCERPTS {
         return Err(format!("at most {MAX_CODE_EXCERPTS} --code excerpts per turn").into());

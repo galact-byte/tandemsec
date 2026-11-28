@@ -131,6 +131,43 @@ fn code_requests_are_read_and_invalid_ones_dropped() {
 }
 
 #[test]
+fn observations_may_point_at_code_instead_of_a_url() {
+    let parsed = parse_reply(&reply(
+        r#"{"observations": [
+            {"title": "SQL built by concatenation", "severity": "high",
+             "repository": "r-1", "file": " src/Db.java ", "line": 12},
+            {"title": "both", "url": "https://shop.example.com/", "repository": "r-1",
+             "file": "a.py", "line": 1},
+            {"title": "no file", "repository": "r-1", "line": 1},
+            {"title": "no line", "repository": "r-1", "file": "a.py"},
+            {"title": "line zero", "repository": "r-1", "file": "a.py", "line": 0},
+            {"title": "no repository", "file": "a.py", "line": 3}]}"#,
+    ));
+    assert_eq!(parsed.observations.len(), 1, "{:?}", parsed.dropped);
+    assert_eq!(parsed.dropped.len(), 5, "{:?}", parsed.dropped);
+    let o = &parsed.observations[0];
+    assert_eq!(o.title, "SQL built by concatenation");
+    let l = o.location.as_ref().unwrap().as_code().unwrap();
+    assert_eq!(l.repository_id, "r-1");
+    assert_eq!(l.file_path, "src/Db.java");
+    assert_eq!(l.start_line, Some(12));
+    assert_eq!(
+        (l.start_column, l.end_line, l.end_column),
+        (None, None, None)
+    );
+}
+
+#[test]
+fn the_instructions_say_how_to_point_an_observation_at_code() {
+    let messages = context().messages();
+    let system = &messages[0].text;
+    assert!(
+        system.contains(r#""repository": "id", "file": "src/path", "line": 1, "detail""#),
+        "{system}"
+    );
+}
+
+#[test]
 fn code_requests_over_the_limit_are_dropped() {
     let one = r#"{"repository": "r-1", "file": "a.py", "line": 1}"#;
     let many = [one; MAX_CODE_REQUESTS + 1].join(",");
