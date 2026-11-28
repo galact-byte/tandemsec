@@ -112,7 +112,7 @@ tandemsec project usage -p demo   # 查看数据库、流量正文、审计日�
 ```sh
 tandemsec outbound status -p demo                     # 外发级别、AI 自主级别、字节上限与已用量、费用预算
 tandemsec outbound level -p demo strict               # strict 时不向外部服务发送任何项目数据
-tandemsec project autonomy -p demo copilot            # AI 提出、人工确认后执行
+tandemsec project autonomy -p demo copilot            # AI 提出、人工确认后执行（autonomous 见第 10 步）
 tandemsec outbound service add -p demo local-model http://127.0.0.1:11434 --locality local --protocol ollama
 tandemsec outbound service add -p demo cloud https://api.openai.com/v1 --locality external --protocol openai
 tandemsec outbound service set-key -p demo cloud       # 粘贴 API Key 后回车，输入不显示
@@ -149,7 +149,22 @@ tandemsec agent reject -p demo <提议id> --reason "不需要"
 
 需要先把自主级别设为 `copilot`；`manual` 下 `agent ask` 直接报错，不向模型发送任何内容。每一轮把启用的授权规则、`--exchange` 指定的流量（以及本会话提议产生的流量）和之前各轮的问答作为不可信数据交给模型，经与 `outbound send` 相同的预览、审批与放行流程发出；外部服务在受控级别下同样需要 `--approve`。模型回复里提出的请求只记为待确认的提议，不会自动发送；它给出的分析记为来源为 AI 的 Observation，需要人工提升才会成为 Finding。`approve` 把提议交给重放发送，按 `active_scan` 授权判定，范围外的请求被拦截并记录，提议记为失败；每条提议只能批准或驳回一次。执行结果会在下一轮带给模型。提问、流量和以往提议里出现的 URL 会先在本地按 `active_scan` 判定是否在范围内，结果随问题一起发给模型，避免模型因主机名被脱敏而误判范围；真正发送时仍会重新判定。模型想看更多源码时会在回复末尾以 `code` 行列出，可以给行号，也可以只给函数名（如 `Req.getValue`），本地会换算成该函数的起始行并给出可直接使用的 `--code` 参数；文件或函数不存在的请求会被忽略并说明原因。源码不会自动发送，是否在下一轮附上由人决定。设计说明见 [ADR 0010](adr/0010-copilot-agent-loop.md)。
 
-**10. Web 界面**
+**10. Autonomous：在限制内自主执行**
+
+```sh
+tandemsec project autonomy -p demo autonomous --reason "靶场环境，允许自动执行"
+tandemsec agent run -p demo --service local-model --model m-1 --max-turns 10 --max-requests 20 --max-minutes 30 "枚举 /api 下的接口并检查未授权访问"
+tandemsec agent runs -p demo                          # 任务列表：状态、停止原因、已用轮数与请求数
+tandemsec agent takeover -p demo <任务id>             # 人工接管：下一步之前暂停，未执行的提议按 Copilot 流程处理
+tandemsec agent resume -p demo <任务id>               # 在当前终端继续，时间限制重新计算
+tandemsec agent stop -p demo                          # 紧急停止本项目所有运行中和暂停中的任务（可带任务id只停一个）
+```
+
+只有自主级别为 `autonomous` 的项目能开始或继续自动执行；设成 `autonomous` 必须附 `--reason` 并写入审计。自动执行只是替人批准模型提出的请求，其余检查全部照旧：每条请求仍按 `active_scan` 重新做授权判定，模型调用仍经过脱敏、外发级别和预算判定。所有限制都在项目库里检查，执行进程每走一步前重新读取状态，所以在另一个终端执行 `takeover`、`stop` 或把自主级别改回 `copilot`，正在运行的任务会在下一个请求或模型调用之前停下（已发出的单个请求不会被打断）。
+
+任务的结束方式：模型某一轮不再提出请求时成功结束；轮数、请求数或时间用完时记为超时；模型调用失败或被外发网关拒绝（如预算不足）时记为失败；请求超出授权范围（请求不会发出）、外发级别要求人工放行模型调用、模型要求查看源码、人工接管或自主级别被降低时暂停，等人决定继续还是停止；紧急停止记为取消。设计说明见 [ADR 0015](adr/0015-autonomous-runs.md)。
+
+**11. Web 界面**
 
 ```sh
 tandemsec web                 # 在 127.0.0.1:8898 启动并打开浏览器
@@ -158,7 +173,7 @@ tandemsec web --port 0 --no-open   # 自动选端口，只打印链接
 
 终端里打印的链接带本次运行的访问令牌，不要分享；程序退出后令牌失效。界面可以浏览流量、Observation、Finding、授权规则、资产和审计日志校验结果，并可以提升或驳回 Observation、修改 Finding 状态（都需要填写理由）、重放流量（仍按授权范围检查）。授权规则、外发设置和 Copilot 在界面里不能修改，仍用命令行。设计说明见 [ADR 0012](adr/0012-web-interface.md)。
 
-**11. 项目结束后释放空间**
+**12. 项目结束后释放空间**
 
 ```sh
 tandemsec project archive -p demo --reason "测试结束"          # 归档后项目只读

@@ -60,20 +60,25 @@ fn outbound_and_autonomy_levels_are_shown_and_raising_needs_a_reason() {
         .unwrap_err();
     assert!(err.contains("nope"), "{err}");
     let err = data
-        .run(&[
-            "project",
-            "autonomy",
-            "-p",
-            "t",
-            "autonomous",
-            "--reason",
-            "x",
-        ])
+        .run(&["project", "autonomy", "-p", "t", "autonomous"])
         .unwrap_err();
-    assert!(err.contains("not available yet"), "{err}");
+    assert!(err.contains("reason"), "{err}");
     assert_eq!(
         data.project().info().unwrap().autonomy_level,
         AutonomyLevel::Copilot
+    );
+    data.ok(&[
+        "project",
+        "autonomy",
+        "-p",
+        "t",
+        "autonomous",
+        "--reason",
+        "lab",
+    ]);
+    assert_eq!(
+        data.project().info().unwrap().autonomy_level,
+        AutonomyLevel::Autonomous
     );
 }
 

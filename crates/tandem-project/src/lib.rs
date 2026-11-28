@@ -18,6 +18,7 @@ mod redact;
 mod redaction;
 mod repository;
 mod rules;
+mod run;
 mod sarif;
 mod storage;
 mod target;
@@ -44,7 +45,7 @@ pub use model::{
     MessageRole, ModelProtocol, NewAsset, NewBody, NewEvidence, NewExchange, NewObservation,
     NewProject, NewRepository, NewRule, Observation, ObservationAdded, ObservationStatus,
     Operation, Operations, OutboundDecision, OutboundLevel, ProjectInfo, ProjectStatus,
-    ProposalStatus, Recorded, RepositoryImport, Rule, RuleEffect, RuleStatus, Scenario,
+    ProposalStatus, Recorded, RepositoryImport, Rule, RuleEffect, RuleStatus, RunStatus, Scenario,
     ServiceLocality, ServiceStatus, Severity, StateChange, TargetKind,
 };
 pub use opengrep::OpengrepScan;
@@ -56,6 +57,7 @@ pub use project::Project;
 pub use purge::BodyPurge;
 pub use redaction::RedactionKey;
 pub use rules::{Decision, Denial, ScopeSnapshot};
+pub use run::{AgentRun, MAX_RUN_MINUTES, MAX_RUN_REQUESTS, MAX_RUN_TURNS, NewAgentRun, RunLimits};
 pub use sarif::SarifImport;
 pub use storage::StorageUsage;
 pub use target::Target;

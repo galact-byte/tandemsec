@@ -717,14 +717,6 @@ fn project_cmd(data: &Path, cmd: ProjectCmd, out: &mut dyn Write) -> Result<()> 
             writeln!(out, "archived {}", sel.project)?;
         }
         ProjectCmd::Autonomy { sel, level, reason } => {
-            // There is no autonomous agent loop yet (PLAN M4); accepting the level
-            // would suggest the AI may act on its own.
-            if level == AutonomyLevel::Autonomous {
-                return Err(
-                    "autonomous is not available yet (planned for M4); use manual or copilot"
-                        .into(),
-                );
-            }
             open(data, &sel.project)?.set_autonomy_level(level, reason.as_deref())?;
             writeln!(out, "AI autonomy {level}")?;
         }

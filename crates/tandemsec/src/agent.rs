@@ -14,11 +14,13 @@ use tandem_agent::{
     RecordedObservation, ScopeRule, UrlCheck, parse_reply,
 };
 use tandem_project::{
-    Actor, AgentProposal, AutonomyLevel, CodeSymbol, Location, NewAgentTurn, Operation, Project,
-    ProposalOutcome, RuleStatus, SymbolKind, Target,
+    Actor, AgentProposal, AutonomyLevel, CodeSymbol, Location, NewAgentRun, NewAgentTurn,
+    Operation, Project, ProposalOutcome, ProposedRequest, RuleStatus, RunLimits, RunStatus,
+    SymbolKind, Target,
 };
 use tandem_proxy::{ProxyError, ReplayRequest};
 
+use crate::keys::KeyStore;
 use crate::outbound::{ask_model, write_answer_head};
 use crate::{
     Env, Result, Sel, clean, format_ms, local_offset, open, operations, qualified_name, send_replay,
@@ -90,6 +92,72 @@ pub(crate) enum AgentCmd {
         #[arg(long)]
         reason: Option<String>,
     },
+    /// Work toward a goal within limits, approving the model's requests
+    /// itself (Autonomous projects only; scope is still checked)
+    Run {
+        #[command(flatten)]
+        sel: Sel,
+        /// Outbound service to ask
+        #[arg(long)]
+        service: String,
+        #[arg(long)]
+        model: String,
+        /// Model turns at most
+        #[arg(long, default_value_t = 10)]
+        max_turns: u32,
+        /// Requests to the target at most
+        #[arg(long, default_value_t = 20)]
+        max_requests: u32,
+        /// Minutes at most, counted again on every resume
+        #[arg(long, default_value_t = 30)]
+        max_minutes: u32,
+        #[command(flatten)]
+        drive: Drive,
+        goal: String,
+    },
+    /// List autonomous runs
+    Runs {
+        #[command(flatten)]
+        sel: Sel,
+    },
+    /// Pause a run before its next step; pending proposals wait for a person
+    Takeover {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Continue a paused run (or drive a running one) in this terminal
+    Resume {
+        #[command(flatten)]
+        sel: Sel,
+        id: String,
+        #[command(flatten)]
+        drive: Drive,
+    },
+    /// Emergency stop: cancel one run, or every running and paused run
+    Stop {
+        #[command(flatten)]
+        sel: Sel,
+        id: Option<String>,
+        #[arg(long)]
+        reason: Option<String>,
+    },
+}
+
+/// How a run's steps are carried out.
+#[derive(clap::Args)]
+pub(crate) struct Drive {
+    /// Approve each model release when the outbound level requires it
+    #[arg(long, value_name = "REASON")]
+    approve: Option<String>,
+    /// Accept invalid upstream certificates
+    #[arg(long)]
+    insecure: bool,
+    /// Seconds to wait for the target per request
+    #[arg(long, default_value_t = 30)]
+    timeout: u64,
 }
 
 pub(crate) fn agent_cmd(
@@ -121,7 +189,14 @@ pub(crate) fn agent_cmd(
                 approve,
                 question,
             };
-            ask(&mut project, turn, env, out)
+            let asked = ask(&mut project, turn, env.keys, out)?;
+            if !asked.proposals.is_empty() {
+                writeln!(
+                    out,
+                    "\napprove with `tandemsec agent approve <id>`, or reject with `tandemsec agent reject <id>`"
+                )?;
+            }
+            Ok(())
         }
         AgentCmd::List { sel } => {
             let project = open(data, &sel.project)?;
@@ -156,6 +231,77 @@ pub(crate) fn agent_cmd(
             writeln!(out, "rejected {id}")?;
             Ok(())
         }
+        AgentCmd::Run {
+            sel,
+            service,
+            model,
+            max_turns,
+            max_requests,
+            max_minutes,
+            drive: how,
+            goal,
+        } => {
+            let mut project = open(data, &sel.project)?;
+            let run = project.start_agent_run(NewAgentRun {
+                goal,
+                service,
+                model,
+                limits: RunLimits {
+                    max_turns,
+                    max_requests,
+                    max_minutes,
+                },
+            })?;
+            writeln!(out, "run {} started", run.id)?;
+            drive(&mut project, &run.id, &how, env.keys, out)
+        }
+        AgentCmd::Runs { sel } => {
+            let project = open(data, &sel.project)?;
+            let offset = local_offset();
+            for r in project.agent_runs()? {
+                writeln!(
+                    out,
+                    "{}  {}  {:<9}  turns {}/{}  requests {}/{}  {}",
+                    r.id,
+                    format_ms(r.created_at, offset),
+                    r.status.to_string(),
+                    r.turns,
+                    r.limits.max_turns,
+                    r.requests,
+                    r.limits.max_requests,
+                    clean(&r.goal)
+                )?;
+            }
+            Ok(())
+        }
+        AgentCmd::Takeover { sel, id, reason } => {
+            let mut project = open(data, &sel.project)?;
+            project.takeover_agent_run(&id, reason.as_deref())?;
+            report(&project, &id, out)
+        }
+        AgentCmd::Resume {
+            sel,
+            id,
+            drive: how,
+        } => {
+            let mut project = open(data, &sel.project)?;
+            project.resume_agent_run(&id)?;
+            drive(&mut project, &id, &how, env.keys, out)
+        }
+        AgentCmd::Stop { sel, id, reason } => {
+            let mut project = open(data, &sel.project)?;
+            let stopped = match id {
+                Some(id) => vec![project.stop_agent_run(&id, reason.as_deref())?.id],
+                None => project.stop_agent_runs(reason.as_deref())?,
+            };
+            if stopped.is_empty() {
+                writeln!(out, "no running or paused runs")?;
+            }
+            for id in stopped {
+                writeln!(out, "cancelled {id}")?;
+            }
+            Ok(())
+        }
     }
 }
 
@@ -170,7 +316,12 @@ struct Turn {
     question: String,
 }
 
-fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> Result<()> {
+fn ask(
+    project: &mut Project,
+    turn: Turn,
+    keys: &dyn KeyStore,
+    out: &mut dyn Write,
+) -> Result<Asked> {
     // Refuse before the release, so a manual project records nothing.
     if project.info()?.autonomy_level == AutonomyLevel::Manual {
         return Err(tandem_project::Error::AgentDisabled.into());
@@ -216,7 +367,7 @@ fn ask(project: &mut Project, turn: Turn, env: Env<'_>, out: &mut dyn Write) -> 
         turn.model,
         context.messages(),
         turn.approve,
-        env.keys,
+        keys,
     )?;
     write_answer_head(out, &answer)?;
     let record_id = answer.completion.record_id.clone();
@@ -285,10 +436,148 @@ the model asks for more code; to send it, ask again with e.g. `--code {}:{}:{}`"
             c.line.unwrap_or(1)
         )?;
     }
-    if !recorded.proposals.is_empty() {
+    Ok(Asked {
+        proposals: recorded.proposals,
+        wants_code: !parsed.code.is_empty(),
+    })
+}
+
+/// What one turn left for the caller.
+struct Asked {
+    proposals: Vec<String>,
+    /// The model asked for source code instead of, or besides, requests.
+    wants_code: bool,
+}
+
+/// Drives a running run until it halts. Every step asks the data layer
+/// first, so a stop or takeover from another terminal ends the loop.
+fn drive(
+    project: &mut Project,
+    id: &str,
+    how: &Drive,
+    keys: &dyn KeyStore,
+    out: &mut dyn Write,
+) -> Result<()> {
+    loop {
+        if halted(project.begin_run_turn(id))? {
+            return report(project, id, out);
+        }
+        let run = project.agent_run(id)?;
+        writeln!(out, "--- run {id} turn {}", run.turns + 1)?;
+        let question = if run.turns == 0 {
+            run.goal.clone()
+        } else {
+            format!(
+                "Continue toward the goal: {}\nThe earlier turns and the results of your \
+                 requests are above. Propose the next requests, or none when the goal is \
+                 reached or nothing useful is left to try.",
+                run.goal
+            )
+        };
+        let turn = Turn {
+            service: run.service,
+            model: run.model,
+            session: Some(run.session_id),
+            exchanges: Vec::new(),
+            code: Vec::new(),
+            observations: Vec::new(),
+            approve: how.approve.clone(),
+            question,
+        };
+        let asked = match ask(project, turn, keys, out) {
+            Ok(asked) => asked,
+            Err(e) => {
+                use tandem_project::Error as E;
+                if matches!(
+                    e.downcast_ref::<E>(),
+                    Some(E::ApprovalRequired | E::ConfirmationRequired)
+                ) {
+                    end(
+                        project,
+                        id,
+                        RunStatus::Paused,
+                        "the model release needs a person's approval; resume with --approve",
+                    )?;
+                    return report(project, id, out);
+                }
+                end(project, id, RunStatus::Failed, &e.to_string())?;
+                report(project, id, out)?;
+                return Err(format!("run {id} failed").into());
+            }
+        };
+        if asked.proposals.is_empty() {
+            let (status, reason) = if asked.wants_code {
+                (
+                    RunStatus::Paused,
+                    "the model asks for source code; a person decides what to show it",
+                )
+            } else {
+                (
+                    RunStatus::Succeeded,
+                    "the model proposed no further requests",
+                )
+            };
+            end(project, id, status, reason)?;
+            return report(project, id, out);
+        }
+        for pid in &asked.proposals {
+            let request = match project.auto_approve_proposal(id, pid) {
+                Ok(request) => request,
+                Err(tandem_project::Error::RunHalted { .. }) => return report(project, id, out),
+                Err(e) => return Err(e.into()),
+            };
+            match execute(project, pid, request, how.insecure, how.timeout)? {
+                Executed::Sent(line) => writeln!(out, "{line}")?,
+                // The model sees the error in the next turn.
+                Executed::Failed(error) => writeln!(out, "proposal {pid}: {}", clean(&error))?,
+                Executed::Blocked(error) => {
+                    writeln!(out, "proposal {pid}: {}", clean(&error))?;
+                    let reason = format!(
+                        "request {pid} was blocked by the authorized scope; review the run, \
+                         then resume or stop it"
+                    );
+                    end(project, id, RunStatus::Paused, &reason)?;
+                    return report(project, id, out);
+                }
+            }
+        }
+    }
+}
+
+/// `true` when the run may not take its next step.
+fn halted(result: std::result::Result<(), tandem_project::Error>) -> Result<bool> {
+    match result {
+        Ok(()) => Ok(false),
+        Err(tandem_project::Error::RunHalted { .. }) => Ok(true),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Ends a running run; a run already halted elsewhere keeps its state.
+fn end(project: &mut Project, id: &str, status: RunStatus, reason: &str) -> Result<()> {
+    match project.end_agent_run(id, status, reason) {
+        Ok(_) | Err(tandem_project::Error::RunHalted { .. }) => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+
+fn report(project: &Project, id: &str, out: &mut dyn Write) -> Result<()> {
+    let r = project.agent_run(id)?;
+    write!(out, "run {id} {}", r.status)?;
+    if let Some(reason) = &r.stop_reason {
+        write!(out, ": {}", clean(reason))?;
+    }
+    writeln!(
+        out,
+        "  (turns {}/{}, requests {}/{})",
+        r.turns, r.limits.max_turns, r.requests, r.limits.max_requests
+    )?;
+    if r.status == RunStatus::Paused {
         writeln!(
             out,
-            "\napprove with `tandemsec agent approve <id>`, or reject with `tandemsec agent reject <id>`"
+            "pending proposals wait in session {}; continue with `tandemsec agent resume {id}`, \
+             or end with `tandemsec agent stop {id}`",
+            r.session_id
         )?;
     }
     Ok(())
@@ -591,6 +880,32 @@ fn approve(
     out: &mut dyn Write,
 ) -> Result<()> {
     let request = project.approve_proposal(id, reason)?;
+    match execute(project, id, request, insecure, timeout)? {
+        Executed::Sent(line) => {
+            writeln!(out, "{line}")?;
+            Ok(())
+        }
+        Executed::Blocked(error) | Executed::Failed(error) => {
+            Err(format!("proposal {id}: {}", clean(&error)).into())
+        }
+    }
+}
+
+/// What replaying an approved proposal came to.
+enum Executed {
+    Sent(String),
+    /// Refused by the authorized scope; nothing reached the target.
+    Blocked(String),
+    Failed(String),
+}
+
+fn execute(
+    project: &mut Project,
+    id: &str,
+    request: ProposedRequest,
+    insecure: bool,
+    timeout: u64,
+) -> Result<Executed> {
     let request = ReplayRequest {
         method: request.method,
         url: request.url,
@@ -598,14 +913,14 @@ fn approve(
         body: request.body.into_bytes(),
     };
     // Whatever replay does, the proposal leaves `approved`, so it never runs twice.
-    let (outcome, result) = match send_replay(project, request, insecure, timeout, Actor::Ai) {
+    let (outcome, executed) = match send_replay(project, request, insecure, timeout, Actor::Ai) {
         Ok(Ok(replayed)) => match (replayed.status, replayed.error) {
             (Some(status), _) => {
                 let line = format!("executed {id} as {}: {status}", replayed.exchange_id);
                 let outcome = ProposalOutcome::Sent {
                     exchange_id: replayed.exchange_id,
                 };
-                (outcome, Ok(line))
+                (outcome, Executed::Sent(line))
             }
             (None, error) => {
                 let error = error.unwrap_or_else(|| "no response".to_owned());
@@ -614,7 +929,7 @@ fn approve(
                     exchange_id: Some(replayed.exchange_id),
                     error,
                 };
-                (outcome, Err(message))
+                (outcome, Executed::Failed(message))
             }
         },
         Ok(Err(ProxyError::Denied {
@@ -630,21 +945,19 @@ fn approve(
                 exchange_id: Some(exchange_id),
                 error: error.clone(),
             };
-            (outcome, Err(error))
+            (outcome, Executed::Blocked(error))
         }
         Ok(Err(e)) => failed(e.to_string()),
         Err(e) => failed(e.to_string()),
     };
     project.finish_proposal(id, outcome)?;
-    let line = result.map_err(|e| format!("proposal {id}: {}", clean(&e)))?;
-    writeln!(out, "{line}")?;
-    Ok(())
+    Ok(executed)
 }
 
-fn failed(error: String) -> (ProposalOutcome, std::result::Result<String, String>) {
+fn failed(error: String) -> (ProposalOutcome, Executed) {
     let outcome = ProposalOutcome::Failed {
         exchange_id: None,
         error: error.clone(),
     };
-    (outcome, Err(error))
+    (outcome, Executed::Failed(error))
 }

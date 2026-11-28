@@ -87,6 +87,29 @@ str_enum! {
 }
 
 str_enum! {
+    /// ADR 0015: the state of an autonomous run, kept in `task.status`.
+    RunStatus: "run status" {
+        Pending => "pending",
+        Running => "running",
+        Paused => "paused",
+        Succeeded => "succeeded",
+        Failed => "failed",
+        Cancelled => "cancelled",
+        TimedOut => "timed_out",
+    }
+}
+
+impl RunStatus {
+    /// A finished run cannot be resumed, taken over or stopped again.
+    pub fn is_final(self) -> bool {
+        matches!(
+            self,
+            Self::Succeeded | Self::Failed | Self::Cancelled | Self::TimedOut
+        )
+    }
+}
+
+str_enum! {
     /// PLAN §5.2, ordered from least to most data leaving the machine.
     OutboundLevel: "outbound_level" {
         Strict => "strict",

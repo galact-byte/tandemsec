@@ -422,7 +422,7 @@ impl Project {
     }
 }
 
-fn proposal(conn: &Connection, id: &str) -> Result<AgentProposal> {
+pub(crate) fn proposal(conn: &Connection, id: &str) -> Result<AgentProposal> {
     conn.query_row(&format!("{PROPOSAL_SELECT} WHERE p.id = ?1"), [id], |row| {
         Ok(read_proposal(row))
     })

@@ -29,8 +29,9 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../../../docs/schema/project-v3.sql"),
     include_str!("../../../docs/schema/project-v4.sql"),
     include_str!("../../../docs/schema/project-v5.sql"),
+    include_str!("../../../docs/schema/project-v6.sql"),
 ];
-const SCHEMA_VERSION: &str = "5";
+const SCHEMA_VERSION: &str = "6";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()
@@ -177,6 +178,10 @@ impl Project {
             return Ok(());
         }
         let reason = reason.map(str::trim).filter(|r| !r.is_empty());
+        // Letting the AI approve its own requests loosens a control (ADR 0015).
+        if level == AutonomyLevel::Autonomous && reason.is_none() {
+            return Err(Error::ConfirmationRequired);
+        }
         self.set_project_field("autonomy_level", current.as_str(), level.as_str(), reason)
     }
 

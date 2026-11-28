@@ -57,6 +57,18 @@ pub enum Error {
     #[error("AI is set to manual in this project; switch it to copilot first")]
     AgentDisabled,
 
+    /// ADR 0015: autonomous runs need the Autonomous level.
+    #[error("AI is not set to autonomous in this project; switch it to autonomous first")]
+    NotAutonomous,
+
+    /// ADR 0015: the run is not running, or was stopped by this check.
+    #[error("agent run {id} is {status}{}", reason.as_deref().map(|r| format!(": {r}")).unwrap_or_default())]
+    RunHalted {
+        id: String,
+        status: crate::model::RunStatus,
+        reason: Option<String>,
+    },
+
     /// ADR 0010: a turn needs a model call the outbound gateway let through.
     #[error("outbound record {0} was not released")]
     NotReleased(String),
