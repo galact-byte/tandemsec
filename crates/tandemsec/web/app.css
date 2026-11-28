@@ -176,7 +176,7 @@ body {
 }
 
 /* The two-tone ribbon is the brand motif: people and tools/AI side by side. */
-.project-card::before, .brand::after {
+.project-card::before {
   content: "";
   position: absolute;
   left: 0;
@@ -185,10 +185,6 @@ body {
   height: 3px;
   background: var(--ribbon);
 }
-
-.brand { position: relative; padding-bottom: var(--s3); }
-
-.brand::after { top: auto; bottom: 0; left: var(--s1); right: auto; width: 44px; height: 3px; border-radius: 3px; }
 
 .eyebrow { display: block; font-size: 12px; color: var(--color-muted); margin-bottom: var(--s1); }
 
