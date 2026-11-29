@@ -9,7 +9,7 @@
 按授权范围抓包和重放，导入扫描与代码审计结果，人工确认漏洞，填进你自己的 Word 报告模板。<br>
 AI 可以帮忙，但每一次外发、每一个请求都要经过你。
 
-[![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange) ![状态](https://img.shields.io/badge/status-开发中-yellow)
+[![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/galact-byte/tandemsec?include_prereleases&label=release)](https://github.com/galact-byte/tandemsec/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange) ![状态](https://img.shields.io/badge/status-开发中-yellow)
 
 [使用说明](docs/usage.md) · [设计文档](docs/design.md) · [架构决策](docs/adr) · [报告模板写法](docs/report-template.md)
 
@@ -64,9 +64,15 @@ tandemsec 把这些放进同一个本地项目里：
 
 ## 下载
 
-暂无正式发布版。每个平台的单文件可执行程序由 GitHub Actions 的 **Manual build** 工作流构建：在 [Actions](https://github.com/galact-byte/tandemsec/actions/workflows/manual-build.yml) 页面打开一次成功的运行，从 Artifacts 下载 `tandemsec-windows-latest`、`tandemsec-ubuntu-latest` 或 `tandemsec-macos-latest`（保留 3 天）。
+从 [Releases](https://github.com/galact-byte/tandemsec/releases) 下载对应平台的压缩包，每个内含 `tandemsec` 与 `tandemsec-desktop` 两个可执行文件，以及 LICENSE 和 README：
 
-程序无需安装运行时。Windows 版经过实机验证；Linux 和 macOS 版只经过 CI 编译与自动化测试，证书安装、真实抓包和终端显示未实机验证。白盒扫描需要自行安装 [Opengrep](https://github.com/opengrep/opengrep) 和 [Gitleaks](https://github.com/gitleaks/gitleaks)。
+- Windows（x86-64）：`tandemsec-<版本>-windows-x64.zip`
+- Linux（x86-64）：`tandemsec-<版本>-linux-x64.tar.gz`，桌面窗口运行时需系统已装 WebKitGTK（`libwebkit2gtk-4.1`）
+- macOS（Apple Silicon）：`tandemsec-<版本>-macos-arm64.tar.gz`，首次运行可能需在系统设置里放行未签名程序
+
+当前为预览版本 `v0.1.0`。
+
+程序无需安装运行时。Windows 版经过实机验证；Linux 和 macOS 版只经过 CI 编译与自动化测试，证书安装、真实抓包、终端与桌面窗口显示未实机验证。白盒扫描需要自行安装 [Opengrep](https://github.com/opengrep/opengrep) 和 [Gitleaks](https://github.com/gitleaks/gitleaks)；直接启动的扫描器（nuclei、nmap 等）也需自行安装，用 `--bin` 指定路径。
 
 ## 快速上手
 
