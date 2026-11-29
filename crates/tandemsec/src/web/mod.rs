@@ -915,7 +915,7 @@ fn b64_decode(input: &str) -> std::result::Result<Vec<u8>, Fail> {
         }
     };
     let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let last = idx * 4 + 4 == bytes.len();
         let v0 = val(chunk[0])?;
         let v1 = val(chunk[1])?;
