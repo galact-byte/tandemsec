@@ -1,8 +1,7 @@
 "use strict";
 
-// Everything shown here comes from target traffic or tool output and is
-// untrusted. The page therefore builds the DOM with textContent only and
-// never assigns HTML strings.
+// All traffic, scanner output and model output are external data.
+// The page builds the DOM with textContent only and never assigns HTML strings.
 
 const FINDING_STATUSES = [
   "triage", "pending_review", "confirmed", "false_positive", "not_applicable",
@@ -26,12 +25,36 @@ const LABELS = {
   strict: "严格", controlled: "受控", open: "开放",
 };
 
+const ORIGINS = ["human", "tool", "ai"];
+const SEVERITIES = ["critical", "high", "medium", "low", "info"];
+const SEV_RANK = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
+// Matches crates/tandem-report/src/lib.rs REPORTED.
+const REPORTABLE_FINDING = new Set(["confirmed", "fixed", "pending_retest"]);
+// Unresolved findings counted as active risk; excludes false positives, rejected, and fixed items.
+const ACTIVE_RISK_FINDING = new Set(["triage", "pending_review", "confirmed", "pending_retest"]);
+const OPEN_FINDING = ["triage", "pending_review", "pending_retest"];
+const PORT_TOOLS = new Set(["nmap", "naabu", "masscan"]);
+const SPLIT_KEY = "tandemsec-split";
+const THEME_KEY = "tandemsec-theme";
+const SIDE_KEY = "tandemsec-side";
+const SVG_NS = "http://www.w3.org/2000/svg";
+
 function label(value) {
   if (value === null || value === undefined) return "";
   return LABELS[value] || String(value).replaceAll("_", " ");
 }
 
-const state = { projects: [], pid: null, view: "traffic" };
+const state = { projects: [], pid: null, view: "overview", pending: null, renderSeq: 0, countsSeq: 0 };
+
+function go(viewName, preset = null) {
+  state.pending = preset;
+  if (location.hash === `#${viewName}`) {
+    state.view = viewName;
+    render();
+  } else {
+    location.hash = `#${viewName}`;
+  }
+}
 
 function el(tag, attrs, ...children) {
   const node = document.createElement(tag);
@@ -47,6 +70,24 @@ function el(tag, attrs, ...children) {
     node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   }
   return node;
+}
+
+function svgEl(tag, attrs, ...children) {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs || {})) {
+    if (value === null || value === undefined || value === false) continue;
+    if (key === "text") node.textContent = value;
+    else node.setAttribute(key, String(value));
+  }
+  for (const child of children.flat(Infinity)) {
+    if (child === null || child === undefined) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+function icon(id) {
+  return svgEl("svg", { class: "icon", "aria-hidden": "true" }, svgEl("use", { href: `#${id}` }));
 }
 
 function show(message, isError) {
@@ -76,8 +117,23 @@ async function api(path, body) {
   return data;
 }
 
-function projectPath(rest) {
-  return `/api/projects/${encodeURIComponent(state.pid)}/${rest}`;
+function projectPath(rest, pid = state.pid) {
+  return `/api/projects/${encodeURIComponent(pid)}/${rest}`;
+}
+
+async function fetchResource(rest, pid = state.pid) {
+  try {
+    return { ok: true, data: await api(projectPath(rest, pid)), error: null };
+  } catch (err) {
+    return { ok: false, data: null, error: err && err.message ? err.message : "请求失败" };
+  }
+}
+
+function setStatusBarItem(node, tone, ...children) {
+  if (!node) return;
+  node.classList.toggle("sb-warn", tone === "warn");
+  node.classList.toggle("sb-muted", tone === "muted");
+  node.replaceChildren(...children);
 }
 
 function time(ms) {
@@ -88,7 +144,6 @@ function time(ms) {
 
 function pad2(n) { return String(n).padStart(2, "0"); }
 
-// Lists show HH:MM:SS for today and MM-DD HH:MM otherwise; the full value is in the tooltip.
 function shortTime(ms) {
   if (ms === null || ms === undefined) return "";
   const d = new Date(ms);
@@ -99,6 +154,31 @@ function shortTime(ms) {
     ? `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`
     : `${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`;
   return el("span", { title: d.toLocaleString(), text });
+}
+
+function formatBytes(n) {
+  if (n === null || n === undefined) return "";
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+function copyButton(getText, caption = "复制") {
+  const btn = el("button", { type: "button", class: "subtle sm" }, icon("i-copy"), el("span", { text: caption }));
+  let timer = null;
+  btn.addEventListener("click", async () => {
+    const text = typeof getText === "function" ? getText() : getText;
+    if (text === null || text === undefined) return;
+    try {
+      await navigator.clipboard.writeText(String(text));
+      btn.lastChild.textContent = "已复制";
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (btn.isConnected) btn.lastChild.textContent = caption; }, 1400);
+    } catch (_) {
+      show("当前环境不允许写入剪贴板。", true);
+    }
+  });
+  return btn;
 }
 
 function scopeTag(inScope) {
@@ -125,150 +205,271 @@ function statusCode(code) {
   return el("span", { class: `code s${band}`, text: String(code) });
 }
 
-// Host in muted text, path in full colour; falls back to the raw string.
 function urlLine(url) {
   try {
     const u = new URL(url);
     return el("span", { class: "url-line", title: url },
-      el("span", { class: "host", text: `${u.protocol}//${u.host}` }), `${u.pathname}${u.search}`);
+      el("span", { class: "host", text: u.host }), `${u.pathname}${u.search}`);
   } catch (_) {
     return el("span", { class: "url-line", title: url, text: url });
   }
 }
 
+function locationBrief(loc, vulnClass) {
+  const parts = [];
+  if (loc) {
+    if (loc.kind === "code" && loc.file_path) {
+      const file = loc.file_path.split(/[\\/]/).pop();
+      parts.push(loc.start_line ? `${file}:${loc.start_line}` : file);
+    } else if (loc.kind === "http") {
+      let target = loc.url || "";
+      try {
+        const u = new URL(target);
+        target = `${u.pathname}${u.search}`;
+      } catch (_) { /* keep raw */ }
+      const method = loc.method ? `${loc.method} ` : "";
+      if (target) parts.push(`${method}${target}`);
+      if (loc.parameter) parts.push(`param:${loc.parameter}`);
+    }
+  }
+  if (vulnClass) parts.push(vulnClass);
+  return parts.join(" · ");
+}
+
+function titleCell(title, loc, vulnClass) {
+  const sub = locationBrief(loc, vulnClass);
+  return el("div", {},
+    el("span", { class: "cell-main", title, text: title }),
+    sub ? el("span", { class: "cell-sub", title: sub, text: sub }) : null);
+}
+
 function heading(title, subtitle, ...tools) {
   return el("div", { class: "head" },
-    el("div", {}, el("h1", { text: title }), subtitle ? el("p", { class: "muted", text: subtitle }) : null),
+    el("div", { class: "head-title" },
+      el("h1", { text: title }),
+      subtitle ? el("p", { class: "head-sub", title: subtitle, text: subtitle }) : null),
     tools.length ? el("div", { class: "toolbar" }, tools) : null);
 }
 
-function detailPane(hint) {
-  const pane = el("div", { class: "pane" });
-  pane.reset = () => pane.replaceChildren(el("div", { class: "detail-empty", text: hint }));
-  pane.reset();
-  return pane;
+function chipBtn({ text, count, tone, active, onclick }) {
+  const zero = count === 0;
+  return el("button", {
+    type: "button",
+    class: `chip-btn${tone ? ` tone-${tone}` : ""}${zero ? " is-zero" : ""}`,
+    "aria-pressed": String(Boolean(active)),
+    onclick,
+  },
+  tone ? el("span", { class: "dot", "aria-hidden": "true" }) : null,
+  el("span", { text }),
+  count === undefined ? null : el("span", { class: "n", text: String(count) }));
 }
 
-// Box inside a detail pane that the per-item renderers fill in.
-function detailBox(pane) {
-  const box = el("div", { class: "detail" });
-  pane.replaceChildren(box);
-  return box;
+function chipStatic(text, value, tone) {
+  return el("span", { class: `chip-static${tone ? ` tone-${tone}` : ""}` },
+    tone ? el("span", { class: "dot", "aria-hidden": "true" }) : null,
+    text, " ", el("b", { text: String(value) }));
 }
 
-function tabs(entries) {
-  const bar = el("div", { class: "tabs", role: "tablist" });
-  const body = el("div");
-  const pick = (index) => {
-    [...bar.children].forEach((b, i) => b.setAttribute("aria-selected", String(i === index)));
-    body.replaceChildren(...entries[index][1]());
-  };
-  entries.forEach(([label], i) => bar.append(el("button", { type: "button", role: "tab", text: label, onclick: () => pick(i) })));
-  pick(0);
-  return [bar, body];
-}
-
-const SVG_NS = "http://www.w3.org/2000/svg";
-
-// Icons come from the sprite in index.html; SVG nodes need their own namespace.
-function icon(id) {
-  const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("class", "icon");
-  svg.setAttribute("aria-hidden", "true");
-  const use = document.createElementNS(SVG_NS, "use");
-  use.setAttribute("href", `#${id}`);
-  svg.append(use);
-  return svg;
-}
-
-const ORIGINS = ["human", "tool", "ai"];
-
-// Who produced a row is the main visual cue: people, tools and the model each
-// have a colour. Whether a row can be trusted is the reviewer's call, so the
-// page only says where it came from.
-// The chip also names which tool or model it was, since that is what tells
-// results of the same kind apart.
+// Who produced a row is the main provenance cue: people, tools and the model
+// each have their own badge. Review decisions stay with the operator.
 function originChip(origin, detail) {
   if (!origin) return "";
   const kind = ORIGINS.includes(origin) ? origin : "tool";
   const text = detail ? `${label(origin)} · ${detail}` : label(origin);
-  return el("span", { class: `origin ${kind}`, title: detail || "" }, icon(`i-${kind}`), el("span", { class: "origin-text", text }));
+  return el("span", { class: `origin ${kind}`, title: detail || label(origin) }, icon(`i-${kind}`), el("span", { class: "origin-text", text }));
 }
 
-// Summary card at the top of a view. `extra` holds a chart or a share bar.
-function stat({ tone, iconId, title, value, note, extra, wide }) {
-  return el("div", { class: `stat ${tone || ""}${wide ? " wide" : ""}` },
-    el("span", { class: "stat-icon" }, icon(iconId)),
-    el("div", { class: "stat-body" },
-      el("div", { class: "stat-label", text: title }),
-      value === undefined ? null : el("div", { class: "stat-value", text: String(value) }),
-      note ? el("div", { class: "stat-note", text: note }) : null,
-      extra || null));
+function compactOrigin(origin, detail) {
+  if (!origin) return "";
+  const kind = ORIGINS.includes(origin) ? origin : "tool";
+  return el("span", { class: `origin ${kind}`, title: detail ? `${label(origin)} · ${detail}` : label(origin) }, el("span", { text: label(origin) }));
 }
 
-function stats(...cards) {
-  return el("div", { class: "stats" }, cards);
+// =========================================================================
+// Burp-style Raw HTTP & Numbered Code Rendering (DOM-only, zero innerHTML)
+// =========================================================================
+
+function tryFormatJson(raw) {
+  const trimmed = raw.trim();
+  if (!trimmed || (trimmed[0] !== "{" && trimmed[0] !== "[")) return null;
+  try { return JSON.stringify(JSON.parse(trimmed), null, 2); } catch (_) { return null; }
 }
 
-// Stacked bar plus legend; widths go through CSSOM because the CSP forbids inline style attributes.
-function shareBar(rows, key, kinds) {
-  const counts = kinds.map((k) => [k, rows.filter((r) => r[key] === k).length]);
-  const bar = el("div", { class: "seg" });
-  for (const [k, n] of counts) {
-    if (!n) continue;
-    const part = el("span", { class: `k-${k}`, title: `${label(k)} ${n}` });
-    part.style.flexGrow = String(n);
-    bar.append(part);
+function rawRow(lineNo, ...content) {
+  return el("div", { class: "raw-line" },
+    el("span", { class: "raw-ln", text: String(lineNo) }),
+    el("span", { class: "raw-code" }, ...content));
+}
+
+function buildRawHttp(startLine, headers, body, prettyJson) {
+  const nodes = [];
+  const plainLines = [];
+  let ln = 1;
+
+  nodes.push(rawRow(ln++, el("span", { class: "raw-start", text: startLine })));
+  plainLines.push(startLine);
+
+  for (const [k, v] of (headers || [])) {
+    nodes.push(rawRow(ln++,
+      el("span", { class: "raw-hk", text: k }),
+      el("span", { class: "raw-sep", text: ": " }),
+      v));
+    plainLines.push(`${k}: ${v}`);
   }
-  if (!bar.children.length) bar.append(el("span", { class: "none" }));
-  return [bar, el("div", { class: "legend" }, counts.map(([k, n]) => el("span", { class: `k-${k}` }, label(k), " ", el("b", { text: String(n) }))))];
-}
 
-// Requests over time in 24 buckets between the first and the last row.
-function timeBars(rows) {
-  const times = rows.map((r) => Number(r.started_at)).filter(Number.isFinite);
-  const bars = el("div", { class: "bars", "aria-hidden": "true" });
-  if (!times.length) return [bars];
-  const lo = Math.min(...times);
-  const span = Math.max(...times) - lo || 1;
-  const buckets = new Array(24).fill(0);
-  for (const t of times) buckets[Math.min(23, Math.floor(((t - lo) / span) * 24))] += 1;
-  const top = Math.max(...buckets);
-  for (const n of buckets) {
-    const bar = el("span", { class: n ? null : "none" });
-    bar.style.height = `${n ? Math.max(8, (n / top) * 100) : 4}%`;
-    bars.append(bar);
+  nodes.push(rawRow(ln++, ""));
+  plainLines.push("");
+
+  if (!body || body.size === 0) {
+    nodes.push(rawRow(ln++, el("span", { class: "raw-note", text: "/* empty body */" })));
+  } else if (body.missing) {
+    nodes.push(rawRow(ln++, el("span", { class: "raw-note", text: `/* body of ${formatBytes(body.size)} not stored */` })));
+  } else if (body.binary || body.text === null) {
+    nodes.push(rawRow(ln++, el("span", { class: "raw-note", text: `/* binary body (${formatBytes(body.size)}) */` })));
+  } else {
+    const formatted = prettyJson ? tryFormatJson(body.text) : null;
+    const text = formatted || body.text;
+    for (const line of text.split(/\r?\n/)) {
+      nodes.push(rawRow(ln++, line));
+      plainLines.push(line);
+    }
   }
-  return [bars, el("div", { class: "axis" }, shortTime(lo), shortTime(lo + span))];
+
+  return { nodes, plain: plainLines.join("\n") };
 }
 
-function table(columns, rows, onSelect, paneClass = "pane list") {
-  if (rows.length === 0) return el("div", { class: paneClass }, el("div", { class: "empty", text: "暂无数据。" }));
-  const head = el("tr", {}, columns.map((c) => el("th", { scope: "col", class: c.cls ? c.cls.split(" ").filter((k) => k.startsWith("hide")).join(" ") || null : null, text: c.label })));
+function sourceBlock(source) {
+  if (!source) return [];
+  if (source.error) return [el("h2", { text: "源码" }), el("p", { class: "muted", text: `无法读取源码：${source.error}` })];
+  const headTitle = `${source.file_path}:${source.start_line}-${source.end_line}`
+    + (source.symbol ? ` (${source.symbol})` : "") + (source.truncated ? " [truncated]" : "");
+  const codeLines = source.text.split("\n");
+  const container = el("div", { class: "code-lines" },
+    codeLines.map((t, i) => rawRow(source.start_line + i, t)));
+  return [
+    el("h2", { text: "源码" }),
+    el("div", { class: "code-block" },
+      el("div", { class: "code-head" },
+        el("span", { class: "code-head-title", title: headTitle, text: headTitle }),
+        el("span", { class: "code-head-actions" }, copyButton(source.text))),
+      container),
+  ];
+}
+
+// =========================================================================
+// Shared Workbench Helpers
+// =========================================================================
+
+function detailPane(iconId, hint) {
+  const pane = el("div", { class: "pane detail-pane" });
+  pane.reset = () => pane.replaceChildren(
+    el("div", { class: "detail-empty" },
+      el("span", { class: "empty-icon" }, icon(iconId)),
+      el("p", { text: hint }),
+      el("p", { class: "hint-kbd" }, "支持 ", el("kbd", { text: "↑" }), " ", el("kbd", { text: "↓" }), " 键切换行")));
+  pane.reset();
+  return pane;
+}
+
+function detailBox(pane, cls = "detail") {
+  const box = el("div", { class: cls });
+  pane.replaceChildren(box);
+  return box;
+}
+
+function splitLayout(listHolder, detail) {
+  const split = el("div", { class: "split" });
+  try {
+    const saved = Number(localStorage.getItem(SPLIT_KEY));
+    if (saved >= 32 && saved <= 72) split.style.setProperty("--list-w", `${saved}%`);
+  } catch (_) { /* ignore storage errors */ }
+
+  const handle = el("div", {
+    class: "splitter",
+    role: "separator",
+    "aria-orientation": "vertical",
+    "aria-label": "拖动调整列表与详情宽度",
+    title: "拖动调整宽度，双击还原",
+  });
+  handle.addEventListener("dblclick", () => {
+    split.style.setProperty("--list-w", "52%");
+    try { localStorage.removeItem(SPLIT_KEY); } catch (_) { /* ignore */ }
+  });
+  handle.addEventListener("pointerdown", (e) => {
+    e.preventDefault();
+    handle.setPointerCapture(e.pointerId);
+    handle.classList.add("dragging");
+    const rect = split.getBoundingClientRect();
+    const move = (ev) => {
+      const pct = Math.min(72, Math.max(32, ((ev.clientX - rect.left) / rect.width) * 100));
+      split.style.setProperty("--list-w", `${pct.toFixed(1)}%`);
+    };
+    const up = () => {
+      handle.classList.remove("dragging");
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+      const val = parseFloat(split.style.getPropertyValue("--list-w"));
+      if (Number.isFinite(val)) {
+        try { localStorage.setItem(SPLIT_KEY, String(Math.round(val))); } catch (_) { /* ignore */ }
+      }
+    };
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+  });
+
+  split.append(listHolder, handle, detail);
+  return split;
+}
+
+function table(columns, rows, onSelect, paneClass = "pane list", emptyText = "暂无数据。") {
+  if (rows.length === 0) return el("div", { class: paneClass }, el("div", { class: "empty", text: emptyText }));
+  const head = el("tr", {}, columns.map((c) => {
+    const thCls = c.thCls || (c.cls ? c.cls.split(" ").filter((k) => k.startsWith("hide")).join(" ") : "");
+    return el("th", { scope: "col", class: thCls || null }, c.head ? c.head() : c.label);
+  }));
   const body = el("tbody");
-  for (const row of rows) {
-    const classes = [onSelect ? null : "static", row.origin ? `from-${row.origin}` : null].filter(Boolean);
-    const tr = el("tr", { class: classes.join(" ") || null },
+  const pickRow = (tr, row) => {
+    for (const other of body.children) other.removeAttribute("aria-selected");
+    tr.setAttribute("aria-selected", "true");
+    onSelect(row);
+  };
+  rows.forEach((row, index) => {
+    const tr = el("tr", { class: onSelect ? null : "static" },
       columns.map((c) => el("td", { class: c.cls || null }, c.cell(row))));
     if (onSelect) {
       tr.tabIndex = 0;
-      const pick = () => {
-        for (const other of body.children) other.removeAttribute("aria-selected");
-        tr.setAttribute("aria-selected", "true");
-        onSelect(row);
-      };
-      tr.addEventListener("click", (e) => { if (!e.target.closest("input,button")) pick(); });
-      tr.addEventListener("keydown", (e) => { if (e.key === "Enter") pick(); });
+      tr.addEventListener("click", (e) => { if (!e.target.closest("input,button")) pickRow(tr, row); });
+      tr.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          pickRow(tr, row);
+        } else if (e.key === "ArrowDown" && index + 1 < rows.length) {
+          e.preventDefault();
+          const next = body.children[index + 1];
+          next.focus();
+          pickRow(next, rows[index + 1]);
+        } else if (e.key === "ArrowUp" && index > 0) {
+          e.preventDefault();
+          const prev = body.children[index - 1];
+          prev.focus();
+          pickRow(prev, rows[index - 1]);
+        }
+      });
     }
     body.append(tr);
-  }
+  });
   return el("div", { class: paneClass }, el("table", {}, el("thead", {}, head), body));
 }
 
-// Re-open a row after the list was rebuilt, so an action does not lose the user's place.
-function reselect(list, rows, id) {
-  const i = id ? rows.findIndex((r) => r.id === id) : -1;
-  if (i >= 0) list.querySelectorAll("tbody tr")[i].click();
+function reselect(list, rows, id, fallbackFirst = false) {
+  let i = id ? rows.findIndex((r) => r.id === id) : -1;
+  if (i < 0 && fallbackFirst && rows.length > 0) i = 0;
+  if (i >= 0) {
+    const tr = list.querySelectorAll("tbody tr")[i];
+    if (tr) tr.click();
+  }
 }
 
 function kv(pairs) {
@@ -276,19 +477,6 @@ function kv(pairs) {
     .map(([k, v]) => [el("dt", { text: k }), el("dd", {}, v)]));
 }
 
-function headersBlock(headers) {
-  if (!headers || headers.length === 0) return el("p", { class: "muted", text: "（无请求头）" });
-  return el("pre", { text: headers.map(([name, value]) => `${name}: ${value}`).join("\n") });
-}
-
-function bodyBlock(body) {
-  if (!body || body.size === 0) return el("p", { class: "muted", text: "（无正文）" });
-  if (body.missing) return el("p", { class: "muted", text: `［正文 ${body.size} 字节，未保存］` });
-  if (body.binary || body.text === null) return el("p", { class: "muted", text: `［二进制正文，${body.size} 字节］` });
-  return el("pre", { text: body.text });
-}
-
-// Confirmation dialog that always asks for an audit reason.
 function ask({ title, text, choices, initial }) {
   const dialog = document.getElementById("ask");
   const reason = document.getElementById("ask-reason");
@@ -325,8 +513,6 @@ function ask({ title, text, choices, initial }) {
   });
 }
 
-// Modal form built on the fly. Resolves true on submit, false on cancel;
-// the caller keeps references to its own fields and reads them afterwards.
 function formDialog({ title, text, fields, okText, wide }) {
   const dialog = el("dialog", { class: wide ? "wide" : null });
   const ok = el("button", { type: "submit", class: "primary", text: okText });
@@ -417,7 +603,7 @@ async function scanDialog() {
   const portsField = field("端口", ports);
   const sync = () => {
     templatesField.hidden = tool.value !== "nuclei";
-    portsField.hidden = tool.value !== "nmap";
+    portsField.hidden = !PORT_TOOLS.has(tool.value);
   };
   tool.addEventListener("change", sync);
   sync();
@@ -432,111 +618,880 @@ async function scanDialog() {
   if (!ok) return false;
   const list = lines(targets.value);
   if (!list.length) { show("请至少填写一个目标。", true); return false; }
+  if (tool.value === "masscan" && !ports.value.trim()) {
+    show("masscan 扫描必须填写端口范围（例如 80,443 或 1-65535）。", true);
+    return false;
+  }
   const body = { tool: tool.value, targets: list, insecure: insecure.checked };
   if (tool.value === "nuclei" && lines(templates.value).length) body.templates = lines(templates.value);
-  if (tool.value === "nmap" && ports.value.trim()) body.ports = ports.value.trim();
+  if (PORT_TOOLS.has(tool.value) && ports.value.trim()) body.ports = ports.value.trim();
   show(`正在用 ${tool.value} 扫描 ${list.length} 个目标，完成前请不要关闭页面…`);
   const r = await api(projectPath("scan"), body);
   show(`扫描完成：${toolImportText(r)}`);
   return true;
 }
 
-const SEVERITIES = ["critical", "high", "medium", "low", "info"];
-
-const OPEN_FINDING = ["triage", "pending_review", "pending_retest"];
-
-function findingStats(rows) {
-  const open = rows.filter((r) => OPEN_FINDING.includes(r.status)).length;
-  return stats(
-    ...SEVERITIES.map((s) => {
-      const n = rows.filter((r) => r.severity === s).length;
-      return stat({ tone: n ? s : "gray", iconId: s === "info" ? "i-observations" : "i-findings", title: label(s), value: n });
-    }),
-    stat({ tone: open ? "violet" : "gray", iconId: "i-clock", title: "待处理", value: open, note: "待分析、待复核或待复测" }));
+function matchText(haystack, needle) {
+  if (!needle) return true;
+  return haystack.toLowerCase().includes(needle);
 }
 
-const views = {
-  async traffic(root) {
-    const search = el("input", { type: "search", placeholder: "按 URL 筛选", "aria-label": "按 URL 筛选" });
-    const scope = el("select", { "aria-label": "范围筛选" },
-      el("option", { value: "", text: "全部流量" }),
-      el("option", { value: "true", text: "范围内" }),
-      el("option", { value: "false", text: "范围外" }));
-    const count = el("span", { class: "muted" });
-    let list = el("div", { class: "pane list" });
-    let cards = el("div");
-    const detail = detailPane("选择一条请求，查看请求头与正文。");
-    root.append(heading("流量", "代理抓到的请求、HAR 导入的记录，以及工具和 AI 助手发出的请求。", search, scope, count),
-      cards, el("div", { class: "split" }, list, detail));
+// =========================================================================
+// Detail Renderers (Burp Raw HTTP, Observation, Finding)
+// =========================================================================
 
+async function exchangeDetail(box, id, reload) {
+  const pid = state.pid;
+  box.className = "detail raw-shell";
+  box.replaceChildren(el("div", { class: "detail-empty" }, el("p", { text: "加载报文中…" })));
+  try {
+    const e = await api(projectPath(`exchanges/${encodeURIComponent(id)}`, pid));
+    if (!box.isConnected || state.pid !== pid) return;
+    let pathAndQuery = e.url || "/";
+    try {
+      const u = new URL(e.url);
+      pathAndQuery = `${u.pathname}${u.search}`;
+    } catch (_) { /* keep raw */ }
+    const httpVer = e.http_version || "HTTP/1.1";
+    const reqStart = `${e.method || "GET"} ${pathAndQuery} ${httpVer}`;
+    const resStart = e.error ? `${httpVer} ERROR (${e.error})` : `${httpVer} ${e.status ?? ""}`;
+
+    let mode = "req";
+    let pretty = false;
+    let currentPlain = "";
+
+    const viewport = el("div", { class: "raw-viewport" });
+    const reqTab = el("button", { type: "button", role: "tab", text: "Request Raw" });
+    const resTab = el("button", { type: "button", role: "tab", text: "Response Raw" });
+    const fmtBtn = el("button", { type: "button", class: "subtle sm", text: "格式化 JSON", hidden: true });
+    const copyBtn = copyButton(() => currentPlain, "复制 Raw");
+    const replayBtn = el("button", { type: "button", class: "primary sm", title: "仅在授权范围允许时才会重新发送" },
+      icon("i-replay"), el("span", { text: "重放" }));
+
+    replayBtn.addEventListener("click", async () => {
+      replayBtn.disabled = true;
+      try {
+        const r = await api(projectPath(`exchanges/${encodeURIComponent(id)}/replay`), {});
+        if (!replayBtn.isConnected) return;
+        show(r.error ? `重放失败：${r.error}` : `已重放，状态码 ${r.status}。`, Boolean(r.error));
+        await reload(r.exchange_id);
+      } catch (err) {
+        if (replayBtn.isConnected) show(err.message, true);
+      } finally {
+        replayBtn.disabled = false;
+      }
+    });
+
+    const paint = () => {
+      reqTab.setAttribute("aria-selected", String(mode === "req"));
+      resTab.setAttribute("aria-selected", String(mode === "res"));
+      const bodyObj = mode === "req" ? e.request_body : e.response_body;
+      const canFormat = Boolean(bodyObj && bodyObj.text && tryFormatJson(bodyObj.text));
+      fmtBtn.hidden = !canFormat;
+      fmtBtn.textContent = pretty ? "原始正文" : "格式化 JSON";
+      const built = mode === "req"
+        ? buildRawHttp(reqStart, e.request_headers, e.request_body, pretty)
+        : buildRawHttp(resStart, e.response_headers, e.response_body, pretty);
+      currentPlain = built.plain;
+      viewport.replaceChildren(...built.nodes);
+    };
+
+    reqTab.addEventListener("click", () => { mode = "req"; pretty = false; paint(); });
+    resTab.addEventListener("click", () => { mode = "res"; pretty = false; paint(); });
+    fmtBtn.addEventListener("click", () => { pretty = !pretty; paint(); });
+
+    box.replaceChildren(
+      el("div", { class: "raw-tabs" },
+        el("div", { class: "raw-tab-list", role: "tablist" }, reqTab, resTab),
+        el("div", { class: "detail-actions" }, fmtBtn, copyBtn, replayBtn)),
+      el("div", { class: "raw-addr" },
+        el("div", { class: "raw-addr-l" }, methodText(e.method), el("span", { class: "raw-addr-url", title: e.url, text: e.url })),
+        el("div", { class: "raw-addr-r" },
+          e.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(e.status),
+          e.duration_ms === null || e.duration_ms === undefined ? null : el("span", { class: "fact", text: `${e.duration_ms}ms` }),
+          scopeTag(e.in_scope))),
+      viewport,
+      el("div", { class: "raw-meta" },
+        el("span", { class: "chips" }, originChip(e.origin, e.origin_detail), el("span", { class: "muted", text: label(e.source) })),
+        el("span", { class: "mono muted", text: time(e.started_at) })));
+    paint();
+  } catch (err) {
+    if (box.isConnected && state.pid === pid) {
+      box.replaceChildren(el("div", { class: "detail-empty" }, el("p", { text: err.message })));
+    }
+  }
+}
+
+function locationPairs(l) {
+  if (!l) return [];
+  if (l.kind === "code") {
+    const line = l.start_line ? `:${l.start_line}` : "";
+    return [["文件", `${l.file_path}${line}`], ["代码仓库", l.repository_id]];
+  }
+  return [["URL", l.url], ["方法", l.method], ["参数", l.parameter]];
+}
+
+function observationDetail(box, o, reload) {
+  const actions = [];
+  if (o.status === "new") {
+    const dismiss = el("button", { type: "button", class: "sm", text: "忽略" });
+    dismiss.addEventListener("click", async () => {
+      const answer = await ask({ title: "忽略观察结果", text: o.title });
+      if (!answer) return;
+      try {
+        await api(projectPath(`observations/${encodeURIComponent(o.id)}/dismiss`), { reason: answer.reason });
+        show("已忽略。");
+        await reload();
+        refreshCounts();
+      } catch (e) { show(e.message, true); }
+    });
+    const promoteOne = el("button", { type: "button", class: "primary sm", text: "转为发现" });
+    promoteOne.addEventListener("click", async () => {
+      const answer = await ask({ title: "转为发现", text: o.title });
+      if (!answer) return;
+      try {
+        await api(projectPath("observations/promote"), { ids: [o.id], reason: answer.reason });
+        show("已转为发现，可在「发现」中查看。");
+        await reload();
+        refreshCounts();
+      } catch (e) { show(e.message, true); }
+    });
+    actions.push(dismiss, promoteOne);
+  }
+  box.replaceChildren(
+    el("div", { class: "detail-head" },
+      el("div", { class: "detail-bar" },
+        el("div", { class: "chips" }, severityTag(o.severity), statusTag(o.status), originChip(o.origin, o.origin_detail)),
+        actions.length ? el("div", { class: "detail-actions" }, actions) : null),
+      el("div", { class: "detail-title", text: o.title })),
+    kv([
+      ["漏洞类型", o.vuln_class],
+      ["可信度", label(o.confidence)],
+      ...locationPairs(o.location),
+      ["创建时间", time(o.created_at)],
+    ]),
+    ...(o.detail ? [el("h2", { text: "详情" }), el("div", { class: "prose-block", text: o.detail })] : []));
+  if (o.location && o.location.kind === "code") {
+    const pid = state.pid;
+    const shown = box.firstChild;
+    const append = (source) => {
+      if (box.isConnected && state.pid === pid && box.firstChild === shown) box.append(...sourceBlock(source));
+    };
+    api(projectPath(`observations/${encodeURIComponent(o.id)}`, pid))
+      .then((full) => append(full.source))
+      .catch((err) => append({ error: err.message }));
+  }
+}
+
+async function findingDetail(box, id, reload) {
+  const pid = state.pid;
+  box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
+  try {
+    const f = await api(projectPath(`findings/${encodeURIComponent(id)}`, pid));
+    if (!box.isConnected || state.pid !== pid) return;
+    const change = el("button", { type: "button", class: "primary sm", text: "修改状态" });
+    change.addEventListener("click", async () => {
+      const answer = await ask({ title: "修改发现状态", text: f.title, choices: FINDING_STATUSES, initial: f.status });
+      if (!answer) return;
+      try {
+        await api(projectPath(`findings/${encodeURIComponent(id)}/status`), { status: answer.choice, reason: answer.reason });
+        show(`状态已改为「${label(answer.choice)}」。`);
+        await reload(id);
+      } catch (e) { show(e.message, true); }
+    });
+    box.replaceChildren(
+      el("div", { class: "detail-head" },
+        el("div", { class: "detail-bar" },
+          el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), originChip(f.origin, f.origin_detail)),
+          el("div", { class: "detail-actions" }, change)),
+        el("div", { class: "detail-title", text: f.title })),
+      kv([
+        ["漏洞类型", f.vuln_class],
+        ...locationPairs(f.location),
+        ["更新时间", time(f.updated_at)],
+      ]),
+      ...sourceBlock(f.source),
+      ...(f.description ? [el("h2", { text: "问题描述" }), el("div", { class: "prose-block", text: f.description })] : []),
+      ...(f.remediation ? [el("h2", { text: "修复建议" }), el("div", { class: "prose-block", text: f.remediation })] : []),
+      el("h2", { text: `证据（${f.evidence.length}）` }),
+      f.evidence.length === 0 ? el("p", { class: "muted", text: "暂无证据。" })
+        : el("ul", { class: "evidence" }, f.evidence.map((ev) => el("li", {},
+          el("span", { class: "tag plain", text: label(ev.kind) }),
+          el("span", { class: "mono", text: ev.caption || ev.http_exchange_id || ev.id })))));
+  } catch (err) {
+    if (box.isConnected && state.pid === pid) {
+      box.replaceChildren(el("p", { class: "muted", text: err.message }));
+    }
+  }
+}
+
+// =========================================================================
+// Views
+// =========================================================================
+
+const views = {
+  // Mission Control home (Prototype E): numbered telemetry strip + live triage workbench + persistent intel rail.
+  async overview(root, ctx) {
+    const pid = ctx.pid;
+    const RESOURCE_LABELS = {
+      exchanges: "流量",
+      observations: "观察结果",
+      findings: "发现",
+      rules: "授权规则",
+      audit: "审计日志",
+    };
+
+    const [exchanges, observations, findings, rules, audit] = await Promise.all([
+      fetchResource("exchanges", pid),
+      fetchResource("observations", pid),
+      fetchResource("findings", pid),
+      fetchResource("rules", pid),
+      fetchResource("audit", pid),
+    ]);
+    if (ctx.isStale()) return;
+
+    const resources = { exchanges, observations, findings, rules, audit };
+    const retrySeq = { exchanges: 0, observations: 0, findings: 0, rules: 0, audit: 0 };
+    const retrying = new Set();
+
+    const reportableFindings = () =>
+      resources.findings.ok ? resources.findings.data.filter((r) => REPORTABLE_FINDING.has(r.status)) : [];
+    const activeRiskFindings = () =>
+      resources.findings.ok ? resources.findings.data.filter((r) => ACTIVE_RISK_FINDING.has(r.status)) : [];
+
+    const syncStatusBanner = () => {
+      const failed = Object.keys(RESOURCE_LABELS)
+        .filter((k) => !resources[k].ok)
+        .map((k) => RESOURCE_LABELS[k]);
+      if (failed.length) {
+        show(`部分数据读取失败（${failed.join("、")}），可点击对应区域重试。`, true);
+      } else {
+        show("");
+      }
+    };
+
+    const retryResources = async (keys) => {
+      const unique = [...new Set(keys)];
+      const tokens = new Map();
+      for (const k of unique) {
+        retrying.add(k);
+        tokens.set(k, ++retrySeq[k]);
+      }
+      drawTelemetry();
+      drawSheet();
+      drawIntel();
+
+      await Promise.all(unique.map(async (k) => {
+        const res = await fetchResource(k, pid);
+        if (ctx.isStale() || retrySeq[k] !== tokens.get(k)) return;
+        resources[k] = res;
+        retrying.delete(k);
+      }));
+      if (ctx.isStale()) return;
+
+      syncStatusBanner();
+      drawTelemetry();
+      drawSheet();
+      drawIntel();
+      refreshCounts();
+    };
+
+    const tmCell = (code, val, sub, valCls, onclick, title) =>
+      el("div", {
+        class: "tm",
+        role: "button",
+        tabIndex: 0,
+        title: title || null,
+        onclick,
+        onkeydown: (e) => { if (e.key === "Enter") onclick(); },
+      },
+      el("span", { class: "tm-k", text: code }),
+      el("span", { class: `tm-v${valCls ? ` ${valCls}` : ""}`, text: String(val) }),
+      el("span", { class: "tm-s", text: sub }));
+
+    const errorPane = (title, message, keys) => {
+      const busy = keys.some((k) => retrying.has(k));
+      return el("div", { class: "pane list" },
+        el("div", { class: "load-error" },
+          el("strong", { text: title }),
+          el("p", { text: message || "接口读取失败，未显示替代数值。" }),
+          el("button", {
+            type: "button",
+            class: "subtle sm",
+            disabled: busy,
+            text: busy ? "重试中…" : "重试",
+            onclick: () => retryResources(keys),
+          })));
+    };
+
+    const errorInline = (message, keys) => {
+      const busy = keys.some((k) => retrying.has(k));
+      return el("div", { class: "icard-error" },
+        el("span", { title: message, text: message }),
+        el("button", {
+          type: "button",
+          class: "subtle sm",
+          disabled: busy,
+          text: busy ? "重试中…" : "重试",
+          onclick: () => retryResources(keys),
+        }));
+    };
+
+    let telem = el("div", { class: "telem" });
+    const drawTelemetry = () => {
+      const ex = resources.exchanges;
+      const obs = resources.observations;
+      const fin = resources.findings;
+      const aud = resources.audit;
+
+      let trafficCell;
+      if (ex.ok) {
+        const inScope = ex.data.filter((r) => r.in_scope === true).length;
+        const errReq = ex.data.filter((r) => r.error).length;
+        const inPct = ex.data.length ? `${Math.round((inScope / ex.data.length) * 100)}%` : "—";
+        trafficCell = tmCell(
+          "01 // TRAFFIC",
+          ex.data.length >= 500 ? "500+" : ex.data.length,
+          `范围内 ${inPct} · ${errReq} 条出错`,
+          "",
+          () => go("traffic"),
+        );
+      } else {
+        trafficCell = tmCell(
+          "01 // TRAFFIC",
+          retrying.has("exchanges") ? "…" : "ERR",
+          `读取失败：${ex.error}（点击重试）`,
+          "bad",
+          () => retryResources(["exchanges"]),
+          ex.error,
+        );
+      }
+
+      let queueCell;
+      if (obs.ok) {
+        const highObs = obs.data.filter((r) => r.severity === "critical" || r.severity === "high").length;
+        const medObs = obs.data.filter((r) => r.severity === "medium").length;
+        queueCell = tmCell(
+          "02 // QUEUE",
+          obs.data.length,
+          `待分诊（${highObs} 高 / ${medObs} 中）`,
+          highObs ? "hi" : "",
+          () => go("observations"),
+        );
+      } else {
+        queueCell = tmCell(
+          "02 // QUEUE",
+          retrying.has("observations") ? "…" : "ERR",
+          `读取失败：${obs.error}（点击重试）`,
+          "bad",
+          () => retryResources(["observations"]),
+          obs.error,
+        );
+      }
+
+      let findingsCell;
+      if (fin.ok) {
+        const reportable = reportableFindings();
+        findingsCell = tmCell(
+          "03 // FINDINGS",
+          reportable.length,
+          `写入报告 · 共 ${fin.data.length} 条记录`,
+          "",
+          () => go("findings"),
+        );
+      } else {
+        findingsCell = tmCell(
+          "03 // FINDINGS",
+          retrying.has("findings") ? "…" : "ERR",
+          `读取失败：${fin.error}（点击重试）`,
+          "bad",
+          () => retryResources(["findings"]),
+          fin.error,
+        );
+      }
+
+      let auditCell;
+      if (aud.ok) {
+        const intact = aud.data.status === "intact";
+        auditCell = tmCell(
+          "04 // INTEGRITY",
+          intact ? "INTACT" : "BROKEN",
+          intact ? `哈希链 ${aud.data.entries} 条校验通过` : "审计日志校验异常，点击查看详情",
+          intact ? "ok" : "bad",
+          () => go("audit"),
+        );
+      } else {
+        auditCell = tmCell(
+          "04 // INTEGRITY",
+          retrying.has("audit") ? "…" : "ERR",
+          `校验失败：${aud.error}（点击重试）`,
+          "bad",
+          () => retryResources(["audit"]),
+          aud.error,
+        );
+      }
+
+      telem.replaceWith(telem = el("div", { class: "telem" }, trafficCell, queueCell, findingsCell, auditCell));
+    };
+
+    // Live triage sheet inside Overview
+    let activeTab = !resources.observations.ok || resources.observations.data.length > 0 ? "obs" : "traffic";
+    const search = el("input", { type: "search", placeholder: "筛选文件、CWE 或 URL…", "aria-label": "快速筛选" });
+    const importBtn = el("button", { type: "button", class: "sm", text: "导入" });
+    const scanBtn = el("button", { type: "button", class: "primary sm", text: "运行扫描" });
+    let list = el("div", { class: "pane list" });
+    const detail = detailPane("i-observations", "选择左侧条目立即查看并处理。");
+
+    const reloadAll = async () => { await render(); refreshCounts(); };
+    for (const [btn, run] of [[importBtn, importDialog], [scanBtn, scanDialog]]) {
+      btn.addEventListener("click", async () => {
+        importBtn.disabled = scanBtn.disabled = true;
+        try { if (await run()) await reloadAll(); }
+        catch (e) { show(e.message, true); }
+        finally { importBtn.disabled = scanBtn.disabled = false; }
+      });
+    }
+
+    const tabBtn = (key, title, badge) => el("button", {
+      type: "button",
+      role: "tab",
+      "aria-selected": String(activeTab === key),
+      onclick: () => { activeTab = key; drawSheet(); },
+    }, title, " ", el("span", { class: "seg-n", text: String(badge) }));
+
+    let seg = el("div", { class: "seg", role: "tablist" });
+    const sheetBar = el("div", { class: "sheet-bar" },
+      seg,
+      el("div", { class: "toolbar" }, search, importBtn, scanBtn));
+
+    const drawSheet = (keepId) => {
+      const q = search.value.trim().toLowerCase();
+      const obsBadge = resources.observations.ok ? resources.observations.data.length : "!";
+      const exBadge = resources.exchanges.ok
+        ? (resources.exchanges.data.length >= 500 ? "500+" : resources.exchanges.data.length)
+        : "!";
+      const repList = reportableFindings();
+      const finBadge = resources.findings.ok ? repList.length : "!";
+
+      seg.replaceWith(seg = el("div", { class: "seg", role: "tablist" },
+        tabBtn("obs", "待分诊线索", obsBadge),
+        tabBtn("traffic", "实时流量", exBadge),
+        tabBtn("findings", "可出报发现", finBadge)));
+
+      if (activeTab === "obs") {
+        if (!resources.observations.ok) {
+          list.replaceWith(list = errorPane("待分诊线索读取失败", resources.observations.error, ["observations"]));
+          detail.reset();
+          return;
+        }
+        const sorted = [...resources.observations.data].sort((a, b) => (SEV_RANK[a.severity] ?? 9) - (SEV_RANK[b.severity] ?? 9));
+        const visible = q ? sorted.filter((r) => matchText(`${r.title} ${r.vuln_class || ""} ${locationBrief(r.location, "")} ${r.origin_detail || ""}`, q)) : sorted;
+        list.replaceWith(list = table([
+          { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
+          { label: "线索与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
+        ], visible, (r) => observationDetail(detailBox(detail), r, reloadAll), "pane list", "当前没有待分诊线索。"));
+        detail.reset();
+        reselect(list, visible, keepId, true);
+      } else if (activeTab === "traffic") {
+        if (!resources.exchanges.ok) {
+          list.replaceWith(list = errorPane("流量列表读取失败", resources.exchanges.error, ["exchanges"]));
+          detail.reset();
+          return;
+        }
+        const visible = q ? resources.exchanges.data.filter((r) => matchText(`${r.method} ${r.url} ${r.status || ""} ${r.origin_detail || ""}`, q)) : resources.exchanges.data;
+        list.replaceWith(list = table([
+          { label: "METHOD", cls: "tight", cell: (r) => methodText(r.method) },
+          { label: "ENDPOINT", cls: "url", cell: (r) => urlLine(r.url) },
+          { label: "STATUS", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "ERR" }) : statusCode(r.status) },
+        ], visible, (r) => exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, reloadAll), "pane list", "没有匹配的流量记录。"));
+        detail.reset();
+        reselect(list, visible, keepId, true);
+      } else {
+        if (!resources.findings.ok) {
+          list.replaceWith(list = errorPane("发现列表读取失败", resources.findings.error, ["findings"]));
+          detail.reset();
+          return;
+        }
+        const visible = q ? repList.filter((r) => matchText(`${r.title} ${r.vuln_class || ""} ${locationBrief(r.location, "")}`, q)) : repList;
+        const emptyText = resources.findings.data.length > 0 && !q
+          ? `暂无可出报发现（另有 ${resources.findings.data.length} 条其他状态记录，可在「发现」页查看）。`
+          : "暂无可出报发现。";
+        list.replaceWith(list = table([
+          { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
+          { label: "标题与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
+          { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
+        ], visible, (r) => findingDetail(detailBox(detail), r.id, reloadAll), "pane list", emptyText));
+        detail.reset();
+        reselect(list, visible, keepId, true);
+      }
+    };
+
+    search.addEventListener("input", () => drawSheet());
+
+    let intelCol = el("aside", { class: "intel-col", "aria-label": "项目情报" });
+    const drawIntel = () => {
+      const ex = resources.exchanges;
+      const obs = resources.observations;
+      const fin = resources.findings;
+      const rul = resources.rules;
+
+      const sevColors = {
+        critical: "var(--sev-critical)",
+        high: "var(--sev-high)",
+        medium: "var(--sev-medium)",
+        low: "var(--sev-low)",
+        info: "var(--sev-info)",
+      };
+
+      // Risk Distribution: active unresolved items only (observations + triage/pending_review/confirmed/pending_retest).
+      let riskCard;
+      if (!obs.ok || !fin.ok) {
+        const failedKeys = [!obs.ok ? "observations" : null, !fin.ok ? "findings" : null].filter(Boolean);
+        const failedNames = failedKeys.map((k) => RESOURCE_LABELS[k]).join("、");
+        riskCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "RISK DISTRIBUTION" }), el("b", { class: "is-err", text: "不可用" })),
+          errorInline(`${failedNames}读取失败，无法统计有效风险`, failedKeys));
+      } else {
+        const activeFindings = activeRiskFindings();
+        const sevAll = [...obs.data, ...activeFindings];
+        riskCard = el("div", { class: "icard" },
+          el("div", {
+            class: "ih",
+            title: "统计待分诊线索与未关闭发现（含待分析、待复核、已确认、待复测），不含误报、不适用、证据不足与已修复",
+          }, el("span", { text: "RISK DISTRIBUTION" }), el("b", { text: `有效 ${sevAll.length} 项` })),
+          SEVERITIES.filter((s) => s !== "info" || sevAll.some((r) => r.severity === "info")).map((s) => {
+            const n = sevAll.filter((r) => r.severity === s).length;
+            const pct = sevAll.length ? Math.round((n / sevAll.length) * 100) : 0;
+            const fill = el("div", { class: "meter-fill" });
+            fill.style.width = `${pct}%`;
+            fill.style.background = sevColors[s];
+            const hasObsSev = obs.data.some((r) => r.severity === s);
+            return el("div", {
+              class: "meter-row",
+              onclick: () => go(hasObsSev ? "observations" : "findings", { sevFilter: s }),
+            },
+            el("span", { class: "meter-lbl", text: label(s) }),
+            el("div", { class: "meter-bar" }, fill),
+            el("span", { class: "meter-num", text: String(n) }));
+          }));
+      }
+
+      // Tandem Provenance
+      let tandemCard;
+      if (!ex.ok || !obs.ok) {
+        const failedKeys = [!ex.ok ? "exchanges" : null, !obs.ok ? "observations" : null].filter(Boolean);
+        const failedNames = failedKeys.map((k) => RESOURCE_LABELS[k]).join("、");
+        tandemCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "TANDEM PROVENANCE" }), el("b", { class: "is-err", text: "不可用" })),
+          errorInline(`${failedNames}读取失败，暂无法统计来源`, failedKeys));
+      } else {
+        const allProvenance = [...ex.data, ...obs.data];
+        const originCounts = ORIGINS.map((k) => [k, allProvenance.filter((r) => r.origin === k).length]);
+        const segBar = el("div", { class: "seg-bar" });
+        for (const [k, n] of originCounts) {
+          if (!n) continue;
+          const part = el("span", { class: `k-${k}`, title: `${label(k)} ${n}` });
+          part.style.flexGrow = String(n);
+          segBar.append(part);
+        }
+        const dotColor = { human: "var(--accent)", tool: "var(--info)", ai: "var(--violet)" };
+        tandemCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "TANDEM PROVENANCE" }), el("b", { text: "人机协同" })),
+          segBar,
+          el("div", { class: "origin-row" }, originCounts.map(([k, n]) => {
+            const d = el("span", { class: "od" });
+            d.style.background = dotColor[k];
+            return el("span", {}, d, label(k), " ", el("b", { text: String(n) }));
+          })));
+      }
+
+      // Hot endpoints
+      let hotCard;
+      if (!ex.ok) {
+        hotCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "HOT ENDPOINTS" }), el("b", { class: "is-err", text: "不可用" })),
+          errorInline(`流量读取失败：${ex.error}`, ["exchanges"]));
+      } else {
+        const epMap = new Map();
+        for (const r of ex.data) {
+          let path = r.url || "/";
+          try { path = new URL(r.url).pathname || "/"; } catch (_) { /* keep raw */ }
+          const key = `${r.method || "GET"} ${path}`;
+          const cur = epMap.get(key) || { method: r.method || "GET", path, count: 0, issues: 0 };
+          cur.count += 1;
+          if (r.error || (r.status && r.status >= 400)) cur.issues += 1;
+          epMap.set(key, cur);
+        }
+        const hotEps = [...epMap.values()].sort((a, b) => b.count - a.count || b.issues - a.issues).slice(0, 4);
+        const maxEp = Math.max(...hotEps.map((e) => e.count), 1);
+        hotCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "HOT ENDPOINTS" }), el("b", { text: `TOP ${hotEps.length}` })),
+          hotEps.length === 0 ? el("p", { class: "muted", text: "暂无流量" }) : hotEps.map((ep) => {
+            const fill = el("div", { class: "meter-fill" });
+            fill.style.width = `${Math.max(10, Math.round((ep.count / maxEp) * 100))}%`;
+            fill.style.background = ep.issues ? "var(--sev-high)" : "var(--accent)";
+            return el("div", { class: "ep-row", onclick: () => go("traffic", { url: ep.path }) },
+              el("div", { class: "ep-top" },
+                el("span", { class: "ep-path", title: `${ep.method} ${ep.path}`, text: `${ep.method} ${ep.path}` }),
+                ep.issues ? el("span", { class: "ep-err", text: `${ep.issues} 异常` }) : null,
+                el("span", { class: "ep-cnt", text: `${ep.count} 次` })),
+              el("div", { class: "meter-bar" }, fill));
+          }));
+      }
+
+      // Active Scope Guard
+      let scopeCard;
+      if (!rul.ok) {
+        scopeCard = el("div", { class: "icard" },
+          el("div", { class: "ih" }, el("span", { text: "ACTIVE SCOPE GUARD" }), el("b", { class: "is-err", text: "读取失败" })),
+          errorInline(`授权规则读取失败：${rul.error}`, ["rules"]));
+      } else {
+        const liveRules = rul.data.filter((r) => r.status === "active").slice(0, 5);
+        scopeCard = el("div", { class: "icard" },
+          el("div", { class: "ih", onclick: () => go("rules") }, el("span", { text: "ACTIVE SCOPE GUARD" }), el("b", { text: "默认拒绝" })),
+          liveRules.length === 0
+            ? el("p", { class: "muted", text: "尚未配置允许规则（所有主动请求默认拒绝）" })
+            : liveRules.map((r) => el("div", { class: "rule-mini" },
+              el("span", { class: r.effect === "deny" ? "r-deny" : "r-allow", text: r.effect === "deny" ? "DENY" : "ALLOW" }),
+              el("span", { class: "r-target", title: r.target, text: r.target }),
+              el("span", { class: "r-ops", text: String(r.operations || "").split(",").map(label).slice(0, 1).join("") }))));
+      }
+
+      intelCol.replaceWith(intelCol = el("aside", { class: "intel-col", "aria-label": "项目情报" }, riskCard, tandemCard, hotCard, scopeCard));
+    };
+
+    const sheet = el("div", { class: "sheet" }, sheetBar, splitLayout(list, detail));
+    root.append(
+      el("div", { class: "mission" },
+        el("div", { class: "mission-main" }, telem, sheet),
+        intelCol));
+    syncStatusBanner();
+    drawTelemetry();
+    drawSheet();
+    drawIntel();
+  },
+
+  // Burp / Caido style HTTP History + Raw Inspector
+  async traffic(root, ctx) {
+    const pid = ctx.pid;
+    const preset = state.pending || {};
+    state.pending = null;
+    const search = el("input", { type: "search", placeholder: "按 URL 筛选", "aria-label": "按 URL 筛选" });
+    if (preset.url) search.value = preset.url;
+    const count = el("span", { class: "toolbar-count" });
+    let strip = el("div", { class: "strip" });
+    let list = el("div", { class: "pane list" });
+    const detail = detailPane("i-traffic", "选择一条请求，查看 Raw HTTP 请求与响应报文。");
+    const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
+
+    root.append(el("div", { class: "workbench" },
+      heading("HTTP 流量", "高密度请求历史与 Raw 报文检视器（支持 ↑↓ 切行、复制报文与重放）", search, count),
+      board));
+
+    let rawRows = [];
+    let filterMode = preset.filterMode || "all";
+    let originFilter = "";
+
+    const applyFilter = (keep) => {
+      const visible = rawRows.filter((r) => {
+        if (filterMode === "in" && r.in_scope !== true) return false;
+        if (filterMode === "out" && r.in_scope !== false) return false;
+        if (filterMode === "err" && !r.error) return false;
+        if (originFilter && r.origin !== originFilter) return false;
+        return true;
+      });
+      const inCount = rawRows.filter((r) => r.in_scope === true).length;
+      const outCount = rawRows.filter((r) => r.in_scope === false).length;
+      const errCount = rawRows.filter((r) => r.error).length;
+      count.textContent = rawRows.length >= 500
+        ? `显示 ${visible.length} / 最近 500 条`
+        : `${visible.length} / ${rawRows.length} 条`;
+
+      strip.replaceWith(strip = el("div", { class: "strip" },
+        el("div", { class: "strip-group" },
+          chipBtn({ text: "全部", count: rawRows.length >= 500 ? "500+" : rawRows.length, active: filterMode === "all", onclick: () => { filterMode = "all"; applyFilter(); } }),
+          chipBtn({ text: "范围内", count: inCount, tone: "ok", active: filterMode === "in", onclick: () => { filterMode = filterMode === "in" ? "all" : "in"; applyFilter(); } }),
+          chipBtn({ text: "范围外", count: outCount, tone: outCount ? "bad" : "gray", active: filterMode === "out", onclick: () => { filterMode = filterMode === "out" ? "all" : "out"; applyFilter(); } }),
+          chipBtn({ text: "出错", count: errCount, tone: errCount ? "warn" : "gray", active: filterMode === "err", onclick: () => { filterMode = filterMode === "err" ? "all" : "err"; applyFilter(); } })),
+        el("span", { class: "strip-sep", "aria-hidden": "true" }),
+        el("div", { class: "strip-group" },
+          ...ORIGINS.map((o) => {
+            const n = rawRows.filter((r) => r.origin === o).length;
+            const tone = o === "human" ? "accent" : o === "tool" ? "info" : "violet";
+            return chipBtn({
+              text: label(o),
+              count: n,
+              tone,
+              active: originFilter === o,
+              onclick: () => { originFilter = originFilter === o ? "" : o; applyFilter(); },
+            });
+          }))));
+
+      list.replaceWith(list = table([
+        { label: "METHOD", cls: "tight", cell: (r) => methodText(r.method) },
+        { label: "ENDPOINT", cls: "url", cell: (r) => urlLine(r.url) },
+        { label: "STATUS", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "ERR" }) : statusCode(r.status) },
+        { label: "TIME", cls: "num muted-num hide-sm", cell: (r) => r.duration_ms === null || r.duration_ms === undefined ? "" : `${r.duration_ms}ms` },
+        { label: "ORIGIN", cls: "tight hide-sm", cell: (r) => compactOrigin(r.origin, r.origin_detail) },
+      ], visible, (r) => exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, load), "pane list", "当前筛选条件下没有流量记录。"));
+      detail.reset();
+      reselect(list, visible, keep);
+    };
+
+    let loadSeq = 0;
     const load = async (keep) => {
+      const seq = ++loadSeq;
       const query = new URLSearchParams();
       if (search.value) query.set("url", search.value);
-      if (scope.value) query.set("in_scope", scope.value);
-      const rows = await api(projectPath(`exchanges?${query}`));
-      count.textContent = rows.length >= 500 ? "仅显示最近 500 条" : `共 ${rows.length} 条`;
-      const outside = rows.filter((r) => r.in_scope === false).length;
-      const failed = rows.filter((r) => r.error).length;
-      cards.replaceWith(cards = stats(
-        stat({ tone: "teal", iconId: "i-traffic", title: "请求", value: rows.length >= 500 ? "500+" : rows.length, extra: timeBars(rows), wide: true }),
-        stat({ tone: outside ? "red" : "gray", iconId: "i-alert", title: "范围外", value: outside, note: "主动请求会被拦下" }),
-        stat({ tone: failed ? "amber" : "gray", iconId: "i-clock", title: "出错", value: failed, note: "连接失败或超时" }),
-        stat({ tone: "violet", iconId: "i-ai", title: "谁发出的请求", extra: shareBar(rows, "origin", ORIGINS), wide: true })));
-      list.replaceWith(list = table([
-        { label: "时间", cls: "num hide-sm", cell: (r) => shortTime(r.started_at) },
-        { label: "方法", cls: "tight", cell: (r) => methodText(r.method) },
-        { label: "URL", cls: "url", cell: (r) => urlLine(r.url) },
-        { label: "状态码", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(r.status) },
-        { label: "范围", cls: "tight hide-sm", cell: (r) => scopeTag(r.in_scope) },
-      ], rows, (r) => exchangeDetail(detailBox(detail), r.id, load)));
-      detail.reset();
-      reselect(list, rows, keep);
+      const rows = await api(projectPath(`exchanges?${query}`, pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rawRows = rows;
+      applyFilter(keep);
     };
+
     let timer = null;
-    search.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => load().catch((e) => show(e.message, true)), 250); });
-    scope.addEventListener("change", () => load().catch((e) => show(e.message, true)));
+    search.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => load().catch((e) => { if (!ctx.isStale()) show(e.message, true); }), 220);
+    });
     await load();
   },
 
-  async observations(root) {
+  async observations(root, ctx) {
+    const pid = ctx.pid;
+    const preset = state.pending || {};
+    state.pending = null;
+    const search = el("input", { type: "search", placeholder: "搜索标题、文件、规则或来源", "aria-label": "筛选观察结果" });
     const all = el("input", { type: "checkbox", id: "obs-all" });
-    const promote = el("button", { class: "primary", type: "button", disabled: true, text: "把选中项转为发现" });
-    const importButton = el("button", { class: "secondary", type: "button", text: "导入结果" });
-    const scanButton = el("button", { class: "secondary", type: "button", text: "运行扫描" });
+    const promote = el("button", { class: "primary", type: "button", disabled: true, text: "转为发现" });
+    const importButton = el("button", { type: "button", text: "导入结果" });
+    const scanButton = el("button", { type: "button", text: "运行扫描" });
+    let strip = el("div", { class: "strip" });
     let list = el("div", { class: "pane list" });
-    let cards = el("div");
-    const detail = detailPane("选择一条观察结果进行查看。");
+    const detail = detailPane("i-observations", "选择一条观察结果查看详情与源码。");
     const picked = new Set();
-    root.append(heading("观察结果", "来自工具和 AI 助手的线索，只有人工才能把它们转为发现。",
-      el("label", {}, all, " 显示已处理的"), importButton, scanButton, promote),
-    cards, el("div", { class: "split" }, list, detail));
+    const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
 
-    const load = async () => {
-      picked.clear();
-      promote.disabled = true;
-      const rows = await api(projectPath(`observations${all.checked ? "?all=true" : ""}`));
-      const fresh = rows.filter((r) => r.status === "new").length;
-      cards.replaceWith(cards = stats(
-        stat({ tone: fresh ? "blue" : "gray", iconId: "i-observations", title: "待处理", value: fresh, note: "可转为发现或忽略" }),
-        stat({ tone: "violet", iconId: "i-ai", title: "来源", extra: shareBar(rows, "origin", ORIGINS), wide: true }),
-        stat({ tone: "high", iconId: "i-findings", title: "严重程度", extra: shareBar(rows, "severity", SEVERITIES), wide: true })));
-      list.replaceWith(list = table([
-        { label: "", cls: "pick", cell: (r) => r.status !== "new" ? "" : el("input", {
-          type: "checkbox", "aria-label": `选择：${r.title}`,
-          onchange: (e) => { if (e.target.checked) picked.add(r.id); else picked.delete(r.id); promote.disabled = picked.size === 0; },
-        }) },
-        { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
-        { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
-        { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-        { label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin, r.origin_detail) },
-      ], rows, (r) => observationDetail(detailBox(detail), r, load)));
-      detail.reset();
+    root.append(el("div", { class: "workbench" },
+      heading("观察结果", "工具与 AI 助手产出的线索，仅人工可转为发现",
+        search, el("label", { class: "check-inline" }, all, "显示已处理"), importButton, scanButton, promote),
+      board));
+
+    let rawRows = [];
+    let sevFilter = preset.sevFilter || "";
+    let originFilter = "";
+
+    const syncPromote = () => {
+      promote.disabled = picked.size === 0;
+      promote.textContent = picked.size ? `转为发现 (${picked.size})` : "转为发现";
     };
+
+    const applyFilter = (keep) => {
+      picked.clear();
+      syncPromote();
+      const q = search.value.trim().toLowerCase();
+      const visible = rawRows.filter((r) => {
+        if (sevFilter && r.severity !== sevFilter) return false;
+        if (originFilter && r.origin !== originFilter) return false;
+        if (q) {
+          const hay = [r.title, r.vuln_class, r.origin_detail, locationBrief(r.location, "")].filter(Boolean).join(" ");
+          if (!matchText(hay, q)) return false;
+        }
+        return true;
+      });
+      const selectableIds = visible.filter((r) => r.status === "new").map((r) => r.id);
+
+      strip.replaceWith(strip = el("div", { class: "strip" },
+        el("div", { class: "strip-group" },
+          chipBtn({ text: "全部", count: rawRows.length, active: !sevFilter, onclick: () => { sevFilter = ""; applyFilter(); } }),
+          ...SEVERITIES.map((s) => {
+            const n = rawRows.filter((r) => r.severity === s).length;
+            return chipBtn({
+              text: label(s),
+              count: n,
+              tone: n ? s : "gray",
+              active: sevFilter === s,
+              onclick: () => { sevFilter = sevFilter === s ? "" : s; applyFilter(); },
+            });
+          })),
+        el("span", { class: "strip-sep", "aria-hidden": "true" }),
+        el("div", { class: "strip-group" },
+          ...ORIGINS.map((o) => {
+            const n = rawRows.filter((r) => r.origin === o).length;
+            const tone = o === "human" ? "accent" : o === "tool" ? "info" : "violet";
+            return chipBtn({
+              text: label(o),
+              count: n,
+              tone,
+              active: originFilter === o,
+              onclick: () => { originFilter = originFilter === o ? "" : o; applyFilter(); },
+            });
+          })),
+        el("span", { class: "strip-right strip-note", text: `显示 ${visible.length} 条` })));
+
+      const rowBoxes = new Map();
+      const checkAll = el("input", {
+        type: "checkbox",
+        "aria-label": "全选本页待处理项",
+        disabled: selectableIds.length === 0,
+        onchange: (e) => {
+          const checked = e.target.checked;
+          for (const id of selectableIds) {
+            if (checked) picked.add(id); else picked.delete(id);
+            const box = rowBoxes.get(id);
+            if (box) box.checked = checked;
+          }
+          syncPromote();
+        },
+      });
+
+      const obsColumns = [
+        {
+          label: "",
+          cls: "pick",
+          thCls: "pick",
+          head: () => checkAll,
+          cell: (r) => {
+            if (r.status !== "new") return "";
+            const box = el("input", {
+              type: "checkbox",
+              "aria-label": `选择：${r.title}`,
+              onchange: (e) => {
+                if (e.target.checked) picked.add(r.id); else picked.delete(r.id);
+                checkAll.checked = selectableIds.length > 0 && selectableIds.every((id) => picked.has(id));
+                checkAll.indeterminate = picked.size > 0 && !checkAll.checked;
+                syncPromote();
+              },
+            });
+            rowBoxes.set(r.id, box);
+            return box;
+          },
+        },
+        { label: "线索与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
+        { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
+      ];
+      if (all.checked) obsColumns.push({ label: "状态", cls: "tight", cell: (r) => statusTag(r.status) });
+      obsColumns.push({ label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin, r.origin_detail) });
+
+      list.replaceWith(list = table(obsColumns, visible, (r) => observationDetail(detailBox(detail), r, load), "pane list", "当前筛选条件下没有观察结果。"));
+      detail.reset();
+      reselect(list, visible, keep);
+    };
+
+    let loadSeq = 0;
+    const load = async (keep) => {
+      const seq = ++loadSeq;
+      const rows = await api(projectPath(`observations${all.checked ? "?all=true" : ""}`, pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rawRows = rows;
+      applyFilter(keep);
+    };
+
     promote.addEventListener("click", async () => {
       const answer = await ask({ title: "转为发现", text: `${picked.size} 条观察结果将合并为一条发现。` });
       if (!answer) return;
       try {
-        await api(projectPath("observations/promote"), { ids: [...picked], reason: answer.reason });
+        await api(projectPath("observations/promote", pid), { ids: [...picked], reason: answer.reason });
         show("已转为发现，可在「发现」中查看。");
         await load();
         refreshCounts();
@@ -551,41 +1506,124 @@ const views = {
         finally { importButton.disabled = scanButton.disabled = false; }
       });
     }
-    all.addEventListener("change", () => load().catch((e) => show(e.message, true)));
-    await load();
+    search.addEventListener("input", () => applyFilter());
+    all.addEventListener("change", () => load().catch((e) => { if (!ctx.isStale()) show(e.message, true); }));
+    await load(preset.selectId);
   },
 
-  async findings(root) {
+  async findings(root, ctx) {
+    const pid = ctx.pid;
+    const preset = state.pending || {};
+    state.pending = null;
+    const search = el("input", { type: "search", placeholder: "搜索标题、位置或漏洞类型", "aria-label": "筛选发现" });
+    let strip = el("div", { class: "strip" });
     let list = el("div", { class: "pane list" });
-    let cards = el("div");
-    const detail = detailPane("选择一条发现，查看证据或修改状态。");
-    root.append(heading("发现", "经人工确认的问题，会写入报告。"), cards, el("div", { class: "split" }, list, detail));
-    const load = async (keep) => {
-      const rows = await api(projectPath("findings"));
-      cards.replaceWith(cards = findingStats(rows));
+    const detail = detailPane("i-findings", "选择一条发现，查看证据、源码或修改状态。");
+    const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
+
+    root.append(el("div", { class: "workbench" },
+      heading("发现", "项目全部发现记录；仅已确认、已修复、待复测写入最终报告", search),
+      board));
+
+    let rawRows = [];
+    let sevFilter = preset.sevFilter || "";
+    let statusMode = preset.statusMode || "all";
+
+    const applyFilter = (keep) => {
+      const q = search.value.trim().toLowerCase();
+      const visible = rawRows.filter((r) => {
+        if (sevFilter && r.severity !== sevFilter) return false;
+        if (statusMode === "reportable" && !REPORTABLE_FINDING.has(r.status)) return false;
+        if (statusMode === "open" && !OPEN_FINDING.includes(r.status)) return false;
+        if (q) {
+          const hay = [r.title, r.vuln_class, locationBrief(r.location, "")].filter(Boolean).join(" ");
+          if (!matchText(hay, q)) return false;
+        }
+        return true;
+      });
+      const reportableCount = rawRows.filter((r) => REPORTABLE_FINDING.has(r.status)).length;
+      const openCount = rawRows.filter((r) => OPEN_FINDING.includes(r.status)).length;
+
+      strip.replaceWith(strip = el("div", { class: "strip" },
+        el("div", { class: "strip-group" },
+          chipBtn({ text: "全部", count: rawRows.length, active: !sevFilter && statusMode === "all", onclick: () => { sevFilter = ""; statusMode = "all"; applyFilter(); } }),
+          ...SEVERITIES.map((s) => {
+            const n = rawRows.filter((r) => r.severity === s).length;
+            return chipBtn({
+              text: label(s),
+              count: n,
+              tone: n ? s : "gray",
+              active: sevFilter === s,
+              onclick: () => { sevFilter = sevFilter === s ? "" : s; applyFilter(); },
+            });
+          })),
+        el("span", { class: "strip-sep", "aria-hidden": "true" }),
+        el("div", { class: "strip-group" },
+          chipBtn({
+            text: "可出报",
+            count: reportableCount,
+            tone: reportableCount ? "ok" : "gray",
+            active: statusMode === "reportable",
+            onclick: () => { statusMode = statusMode === "reportable" ? "all" : "reportable"; applyFilter(); },
+          }),
+          chipBtn({
+            text: "待处理",
+            count: openCount,
+            tone: openCount ? "violet" : "gray",
+            active: statusMode === "open",
+            onclick: () => { statusMode = statusMode === "open" ? "all" : "open"; applyFilter(); },
+          })),
+        el("span", { class: "strip-right strip-note", text: "可出报含已确认、已修复、待复测；待处理含待分析、待复核、待复测" })));
+
       list.replaceWith(list = table([
-        { label: "标题", cls: "title", cell: (r) => el("span", { class: "clamp", title: r.title, text: r.title }) },
-        { label: "严重程度", cls: "tight", cell: (r) => severityTag(r.severity) },
+        { label: "标题与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
+        { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
         { label: "更新时间", cls: "num hide-sm", cell: (r) => shortTime(r.updated_at) },
-      ], rows, (r) => findingDetail(detailBox(detail), r.id, load)));
+      ], visible, (r) => findingDetail(detailBox(detail), r.id, load), "pane list", "当前筛选条件下没有发现记录。"));
       detail.reset();
-      reselect(list, rows, keep);
+      reselect(list, visible, keep);
     };
+
+    let loadSeq = 0;
+    const load = async (keep) => {
+      const seq = ++loadSeq;
+      const rows = await api(projectPath("findings", pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rawRows = rows;
+      applyFilter(keep);
+    };
+    search.addEventListener("input", () => applyFilter());
     await load();
   },
 
-  async rules(root) {
-    const rows = await api(projectPath("rules"));
+  async rules(root, ctx) {
+    const search = el("input", { type: "search", placeholder: "按目标或类型筛选", "aria-label": "筛选规则" });
+    const rows = await api(projectPath("rules", ctx.pid));
+    if (ctx.isStale()) return;
     const live = rows.filter((r) => r.status === "active");
     const allow = live.filter((r) => r.effect === "allow").length;
     const deny = live.filter((r) => r.effect === "deny").length;
-    root.append(heading("授权范围", "每个主动请求都会先按这些规则判定。此处只读，修改请用命令行 tandemsec rule。"),
-      stats(
-        stat({ tone: allow ? "green" : "gray", iconId: "i-check", title: "生效的允许规则", value: allow, note: "未命中任何规则时一律拒绝" }),
-        stat({ tone: deny ? "red" : "gray", iconId: "i-alert", title: "生效的拒绝规则", value: deny, note: "拒绝优先于允许" }),
-        stat({ tone: "gray", iconId: "i-rules", title: "已停用或归档", value: rows.length - live.length })),
-      table([
+    const inactive = rows.length - live.length;
+
+    let list = el("div", { class: "pane fill" });
+    const board = el("div", { class: "board" },
+      el("div", { class: "strip" },
+        el("div", { class: "strip-group" },
+          chipStatic("允许", allow, allow ? "ok" : "gray"),
+          chipStatic("拒绝", deny, deny ? "bad" : "gray"),
+          chipStatic("已停用/归档", inactive, "gray")),
+        el("span", { class: "strip-right strip-note", text: "默认拒绝 · 拒绝规则优先于允许规则" })),
+      list);
+
+    root.append(el("div", { class: "workbench" },
+      heading("授权范围", "主动发包均先按此处规则判定；此处只读，修改请用命令行 tandemsec rule", search),
+      board));
+
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const visible = q ? rows.filter((r) => matchText(`${r.target} ${r.target_kind} ${r.operations || ""}`, q)) : rows;
+      list.replaceWith(list = table([
         { label: "效果", cls: "tight", cell: (r) => el("span", { class: `tag ${r.effect === "deny" ? "out" : "in"}`, text: label(r.effect) }) },
         { label: "类型", cls: "tight", cell: (r) => label(r.target_kind) },
         { label: "目标", cls: "mono", cell: (r) => r.target },
@@ -593,27 +1631,64 @@ const views = {
         { label: "时间窗口", cls: "num", cell: (r) => r.window_start || r.window_end ? `${time(r.window_start)} – ${time(r.window_end)}` : "不限" },
         { label: "速率", cls: "num", cell: (r) => r.rate_limit_rps ? `${r.rate_limit_rps}/s` : "" },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-      ], rows, null, "pane fill"));
+      ], visible, null, "pane fill", "没有匹配的授权规则。"));
+    };
+    search.addEventListener("input", draw);
+    draw();
   },
 
-  async assets(root) {
-    const rows = await api(projectPath("assets"));
-    root.append(heading("资产", "本项目已知的主机、URL 和代码仓库。"),
-      stats(
-        stat({ tone: "teal", iconId: "i-assets", title: "资产", value: rows.length }),
-        stat({ tone: "violet", iconId: "i-ai", title: "来源", extra: shareBar(rows, "origin", ORIGINS), wide: true })),
-      table([
-      { label: "类型", cls: "tight", cell: (r) => label(r.kind) },
-      { label: "值", cls: "mono", cell: (r) => r.value },
-      { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-      { label: "来源", cls: "tight", cell: (r) => originChip(r.origin, r.origin_detail) },
-    ], rows, null, "pane fill"));
+  async assets(root, ctx) {
+    const search = el("input", { type: "search", placeholder: "按资产值或类型筛选", "aria-label": "筛选资产" });
+    const rows = await api(projectPath("assets", ctx.pid));
+    if (ctx.isStale()) return;
+    let strip = el("div", { class: "strip" });
+    let list = el("div", { class: "pane fill" });
+    const board = el("div", { class: "board" }, strip, list);
+    root.append(el("div", { class: "workbench" },
+      heading("资产", "本项目已知的主机、URL 与代码仓库", search),
+      board));
+
+    let originFilter = "";
+    const draw = () => {
+      const q = search.value.trim().toLowerCase();
+      const visible = rows.filter((r) => {
+        if (originFilter && r.origin !== originFilter) return false;
+        if (q && !matchText(`${r.value} ${label(r.kind)} ${r.origin_detail || ""}`, q)) return false;
+        return true;
+      });
+      strip.replaceWith(strip = el("div", { class: "strip" },
+        el("div", { class: "strip-group" },
+          chipBtn({ text: "全部", count: rows.length, active: !originFilter, onclick: () => { originFilter = ""; draw(); } }),
+          ...ORIGINS.map((o) => {
+            const n = rows.filter((r) => r.origin === o).length;
+            const tone = o === "human" ? "accent" : o === "tool" ? "info" : "violet";
+            return chipBtn({
+              text: label(o),
+              count: n,
+              tone,
+              active: originFilter === o,
+              onclick: () => { originFilter = originFilter === o ? "" : o; draw(); },
+            });
+          })),
+        el("span", { class: "strip-right strip-note", text: `显示 ${visible.length} 个` })));
+
+      list.replaceWith(list = table([
+        { label: "类型", cls: "tight", cell: (r) => label(r.kind) },
+        { label: "值", cls: "mono", cell: (r) => r.value },
+        { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
+        { label: "来源", cls: "tight", cell: (r) => originChip(r.origin, r.origin_detail) },
+      ], visible, null, "pane fill", "没有匹配的资产记录。"));
+    };
+    search.addEventListener("input", draw);
+    draw();
   },
 
-  async audit(root) {
-    const result = await api(projectPath("audit"));
+  async audit(root, ctx) {
+    const result = await api(projectPath("audit", ctx.pid));
+    if (ctx.isStale()) return;
     const block = (tone, iconId, title, text) => el("div", { class: `audit-state ${tone}` },
-      el("span", { class: "stat-icon" }, icon(iconId)), el("div", {}, el("strong", { text: title }), el("span", { class: "muted", text })));
+      el("span", { class: "audit-badge" }, icon(iconId)),
+      el("div", {}, el("strong", { text: title }), el("span", { class: "muted", text })));
     let summary;
     if (result.status === "intact") {
       summary = block("green", "i-check", "日志完整",
@@ -623,159 +1698,97 @@ const views = {
     } else {
       summary = block("red", "i-alert", "日志被截断", `锚点记录 ${result.anchored} 字节，实际 ${result.found} 字节`);
     }
-    root.append(heading("审计日志", "每次状态变更、审批和外发都会写入带哈希链校验的日志。"),
-      el("div", { class: "pane panel" }, summary,
-        el("p", { class: "muted" }, "命令行中运行 ", el("code", { text: "tandemsec audit -p <project>" }), " 可做同样的校验。")));
+    const p = state.projects.find((x) => x.id === state.pid);
+    const cliCmd = `tandemsec audit -p ${p ? p.name : "<project>"}`;
+    root.append(el("div", { class: "workbench" },
+      heading("审计日志", "状态变更、审批与外发均写入带哈希链校验的日志"),
+      el("div", { class: "board" },
+        el("div", { class: "pane fill" },
+          el("div", { class: "panel" },
+            el("div", { class: "audit-card" }, summary),
+            el("p", { class: "muted", text: "可在命令行运行以下命令做同等校验：" }),
+            el("div", { class: "cmd-row" }, el("code", { text: cliCmd }), copyButton(cliCmd)))))));
   },
 };
 
-async function exchangeDetail(box, id, reload) {
-  box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
-  try {
-    const e = await api(projectPath(`exchanges/${encodeURIComponent(id)}`));
-    const replay = el("button", { type: "button", class: "primary", text: "重放" });
-    replay.addEventListener("click", async () => {
-      replay.disabled = true;
-      try {
-        const r = await api(projectPath(`exchanges/${encodeURIComponent(id)}/replay`), {});
-        // The user may have moved to another view while the request was in flight.
-        if (!replay.isConnected) return;
-        show(r.error ? `重放失败：${r.error}` : `已重放，状态码 ${r.status}。`, Boolean(r.error));
-        await reload(r.exchange_id);
-      } catch (err) {
-        if (replay.isConnected) show(err.message, true);
-      } finally {
-        replay.disabled = false;
-      }
-    });
-    box.replaceChildren(
-      el("div", { class: "detail-head" },
-        el("div", { class: "address" }, methodText(e.method), el("span", { class: "address-url", text: e.url }), replay),
-        el("div", { class: "chips" }, e.error ? el("span", { class: "tag warn", text: "出错" }) : statusCode(e.status),
-          e.duration_ms === null ? null : el("span", { class: "fact", text: `${e.duration_ms} ms` }),
-          scopeTag(e.in_scope), el("span", { class: "muted hint", text: "仅在授权范围允许时才会重新发送。" }))),
-      kv([
-        ["错误", e.error],
-        ["开始时间", time(e.started_at)],
-        ["来源", el("span", { class: "chips" }, originChip(e.origin, e.origin_detail), el("span", { class: "muted", text: label(e.source) }))],
-      ]),
-      ...tabs([
-        ["请求", () => [el("h2", { text: "请求头" }), headersBlock(e.request_headers),
-          el("h2", { text: "请求正文" }), bodyBlock(e.request_body)]],
-        ["响应", () => [el("h2", { text: "响应头" }), headersBlock(e.response_headers),
-          el("h2", { text: "响应正文" }), bodyBlock(e.response_body)]],
-      ]));
-  } catch (err) {
-    box.replaceChildren(el("p", { class: "muted", text: err.message }));
-  }
-}
+// =========================================================================
+// Sidebar Counters + Bottom IDE Status Bar Sync
+// =========================================================================
 
-function locationPairs(l) {
-  if (!l) return [];
-  if (l.kind === "code") {
-    const line = l.start_line ? `:${l.start_line}` : "";
-    return [["文件", `${l.file_path}${line}`], ["代码仓库", l.repository_id]];
-  }
-  return [["URL", l.url], ["方法", l.method], ["参数", l.parameter]];
-}
-
-// Source lines of a code location, read from the local snapshot by the server.
-function sourceBlock(source) {
-  if (!source) return [];
-  if (source.error) return [el("h2", { text: "源码" }), el("p", { class: "muted", text: `无法读取源码：${source.error}` })];
-  const head = `${source.file_path}:${source.start_line}-${source.end_line}`
-    + (source.symbol ? ` (${source.symbol})` : "") + (source.truncated ? " [truncated]" : "");
-  const lines = source.text.split("\n").map((t, i) => `${String(source.start_line + i).padStart(4)} | ${t}`);
-  return [el("h2", { text: "源码" }), el("p", { class: "mono", text: head }), el("pre", { text: lines.join("\n") })];
-}
-
-function observationDetail(box, o, reload) {
-  const chips = el("div", { class: "chips" }, severityTag(o.severity), statusTag(o.status));
-  if (o.status === "new") {
-    const dismiss = el("button", { type: "button", text: "忽略" });
-    dismiss.addEventListener("click", async () => {
-      const answer = await ask({ title: "忽略观察结果", text: o.title });
-      if (!answer) return;
-      try {
-        await api(projectPath(`observations/${encodeURIComponent(o.id)}/dismiss`), { reason: answer.reason });
-        show("已忽略。");
-        await reload();
-        refreshCounts();
-      } catch (e) { show(e.message, true); }
-    });
-    chips.append(dismiss);
-  }
-  box.replaceChildren(el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: o.title }), chips), kv([
-    ["漏洞类型", o.vuln_class],
-    ["可信度", label(o.confidence)],
-    ["来源", originChip(o.origin, o.origin_detail)],
-    ...locationPairs(o.location),
-    ["创建时间", time(o.created_at)],
-  ]), ...(o.detail ? [el("h2", { text: "详情" }), el("pre", { class: "prose", text: o.detail })] : []));
-  if (o.location && o.location.kind === "code") {
-    // Another row may be selected before the source arrives; drop stale replies.
-    const shown = box.firstChild;
-    const append = (source) => { if (box.firstChild === shown) box.append(...sourceBlock(source)); };
-    api(projectPath(`observations/${encodeURIComponent(o.id)}`))
-      .then((full) => append(full.source))
-      .catch((err) => append({ error: err.message }));
-  }
-}
-
-async function findingDetail(box, id, reload) {
-  box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
-  try {
-    const f = await api(projectPath(`findings/${encodeURIComponent(id)}`));
-    const change = el("button", { type: "button", class: "primary", text: "修改状态" });
-    change.addEventListener("click", async () => {
-      const answer = await ask({ title: "修改发现状态", text: f.title, choices: FINDING_STATUSES, initial: f.status });
-      if (!answer) return;
-      try {
-        await api(projectPath(`findings/${encodeURIComponent(id)}/status`), { status: answer.choice, reason: answer.reason });
-        show(`状态已改为「${label(answer.choice)}」。`);
-        await reload(id);
-      } catch (e) { show(e.message, true); }
-    });
-    box.replaceChildren(
-      el("div", { class: "detail-head" }, el("div", { class: "detail-title", text: f.title }),
-        el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), change)),
-      kv([
-        ["漏洞类型", f.vuln_class],
-        ["来源", originChip(f.origin, f.origin_detail)],
-        ...locationPairs(f.location),
-        ["更新时间", time(f.updated_at)],
-      ]),
-      ...sourceBlock(f.source),
-      ...(f.description ? [el("h2", { text: "问题描述" }), el("pre", { class: "prose", text: f.description })] : []),
-      ...(f.remediation ? [el("h2", { text: "修复建议" }), el("pre", { class: "prose", text: f.remediation })] : []),
-      el("h2", { text: `证据（${f.evidence.length}）` }),
-      f.evidence.length === 0 ? el("p", { class: "muted", text: "暂无证据。" })
-        : el("ul", { class: "evidence" }, f.evidence.map((ev) => el("li", {}, `${label(ev.kind)}：${ev.caption || ev.http_exchange_id || ev.id}`))));
-  } catch (err) {
-    box.replaceChildren(el("p", { class: "muted", text: err.message }));
-  }
-}
-
-// Sidebar counters. Failures only blank the number; the views report errors.
 async function refreshCounts() {
+  const seq = ++state.countsSeq;
   const pid = state.pid;
+  const isStale = () => state.pid !== pid || state.countsSeq !== seq;
   const set = (name, text) => {
     const node = document.querySelector(`[data-count="${name}"]`);
-    if (node && state.pid === pid) node.textContent = text;
+    if (node && !isStale()) node.textContent = text;
   };
   for (const node of document.querySelectorAll("[data-count]")) node.textContent = "";
-  if (!pid) return;
-  const jobs = [
-    ["traffic", "exchanges", (rows) => rows.length >= 500 ? "500+" : String(rows.length)],
-    ["observations", "observations", (rows) => String(rows.length)],
-    ["findings", "findings", (rows) => String(rows.length)],
-    ["rules", "rules", (rows) => String(rows.length)],
-    ["assets", "assets", (rows) => String(rows.length)],
-  ];
-  await Promise.all(jobs.map(([name, path, fmt]) => api(projectPath(path)).then((rows) => set(name, fmt(rows))).catch(() => set(name, ""))));
+
+  const policyEl = document.getElementById("sb-policy");
+  const origEl = document.getElementById("sb-origins");
+  const auditEl = document.getElementById("sb-audit");
+
+  if (!pid) {
+    setStatusBarItem(policyEl, "muted", "策略: 默认拒绝");
+    setStatusBarItem(origEl, "muted", "人工 ", el("b", { text: "—" }), " · 工具 ", el("b", { text: "—" }), " · AI ", el("b", { text: "—" }));
+    setStatusBarItem(auditEl, "muted", "审计链 ", el("b", { text: "—" }));
+    return;
+  }
+
+  // Clear previous project/success status immediately before awaiting network responses.
+  setStatusBarItem(policyEl, "muted", "策略: 默认拒绝 (", el("b", { text: "读取中…" }), ")");
+  setStatusBarItem(origEl, "muted", "人工 ", el("b", { text: "—" }), " · 工具 ", el("b", { text: "—" }), " · AI ", el("b", { text: "—" }));
+  setStatusBarItem(auditEl, "muted", "审计链 ", el("b", { text: "校验中…" }));
+
+  const [exchanges, observations, findings, rules, assets, audit] = await Promise.all([
+    api(projectPath("exchanges", pid)).catch(() => null),
+    api(projectPath("observations", pid)).catch(() => null),
+    api(projectPath("findings", pid)).catch(() => null),
+    api(projectPath("rules", pid)).catch(() => null),
+    api(projectPath("assets", pid)).catch(() => null),
+    api(projectPath("audit", pid)).catch(() => null),
+  ]);
+  if (isStale()) return;
+
+  if (exchanges) set("traffic", exchanges.length >= 500 ? "500+" : String(exchanges.length));
+  if (observations) set("observations", String(observations.length));
+  if (findings) set("findings", String(findings.length));
+  if (rules) set("rules", String(rules.length));
+  if (assets) set("assets", String(assets.length));
+
+  if (rules) {
+    const live = rules.filter((r) => r.status === "active");
+    const allow = live.filter((r) => r.effect === "allow").length;
+    const deny = live.filter((r) => r.effect === "deny").length;
+    setStatusBarItem(policyEl, "ok", "策略: 默认拒绝 (", el("b", { text: `ALLOW ${allow}` }), " / ", el("b", { text: `DENY ${deny}` }), ")");
+  } else {
+    setStatusBarItem(policyEl, "warn", "策略: 默认拒绝 (", el("b", { text: "读取失败" }), ")");
+  }
+
+  if (exchanges && observations) {
+    const all = [...exchanges, ...observations];
+    const h = all.filter((r) => r.origin === "human").length;
+    const t = all.filter((r) => r.origin === "tool").length;
+    const a = all.filter((r) => r.origin === "ai").length;
+    setStatusBarItem(origEl, "ok", "人工 ", el("b", { text: String(h) }), " · 工具 ", el("b", { text: String(t) }), " · AI ", el("b", { text: String(a) }));
+  } else {
+    setStatusBarItem(origEl, "warn", "来源 ", el("b", { text: "读取失败" }));
+  }
+
+  if (!audit) {
+    setStatusBarItem(auditEl, "warn", "审计链 ", el("b", { text: "校验失败" }));
+  } else if (audit.status === "intact") {
+    setStatusBarItem(auditEl, "ok", "审计链 ", el("b", { text: `INTACT (${audit.entries})` }));
+  } else {
+    setStatusBarItem(auditEl, "warn", "审计链 ", el("b", { text: "异常" }));
+  }
 }
 
 async function render() {
+  const seq = ++state.renderSeq;
+  const pid = state.pid;
+  const ctx = { pid, isStale: () => state.pid !== pid || state.renderSeq !== seq };
   const root = document.getElementById("view");
   for (const link of document.querySelectorAll(".side a")) {
     if (link.dataset.view === state.view) link.setAttribute("aria-current", "page");
@@ -783,30 +1796,32 @@ async function render() {
   }
   root.replaceChildren();
   show("");
-  if (!state.pid) {
-    root.append(el("div", { class: "empty", text: "还没有项目，请先用 `tandemsec project new` 创建。" }));
+  if (!pid) {
+    root.append(el("div", { class: "empty", text: "还没有项目，请先用 tandemsec project new 创建。" }));
     return;
   }
   try {
-    await views[state.view](root);
+    await views[state.view](root, ctx);
   } catch (e) {
-    show(e.message, true);
+    if (!ctx.isStale()) show(e.message, true);
   }
 }
 
 function updateMeta() {
   const p = state.projects.find((x) => x.id === state.pid);
-  const row = (name, value) => [el("span", { text: name }), el("b", { text: value })];
-  // An active project is the normal case, so its status only shows up when it is not.
   document.getElementById("project-meta").replaceChildren(...(p
-    ? [...row("场景", label(p.scenario)), ...row("外发", label(p.outbound_level)),
-      p.status === "active" ? null : el("em", { text: `${label(p.status)} · 只读` })]
+    ? [
+        el("span", { class: "meta-pill" }, "场景 ", el("b", { text: label(p.scenario) })),
+        el("span", { class: "meta-pill" }, "外发 ", el("b", { text: label(p.outbound_level) })),
+        p.status === "active" ? null : el("span", { class: "meta-pill warn", text: `${label(p.status)} · 只读` }),
+      ]
     : []).filter(Boolean));
+  const outEl = document.getElementById("sb-outbound");
+  if (outEl) {
+    outEl.replaceChildren("外发: ", el("b", { text: p ? label(p.outbound_level) : "—" }));
+  }
 }
 
-const THEME_KEY = "tandemsec-theme";
-
-// Light is the default; the choice is remembered per browser profile.
 function applyTheme(theme) {
   const dark = theme === "dark";
   document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -824,12 +1839,34 @@ function setupTheme() {
   document.getElementById("theme").addEventListener("click", () => {
     const next = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
     applyTheme(next);
-    try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* storage disabled: keep for this page only */ }
+    try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* storage disabled */ }
+  });
+}
+
+function applySide(collapsed) {
+  document.documentElement.dataset.side = collapsed ? "collapsed" : "expanded";
+  const btn = document.getElementById("side-toggle");
+  if (!btn) return;
+  btn.setAttribute("aria-expanded", String(!collapsed));
+  btn.setAttribute("aria-label", collapsed ? "展开侧边栏" : "折叠侧边栏");
+}
+
+function setupSidebar() {
+  let saved = null;
+  try { saved = localStorage.getItem(SIDE_KEY); } catch (_) { saved = null; }
+  applySide(saved === "collapsed");
+  const btn = document.getElementById("side-toggle");
+  if (!btn) return;
+  btn.addEventListener("click", () => {
+    const next = document.documentElement.dataset.side !== "collapsed";
+    applySide(next);
+    try { localStorage.setItem(SIDE_KEY, next ? "collapsed" : "expanded"); } catch (_) { /* ignore */ }
   });
 }
 
 async function start() {
   setupTheme();
+  setupSidebar();
   const pick = document.getElementById("project");
   try {
     state.projects = await api("/api/projects");
@@ -842,7 +1879,7 @@ async function start() {
   pick.addEventListener("change", () => { state.pid = pick.value; updateMeta(); render(); refreshCounts(); });
   const fromHash = () => {
     const name = location.hash.slice(1);
-    state.view = Object.hasOwn(views, name) ? name : "traffic";
+    state.view = Object.hasOwn(views, name) ? name : "overview";
     render();
   };
   window.addEventListener("hashchange", fromHash);

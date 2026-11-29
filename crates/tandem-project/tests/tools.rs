@@ -33,7 +33,7 @@ const AFROG: &str = r#"[{"isvul":true,"target":"https://shop.example.com:8443","
 
 const NMAP: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE nmaprun>
-<?xml-stylesheet href="file:///E:/CTF/Nmap/nmap.xsl" type="text/xsl"?>
+<?xml-stylesheet href="nmap.xsl" type="text/xsl"?>
 <!-- Nmap 7.95 scan initiated as: nmap -sT -sV -Pn -oX out.xml shop.example.com 203.0.113.11 -->
 <nmaprun scanner="nmap" args="nmap -sT -sV -Pn -oX out.xml shop.example.com 203.0.113.11" start="1795687565" startstr="Thu Nov 26 18:06:05 2026" version="7.95" xmloutputversion="1.05">
 <scaninfo type="connect" protocol="tcp" numservices="1000" services="1-1000"/>

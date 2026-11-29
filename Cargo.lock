@@ -4981,7 +4981,7 @@ checksum = "7b2093cf4c8eb1e67749a6762251bc9cd836b6fc171623bd0a9d324d37af2417"
 
 [[package]]
 name = "tandem-agent"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
  "tandem-project",
@@ -4989,7 +4989,7 @@ dependencies = [
 
 [[package]]
 name = "tandem-docx"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "quick-xml",
  "serde_json",
@@ -4999,7 +4999,7 @@ dependencies = [
 
 [[package]]
 name = "tandem-model"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -5017,7 +5017,7 @@ dependencies = [
 
 [[package]]
 name = "tandem-project"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "quick-xml",
@@ -5038,7 +5038,7 @@ dependencies = [
 
 [[package]]
 name = "tandem-proxy"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "http-body",
@@ -5058,7 +5058,7 @@ dependencies = [
 
 [[package]]
 name = "tandem-report"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64 0.22.1",
  "serde_json",
@@ -5070,7 +5070,7 @@ dependencies = [
 
 [[package]]
 name = "tandemsec"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "bytes",
  "clap",
@@ -5094,7 +5094,7 @@ dependencies = [
 
 [[package]]
 name = "tandemsec-desktop"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "tandem-project",
  "tandemsec",

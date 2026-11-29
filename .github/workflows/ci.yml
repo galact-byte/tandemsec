@@ -31,6 +31,11 @@ jobs:
       - uses: actions/checkout@v4
       # rust-toolchain.toml pins the channel and components; rustup installs them on first use.
       - run: cargo fmt --all --check
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node --check crates/tandemsec/web/app.js
+      - run: node --test crates/tandemsec/web/app.test.mjs
 
   test:
     name: test (${{ matrix.os }})
