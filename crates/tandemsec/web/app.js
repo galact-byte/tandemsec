@@ -23,6 +23,14 @@ const LABELS = {
   http_exchange: "HTTP 流量", screenshot: "截图", code_snippet: "代码片段", tool_output: "工具输出", file: "文件",
   pentest: "渗透测试", src: "SRC", whitebox: "白盒审计", research: "研究",
   strict: "严格", controlled: "受控", open: "开放",
+  manual: "人工模式", copilot: "Copilot 协同", autonomous: "自主模式",
+  local: "本地", external: "远端",
+  openai: "OpenAI 兼容", anthropic: "Anthropic", ollama: "Ollama",
+  pending: "待审批", approved: "已批准", rejected: "已驳回", executed: "已执行", sent: "已发送", failed: "已失败",
+  running: "运行中", paused: "已暂停", stopped: "已停止", completed: "已完成",
+  succeeded: "已完成", cancelled: "已取消", timed_out: "已超时",
+  allowed: "允许", needs_approval: "需人工批准", denied: "已拒绝",
+  policy: "策略", human_approved: "人工批准",
 };
 
 const ORIGINS = ["human", "tool", "ai"];
@@ -37,14 +45,41 @@ const PORT_TOOLS = new Set(["nmap", "naabu", "masscan"]);
 const SPLIT_KEY = "tandemsec-split";
 const THEME_KEY = "tandemsec-theme";
 const SIDE_KEY = "tandemsec-side";
+const LAST_PROJECT_KEY = "tandemsec-last-project";
+const RECENT_PROJECTS_KEY = "tandemsec-recent-projects";
 const SVG_NS = "http://www.w3.org/2000/svg";
+
+const SCENARIOS = [
+  { value: "pentest", outbound: "controlled", desc: "常规黑盒或灰盒测试，外发经脱敏与人工放行" },
+  { value: "src", outbound: "controlled", desc: "漏洞赏金项目，聚焦高价值线索与复现证据" },
+  { value: "whitebox", outbound: "strict", desc: "源码审计优先，默认严格限制数据离开本机" },
+  { value: "research", outbound: "open", desc: "本地靶场与安全研究，默认开放外发限制" },
+];
 
 function label(value) {
   if (value === null || value === undefined) return "";
   return LABELS[value] || String(value).replaceAll("_", " ");
 }
 
-const state = { projects: [], pid: null, view: "overview", pending: null, renderSeq: 0, countsSeq: 0 };
+const state = {
+  projects: [],
+  pid: null,
+  view: "overview",
+  pending: null,
+  renderSeq: 0,
+  countsSeq: 0,
+  viewCleanup: null,
+  recent: {},
+  switcherOpen: false,
+  ignoreHash: null,
+};
+
+function setHashSilent(viewName) {
+  const target = `#${viewName}`;
+  if (location.hash === target) return;
+  state.ignoreHash = target;
+  location.hash = target;
+}
 
 function go(viewName, preset = null) {
   state.pending = preset;
@@ -96,7 +131,24 @@ function show(message, isError) {
   box.classList.toggle("error", Boolean(isError));
 }
 
-async function api(path, body) {
+function fetchWithSignal(path, init) {
+  const signal = init && init.signal;
+  if (!signal) return fetch(path, init);
+  if (signal.aborted) {
+    return Promise.reject(Object.assign(new Error("请求已取消"), { name: "AbortError" }));
+  }
+  const req = fetch(path, init);
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(Object.assign(new Error("请求已取消"), { name: "AbortError" }));
+    signal.addEventListener("abort", onAbort, { once: true });
+    req.then(
+      (v) => { signal.removeEventListener("abort", onAbort); resolve(v); },
+      (e) => { signal.removeEventListener("abort", onAbort); reject(e); },
+    );
+  });
+}
+
+async function api(path, body, opts = {}) {
   const init = body === undefined
     ? { credentials: "same-origin" }
     : {
@@ -105,7 +157,8 @@ async function api(path, body) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(body),
       };
-  const response = await fetch(path, init);
+  if (opts && opts.signal) init.signal = opts.signal;
+  const response = await fetchWithSignal(path, init);
   let data = null;
   try { data = await response.json(); } catch (_) { data = null; }
   if (!response.ok) {
@@ -115,6 +168,77 @@ async function api(path, body) {
     throw error;
   }
   return data;
+}
+
+async function apiBlob(path, body) {
+  const init = body === undefined
+    ? { credentials: "same-origin" }
+    : {
+        method: "POST",
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(body),
+      };
+  const response = await fetch(path, init);
+  if (!response.ok) {
+    let data = null;
+    try { data = await response.json(); } catch (_) { data = null; }
+    throw new Error(data && data.error ? data.error : `HTTP ${response.status}`);
+  }
+  return response.blob();
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = el("a", { href: url, download: filename });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadBase64(b64, mime, filename) {
+  const raw = atob(b64);
+  const bytes = new Uint8Array(raw.length);
+  for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i);
+  downloadBlob(new Blob([bytes], { type: mime }), filename);
+}
+
+async function fileToBase64(file) {
+  const buf = await file.arrayBuffer();
+  const bytes = new Uint8Array(buf);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
+}
+
+function filePicker({ accept, buttonText = "选择文件", emptyText = "未选择任何文件" } = {}) {
+  const input = el("input", { type: "file", class: "visually-hidden", accept: accept || null });
+  const nameEl = el("span", { class: "file-picker-name", text: emptyText });
+  const wrap = el("label", { class: "file-picker" },
+    input,
+    el("span", { class: "file-picker-btn", text: buttonText }),
+    nameEl);
+  input.addEventListener("change", () => {
+    const file = input.files && input.files[0];
+    if (file) {
+      wrap.classList.add("has-file");
+      nameEl.textContent = `${file.name} (${formatBytes(file.size)})`;
+      nameEl.title = file.name;
+    } else {
+      wrap.classList.remove("has-file");
+      nameEl.textContent = emptyText;
+      nameEl.removeAttribute("title");
+    }
+  });
+  return {
+    node: wrap,
+    input,
+    file: () => (input.files && input.files[0]) || null,
+  };
 }
 
 function projectPath(rest, pid = state.pid) {
@@ -513,23 +637,602 @@ function ask({ title, text, choices, initial }) {
   });
 }
 
-function formDialog({ title, text, fields, okText, wide }) {
+function formatUsd(display) {
+  if (display === null || display === undefined || display === "") return "$0.00";
+  const text = String(display).trim();
+  if (!text) return "$0.00";
+  return text.startsWith("$") ? text : `$${text}`;
+}
+
+function shellQuote(value) {
+  const s = String(value ?? "");
+  if (!s) return '""';
+  if (/^[A-Za-z0-9._/@:+-]+$/.test(s)) return s;
+  return `"${s.replaceAll("\\", "\\\\").replaceAll('"', '\\"')}"`;
+}
+
+function formDialog({ title, text, fields, okText, wide, onSubmit, closeOnly = false }) {
   const dialog = el("dialog", { class: wide ? "wide" : null });
-  const ok = el("button", { type: "submit", class: "primary", text: okText });
+  const errorBox = el("div", { class: "dlg-error", role: "alert" });
+  const ok = closeOnly ? null : el("button", { type: "submit", class: "primary", text: okText });
+  let busy = false;
+  const closeDialog = () => { if (!busy) dialog.close(); };
+  const cancel = el("button", {
+    type: "button",
+    class: closeOnly ? "primary" : "secondary",
+    text: closeOnly ? (okText || "关闭") : "取消",
+    onclick: closeDialog,
+  });
   const form = el("form", { method: "dialog" },
     el("h2", { text: title }),
     text ? el("p", { class: "muted", text }) : null,
     fields,
-    el("div", { class: "actions" },
-      el("button", { type: "button", class: "secondary", text: "取消", onclick: () => dialog.close() }),
-      ok));
+    errorBox,
+    el("div", { class: "actions" }, cancel, ok));
   dialog.append(form);
   document.body.append(dialog);
   return new Promise((resolve) => {
-    form.addEventListener("submit", (e) => { e.preventDefault(); resolve(true); dialog.close(); });
-    dialog.addEventListener("close", () => { dialog.remove(); resolve(false); });
+    let settled = false;
+    const finish = (value) => {
+      if (settled) return;
+      settled = true;
+      resolve(value);
+    };
+    const setBusy = (next) => {
+      busy = next;
+      if (ok) {
+        ok.disabled = next;
+        ok.textContent = next ? "提交中…" : okText;
+      }
+      cancel.disabled = next;
+    };
+    const setError = (msg) => {
+      errorBox.textContent = msg || "";
+    };
+    form.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      if (closeOnly) {
+        closeDialog();
+        return;
+      }
+      if (busy) return;
+      if (!onSubmit) {
+        finish(true);
+        dialog.close();
+        return;
+      }
+      setBusy(true);
+      setError("");
+      try {
+        const result = await onSubmit({ setError, dialog });
+        if (result === false) {
+          setBusy(false);
+          return;
+        }
+        busy = false;
+        finish(result === undefined ? true : result);
+        dialog.close();
+      } catch (err) {
+        setError(err && err.message ? err.message : String(err));
+        setBusy(false);
+      }
+    });
+    dialog.addEventListener("cancel", (e) => {
+      if (busy) e.preventDefault();
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      finish(false);
+    });
     dialog.showModal();
   });
+}
+
+function shortId(id) {
+  const raw = String(id || "");
+  return raw.length > 8 ? raw.slice(-8) : raw;
+}
+
+function loadRecentProjects() {
+  try {
+    const raw = localStorage.getItem(RECENT_PROJECTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const out = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "number" && Number.isFinite(v)) out[k] = v;
+    }
+    return out;
+  } catch (_) {
+    return {};
+  }
+}
+
+function saveRecentProjects() {
+  try {
+    localStorage.setItem(RECENT_PROJECTS_KEY, JSON.stringify(state.recent));
+  } catch (_) { /* storage disabled */ }
+}
+
+function loadLastProject() {
+  try { return localStorage.getItem(LAST_PROJECT_KEY); } catch (_) { return null; }
+}
+
+function saveLastProject(pid) {
+  try {
+    if (pid) localStorage.setItem(LAST_PROJECT_KEY, pid);
+    else localStorage.removeItem(LAST_PROJECT_KEY);
+  } catch (_) { /* storage disabled */ }
+}
+
+function recordProjectVisit(pid) {
+  if (!pid) return;
+  state.recent[pid] = Date.now();
+  saveRecentProjects();
+  saveLastProject(pid);
+}
+
+function projectActivityTime(p) {
+  return Math.max(
+    Number(state.recent[p.id]) || 0,
+    Number(p.updated_at) || 0,
+    Number(p.created_at) || 0,
+  );
+}
+
+function sortProjects(list, mode = "recent") {
+  const items = [...list];
+  if (mode === "name") {
+    return items.sort((a, b) => String(a.name || "").localeCompare(String(b.name || ""), "zh-CN")
+      || (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
+  }
+  if (mode === "created") {
+    return items.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0)
+      || String(a.name || "").localeCompare(String(b.name || ""), "zh-CN"));
+  }
+  if (mode === "updated") {
+    return items.sort((a, b) => (Number(b.updated_at) || Number(b.created_at) || 0) - (Number(a.updated_at) || Number(a.created_at) || 0)
+      || String(a.name || "").localeCompare(String(b.name || ""), "zh-CN"));
+  }
+  return items.sort((a, b) => {
+    const ra = Number(state.recent[a.id]) || 0;
+    const rb = Number(state.recent[b.id]) || 0;
+    if (ra !== rb) return rb - ra;
+    const activeA = a.status === "active" ? 0 : 1;
+    const activeB = b.status === "active" ? 0 : 1;
+    if (activeA !== activeB) return activeA - activeB;
+    const ta = projectActivityTime(a);
+    const tb = projectActivityTime(b);
+    if (ta !== tb) return tb - ta;
+    return String(a.name || "").localeCompare(String(b.name || ""), "zh-CN");
+  });
+}
+
+function chooseInitialProject(projects) {
+  if (!projects.length) return null;
+  const last = loadLastProject();
+  if (last && projects.some((p) => p.id === last)) return last;
+  return sortProjects(projects, "recent")[0].id;
+}
+
+function matchesProjectQuery(p, query) {
+  if (!query) return true;
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return String(p.name || "").toLowerCase().includes(q)
+    || String(p.id || "").toLowerCase().includes(q)
+    || String(p.scenario || "").toLowerCase().includes(q)
+    || label(p.scenario).toLowerCase().includes(q)
+    || label(p.outbound_level).toLowerCase().includes(q);
+}
+
+function projectDotClass(p) {
+  if (!p) return "proj-dot";
+  return p.status === "active" ? "proj-dot is-active" : "proj-dot is-archived";
+}
+
+function updateProjectCountBadge() {
+  const node = document.querySelector('[data-count="projects"]');
+  if (node) node.textContent = state.projects.length ? String(state.projects.length) : "";
+}
+
+function updateProjectPicker() {
+  updateProjectCountBadge();
+  const trigger = document.getElementById("project-trigger");
+  const dot = document.getElementById("project-dot");
+  const nameEl = document.getElementById("project-trigger-name");
+  const newBtn = document.getElementById("new-project");
+  const current = state.projects.find((p) => p.id === state.pid) || null;
+  if (trigger && nameEl) {
+    if (current) {
+      trigger.classList.remove("is-empty");
+      trigger.title = `${current.name}（${label(current.scenario)} · ${label(current.status)}）`;
+      nameEl.textContent = current.name;
+    } else {
+      trigger.classList.add("is-empty");
+      trigger.title = "选择或新建项目";
+      nameEl.textContent = state.projects.length ? "选择项目" : "暂无项目";
+    }
+  }
+  if (dot) dot.className = projectDotClass(current);
+  if (newBtn) {
+    const isEmpty = state.projects.length === 0;
+    newBtn.classList.toggle("primary", isEmpty);
+    newBtn.classList.toggle("secondary", !isEmpty);
+  }
+  if (state.switcherOpen) renderProjectMenu();
+}
+
+function closeProjectMenu({ restoreFocus = false } = {}) {
+  const menu = document.getElementById("project-menu");
+  const trigger = document.getElementById("project-trigger");
+  state.switcherOpen = false;
+  if (menu) menu.hidden = true;
+  if (trigger) {
+    trigger.setAttribute("aria-expanded", "false");
+    if (restoreFocus) trigger.focus();
+  }
+}
+
+function selectProject(pid, { targetView = null } = {}) {
+  if (!state.projects.some((p) => p.id === pid)) return;
+  closeProjectMenu();
+  const changed = state.pid !== pid;
+  state.pid = pid;
+  recordProjectVisit(pid);
+  updateProjectPicker();
+  updateMeta();
+  if (targetView) {
+    state.pending = null;
+    state.view = targetView;
+    setHashSilent(targetView);
+  }
+  render();
+  if (changed) refreshCounts();
+}
+
+let projectMenuFilter = { q: "", status: "all" };
+
+function renderProjectMenu() {
+  const menu = document.getElementById("project-menu");
+  if (!menu) return;
+  const hasArchived = state.projects.some((p) => p.status !== "active");
+  if (!hasArchived && projectMenuFilter.status !== "all") projectMenuFilter.status = "all";
+
+  const search = el("input", {
+    type: "search",
+    class: "pm-search",
+    placeholder: "搜索历史项目名称、场景或 ID…",
+    "aria-label": "搜索历史项目",
+  });
+  search.value = projectMenuFilter.q;
+
+  const listBox = el("div", { class: "pm-list" });
+  const countEl = el("span", { class: "pm-count" });
+
+  const drawList = () => {
+    const filtered = sortProjects(state.projects, "recent").filter((p) => {
+      if (projectMenuFilter.status === "active" && p.status !== "active") return false;
+      if (projectMenuFilter.status === "archived" && p.status === "active") return false;
+      return matchesProjectQuery(p, projectMenuFilter.q);
+    });
+    countEl.textContent = `${filtered.length} / ${state.projects.length}`;
+    if (!state.projects.length) {
+      listBox.replaceChildren(el("div", { class: "pm-empty", text: "还没有历史项目，点击下方「新建项目」开始。" }));
+      return;
+    }
+    if (!filtered.length) {
+      listBox.replaceChildren(el("div", { class: "pm-empty", text: "没有匹配的历史项目。" }));
+      return;
+    }
+
+    const recentIds = new Set(Object.keys(state.recent));
+    const recentItems = filtered.filter((p) => p.id === state.pid || recentIds.has(p.id));
+    const otherItems = filtered.filter((p) => !recentItems.includes(p));
+    const showGroups = !projectMenuFilter.q.trim() && recentItems.length > 0 && otherItems.length > 0;
+
+    const makeRow = (p) => {
+      const isCurrent = p.id === state.pid;
+      const isArchived = p.status !== "active";
+      const when = p.updated_at || p.created_at;
+      const metaParts = [label(p.scenario), `外发 ${label(p.outbound_level)}`];
+      if (when) {
+        const d = new Date(when);
+        if (!Number.isNaN(d.getTime())) {
+          metaParts.push(`${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`);
+        }
+      }
+      metaParts.push(`#${shortId(p.id)}`);
+      const btn = el("button", {
+        type: "button",
+        class: `pm-item${isArchived ? " is-archived" : ""}`,
+        "aria-current": isCurrent ? "true" : null,
+        "data-project-id": p.id,
+        title: `${p.name} (${p.id})`,
+        onclick: () => {
+          const target = state.view === "projects" ? "overview" : null;
+          selectProject(p.id, { targetView: target });
+        },
+      },
+      el("div", { class: "pm-item-top" },
+        el("span", { class: projectDotClass(p), "aria-hidden": "true" }),
+        el("span", { class: "pm-item-name", text: p.name }),
+        isArchived ? el("span", { class: "tag warn", text: "已归档" }) : null,
+        isCurrent ? el("span", { class: "pm-tick", "aria-hidden": "true" }, icon("i-tick")) : null),
+      el("div", { class: "pm-item-sub", text: metaParts.join(" · ") }));
+      return btn;
+    };
+
+    const nodes = [];
+    if (showGroups) {
+      nodes.push(el("div", { class: "pm-group-label", text: "最近打开" }));
+      nodes.push(...recentItems.map(makeRow));
+      nodes.push(el("div", { class: "pm-group-label", text: "历史项目" }));
+      nodes.push(...otherItems.map(makeRow));
+    } else {
+      nodes.push(...filtered.map(makeRow));
+    }
+    listBox.replaceChildren(...nodes);
+  };
+
+  search.addEventListener("input", () => {
+    projectMenuFilter.q = search.value;
+    drawList();
+  });
+
+  const headChildren = [search];
+  if (hasArchived) {
+    const seg = el("div", { class: "seg", role: "group", "aria-label": "按状态筛选项目" });
+    const drawSeg = () => {
+      seg.replaceChildren(...[
+        ["all", "全部"],
+        ["active", "生效"],
+        ["archived", "已归档"],
+      ].map(([key, caption]) => el("button", {
+        type: "button",
+        class: projectMenuFilter.status === key ? "on" : null,
+        "aria-pressed": String(projectMenuFilter.status === key),
+        text: caption,
+        onclick: () => {
+          projectMenuFilter.status = key;
+          drawSeg();
+          drawList();
+        },
+      })));
+    };
+    drawSeg();
+    headChildren.push(el("div", { class: "pm-filters" }, seg, countEl));
+  }
+
+  const allBtn = el("button", {
+    type: "button",
+    class: "subtle sm",
+    text: `全部项目 (${state.projects.length})`,
+    onclick: () => {
+      closeProjectMenu();
+      state.pending = null;
+      state.view = "projects";
+      setHashSilent("projects");
+      render();
+    },
+  });
+  const createBtn = el("button", {
+    type: "button",
+    class: "primary sm",
+    onclick: () => {
+      closeProjectMenu();
+      createProject();
+    },
+  }, icon("i-plus"), el("span", { text: "新建项目" }));
+
+  menu.replaceChildren(
+    el("div", { class: "pm-head" }, ...headChildren),
+    listBox,
+    el("div", { class: "pm-foot" }, allBtn, createBtn),
+  );
+  drawList();
+  search.focus();
+}
+
+function openProjectMenu() {
+  const menu = document.getElementById("project-menu");
+  const trigger = document.getElementById("project-trigger");
+  if (!menu || !trigger) return;
+  projectMenuFilter = { q: "", status: "all" };
+  state.switcherOpen = true;
+  menu.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  renderProjectMenu();
+}
+
+function setupProjectSwitcher() {
+  const trigger = document.getElementById("project-trigger");
+  const switcher = document.getElementById("project-switcher");
+  const menu = document.getElementById("project-menu");
+  if (!trigger || !menu) return;
+  trigger.addEventListener("click", () => {
+    if (state.switcherOpen) closeProjectMenu();
+    else openProjectMenu();
+  });
+  menu.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeProjectMenu({ restoreFocus: true });
+      return;
+    }
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    const items = [...menu.querySelectorAll(".pm-item")];
+    if (!items.length) return;
+    e.preventDefault();
+    const idx = items.indexOf(document.activeElement);
+    const next = e.key === "ArrowDown"
+      ? (idx < 0 ? 0 : (idx + 1) % items.length)
+      : (idx <= 0 ? items.length - 1 : idx - 1);
+    items[next].focus();
+  });
+  if (typeof document.addEventListener === "function") {
+    document.addEventListener("click", (e) => {
+      if (!state.switcherOpen) return;
+      if (switcher && typeof switcher.contains === "function" && switcher.contains(e.target)) return;
+      closeProjectMenu();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && state.switcherOpen) {
+        closeProjectMenu({ restoreFocus: true });
+      }
+    });
+  }
+}
+
+function createProject(initialScenario = "pentest") {
+  closeProjectMenu();
+  if (document.querySelector("#new-project-dialog")) return;
+  const preferred = typeof initialScenario === "string" && SCENARIOS.some((s) => s.value === initialScenario)
+    ? initialScenario
+    : "pentest";
+  let selectedScenario = preferred;
+
+  const dialog = el("dialog", { id: "new-project-dialog", "aria-labelledby": "new-project-title" });
+  const name = el("input", {
+    type: "text",
+    required: true,
+    autocomplete: "off",
+    autofocus: true,
+    placeholder: "例如：acme-2026-q2 或 商城后台审计",
+  });
+
+  const policyText = el("span");
+  const explain = () => {
+    const current = SCENARIOS.find((s) => s.value === selectedScenario) || SCENARIOS[0];
+    policyText.textContent = `初始为人工模式 · 外发级别「${label(current.outbound)}」· 授权策略默认拒绝，创建后可直接在「授权范围」页添加规则。`;
+  };
+
+  const radios = [];
+  const cards = SCENARIOS.map((item) => {
+    const radio = el("input", {
+      type: "radio",
+      name: "scenario",
+      value: item.value,
+      checked: item.value === selectedScenario,
+    });
+    radios.push(radio);
+    const card = el("label", {
+      class: `scenario-card${item.value === selectedScenario ? " is-selected" : ""}`,
+      "data-scenario": item.value,
+    },
+    radio,
+    el("div", { class: "scenario-card-head" },
+      el("span", { class: "scenario-card-title", text: label(item.value) }),
+      el("span", { class: "tag plain", text: `外发 ${label(item.outbound)}` })),
+    el("span", { class: "scenario-card-desc", text: item.desc }));
+
+    radio.addEventListener("change", () => {
+      if (!radio.checked) return;
+      selectedScenario = item.value;
+      for (const c of cards) {
+        c.classList.toggle("is-selected", c.getAttribute("data-scenario") === selectedScenario);
+      }
+      explain();
+    });
+    return card;
+  });
+  explain();
+
+  const error = el("div", { class: "dlg-error", role: "alert" });
+  const submit = el("button", { type: "submit", class: "primary", text: "创建并进入" });
+  let busy = false;
+  const closeDialog = () => { if (!busy) dialog.close(); };
+  const cancel = el("button", { type: "button", class: "secondary", text: "取消", onclick: closeDialog });
+  const closeBtn = el("button", {
+    type: "button",
+    class: "icon-btn dlg-close",
+    "aria-label": "关闭弹窗",
+    onclick: closeDialog,
+  }, icon("i-close"));
+
+  const form = el("form", {},
+    el("div", { class: "dlg-head" },
+      el("div", {},
+        el("h2", { id: "new-project-title", text: "新建项目" }),
+        el("p", { class: "dlg-sub", text: "项目按独立目录保存在本机，流量、线索与审计链互不混用。" })),
+      closeBtn),
+    field("项目名称（必填）", name),
+    el("fieldset", { class: "scenario-fieldset" },
+      el("legend", { text: "使用场景" }),
+      el("div", { class: "scenario-grid" }, ...cards)),
+    el("div", { class: "dlg-policy-note" }, icon("i-lock"), policyText),
+    error,
+    el("div", { class: "actions" }, cancel, submit));
+
+  const setBusy = (next) => {
+    busy = next;
+    for (const control of [name, submit, cancel, closeBtn, ...radios]) control.disabled = next;
+    submit.textContent = next ? "创建中…" : "创建并进入";
+  };
+
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (busy) return;
+    const trimmed = name.value.trim();
+    if (!trimmed) {
+      error.textContent = "请输入项目名称。";
+      name.focus();
+      return;
+    }
+    setBusy(true);
+    error.textContent = "";
+    let project;
+    try {
+      project = await api("/api/projects", { name: trimmed, scenario: selectedScenario });
+    } catch (err) {
+      error.textContent = `创建失败：${err.message}。请重试。`;
+      setBusy(false);
+      return;
+    }
+    state.projects.push(project);
+    state.pid = project.id;
+    recordProjectVisit(project.id);
+    state.pending = null;
+    state.view = "overview";
+    setHashSilent("overview");
+    updateProjectPicker();
+    updateMeta();
+    busy = false;
+    dialog.close();
+    await render();
+    refreshCounts();
+    show(`已创建并进入项目「${project.name}」。`);
+  });
+  dialog.addEventListener("cancel", (event) => { if (busy) event.preventDefault(); });
+  dialog.addEventListener("close", () => dialog.remove());
+  dialog.append(form);
+  document.body.append(dialog);
+  dialog.showModal();
+  name.focus();
+}
+
+function renderEmptyWorkspace(root) {
+  root.append(el("div", { class: "project-launch-wrap" },
+    el("div", { class: "project-launch project-empty" },
+      el("div", { class: "launch-hero" },
+        el("div", { class: "launch-copy" },
+          el("h1", { text: "还没有项目" }),
+          el("p", { text: "创建一个本地项目，独立保存流量、观察结果、安全发现与审计日志。" })),
+        el("button", { type: "button", class: "primary", onclick: () => createProject("pentest") },
+          icon("i-plus"), el("span", { text: "新建项目" }))),
+      el("p", { class: "launch-section-title", text: "或按场景快速新建" }),
+      el("div", { class: "scenario-launch-grid" },
+        SCENARIOS.map((item) => el("button", {
+          type: "button",
+          class: "scenario-launch-card",
+          "data-launch-scenario": item.value,
+          onclick: () => createProject(item.value),
+        },
+        el("div", { class: "scenario-card-head" },
+          el("span", { class: "scenario-card-title", text: label(item.value) }),
+          el("span", { class: "tag plain", text: `外发 ${label(item.outbound)}` })),
+        el("span", { class: "scenario-card-desc", text: item.desc })))))));
 }
 
 function field(text, control) {
@@ -562,29 +1265,34 @@ const IMPORT_FORMATS = [
   ["har", "HAR（浏览器导出的流量）"],
 ];
 
-async function importDialog() {
+async function importDialog(pid = state.pid) {
   const format = el("select", {}, IMPORT_FORMATS.map(([v, t]) => el("option", { value: v, text: t })));
-  const file = el("input", { type: "file" });
+  const picker = filePicker({ buttonText: "选择文件", emptyText: "支持 HAR 或扫描结果文件" });
   const paste = el("textarea", { rows: 6, placeholder: "或直接粘贴工具输出", spellcheck: "false" });
-  const ok = await formDialog({
+  const result = await formDialog({
     title: "导入工具结果",
     text: "与命令行 tandemsec import 相同：范围外的目标照样记录，但会标为范围外。",
-    fields: [field("格式", format), field("文件", file), field("内容", paste)],
+    fields: [field("格式", format), field("文件", picker.node), field("内容", paste)],
     okText: "导入",
     wide: true,
+    onSubmit: async () => {
+      const pickedFile = picker.file();
+      const content = pickedFile ? await pickedFile.text() : paste.value;
+      if (!content.trim()) throw new Error("没有选择文件，也没有粘贴内容。");
+      show("正在导入…");
+      const r = await api(projectPath("import", pid), { format: format.value, content });
+      if (state.pid === pid) {
+        show(format.value === "har"
+          ? `已导入 ${r.exchanges} 条流量${r.outside_scope ? `，其中 ${r.outside_scope} 条在范围外` : ""}。`
+          : toolImportText(r));
+      }
+      return true;
+    },
   });
-  if (!ok) return false;
-  const content = file.files[0] ? await file.files[0].text() : paste.value;
-  if (!content.trim()) { show("没有选择文件，也没有粘贴内容。", true); return false; }
-  show("正在导入…");
-  const r = await api(projectPath("import"), { format: format.value, content });
-  show(format.value === "har"
-    ? `已导入 ${r.exchanges} 条流量${r.outside_scope ? `，其中 ${r.outside_scope} 条在范围外` : ""}。`
-    : toolImportText(r));
-  return true;
+  return Boolean(result);
 }
 
-async function scanDialog() {
+async function scanDialog(pid = state.pid) {
   const tool = el("select", {},
     el("option", { value: "nuclei", text: "nuclei（漏洞模板）" }),
     el("option", { value: "httpx", text: "httpx（站点探测）" }),
@@ -607,28 +1315,29 @@ async function scanDialog() {
   };
   tool.addEventListener("change", sync);
   sync();
-  const ok = await formDialog({
+  const result = await formDialog({
     title: "运行扫描",
     text: "开始前逐个检查目标是否在授权范围内；nuclei 与 httpx 的请求经拦截代理发出，范围外的请求会被拦下。",
     fields: [field("工具", tool), field("目标", targets), templatesField, portsField,
       el("label", { class: "field check" }, insecure, el("span", { text: "接受无效的上游证书" }))],
     okText: "开始扫描",
     wide: true,
+    onSubmit: async () => {
+      const list = lines(targets.value);
+      if (!list.length) throw new Error("请至少填写一个目标。");
+      if (tool.value === "masscan" && !ports.value.trim()) {
+        throw new Error("masscan 扫描必须填写端口范围（例如 80,443 或 1-65535）。");
+      }
+      const body = { tool: tool.value, targets: list, insecure: insecure.checked };
+      if (tool.value === "nuclei" && lines(templates.value).length) body.templates = lines(templates.value);
+      if (PORT_TOOLS.has(tool.value) && ports.value.trim()) body.ports = ports.value.trim();
+      show(`正在用 ${tool.value} 扫描 ${list.length} 个目标，完成前请不要关闭页面…`);
+      const r = await api(projectPath("scan", pid), body);
+      if (state.pid === pid) show(`扫描完成：${toolImportText(r)}`);
+      return true;
+    },
   });
-  if (!ok) return false;
-  const list = lines(targets.value);
-  if (!list.length) { show("请至少填写一个目标。", true); return false; }
-  if (tool.value === "masscan" && !ports.value.trim()) {
-    show("masscan 扫描必须填写端口范围（例如 80,443 或 1-65535）。", true);
-    return false;
-  }
-  const body = { tool: tool.value, targets: list, insecure: insecure.checked };
-  if (tool.value === "nuclei" && lines(templates.value).length) body.templates = lines(templates.value);
-  if (PORT_TOOLS.has(tool.value) && ports.value.trim()) body.ports = ports.value.trim();
-  show(`正在用 ${tool.value} 扫描 ${list.length} 个目标，完成前请不要关闭页面…`);
-  const r = await api(projectPath("scan"), body);
-  show(`扫描完成：${toolImportText(r)}`);
-  return true;
+  return Boolean(result);
 }
 
 function matchText(haystack, needle) {
@@ -640,8 +1349,7 @@ function matchText(haystack, needle) {
 // Detail Renderers (Burp Raw HTTP, Observation, Finding)
 // =========================================================================
 
-async function exchangeDetail(box, id, reload) {
-  const pid = state.pid;
+async function exchangeDetail(box, id, reload, pid = state.pid) {
   box.className = "detail raw-shell";
   box.replaceChildren(el("div", { class: "detail-empty" }, el("p", { text: "加载报文中…" })));
   try {
@@ -664,6 +1372,7 @@ async function exchangeDetail(box, id, reload) {
     const reqTab = el("button", { type: "button", role: "tab", text: "Request Raw" });
     const resTab = el("button", { type: "button", role: "tab", text: "Response Raw" });
     const fmtBtn = el("button", { type: "button", class: "subtle sm", text: "格式化 JSON", hidden: true });
+    const copyIdBtn = copyButton(e.id, "复制 ID");
     const copyBtn = copyButton(() => currentPlain, "复制 Raw");
     const replayBtn = el("button", { type: "button", class: "primary sm", title: "仅在授权范围允许时才会重新发送" },
       icon("i-replay"), el("span", { text: "重放" }));
@@ -671,12 +1380,18 @@ async function exchangeDetail(box, id, reload) {
     replayBtn.addEventListener("click", async () => {
       replayBtn.disabled = true;
       try {
-        const r = await api(projectPath(`exchanges/${encodeURIComponent(id)}/replay`), {});
-        if (!replayBtn.isConnected) return;
+        const r = await api(projectPath(`exchanges/${encodeURIComponent(id)}/replay`, pid), {});
+        if (!replayBtn.isConnected || state.pid !== pid) return;
         show(r.error ? `重放失败：${r.error}` : `已重放，状态码 ${r.status}。`, Boolean(r.error));
         await reload(r.exchange_id);
+        refreshCounts();
       } catch (err) {
-        if (replayBtn.isConnected) show(err.message, true);
+        if (!replayBtn.isConnected || state.pid !== pid) return;
+        show(err.message, true);
+        if (err.data && err.data.exchange_id) {
+          await reload(err.data.exchange_id);
+          refreshCounts();
+        }
       } finally {
         replayBtn.disabled = false;
       }
@@ -703,7 +1418,7 @@ async function exchangeDetail(box, id, reload) {
     box.replaceChildren(
       el("div", { class: "raw-tabs" },
         el("div", { class: "raw-tab-list", role: "tablist" }, reqTab, resTab),
-        el("div", { class: "detail-actions" }, fmtBtn, copyBtn, replayBtn)),
+        el("div", { class: "detail-actions" }, fmtBtn, copyIdBtn, copyBtn, replayBtn)),
       el("div", { class: "raw-addr" },
         el("div", { class: "raw-addr-l" }, methodText(e.method), el("span", { class: "raw-addr-url", title: e.url, text: e.url })),
         el("div", { class: "raw-addr-r" },
@@ -712,7 +1427,10 @@ async function exchangeDetail(box, id, reload) {
           scopeTag(e.in_scope))),
       viewport,
       el("div", { class: "raw-meta" },
-        el("span", { class: "chips" }, originChip(e.origin, e.origin_detail), el("span", { class: "muted", text: label(e.source) })),
+        el("span", { class: "chips" },
+          originChip(e.origin, e.origin_detail),
+          el("span", { class: "muted", text: label(e.source) }),
+          el("span", { class: "mono muted", title: e.id, text: `ID ${e.id}` })),
         el("span", { class: "mono muted", text: time(e.started_at) })));
     paint();
   } catch (err) {
@@ -728,10 +1446,27 @@ function locationPairs(l) {
     const line = l.start_line ? `:${l.start_line}` : "";
     return [["文件", `${l.file_path}${line}`], ["代码仓库", l.repository_id]];
   }
-  return [["URL", l.url], ["方法", l.method], ["参数", l.parameter]];
+  const pairs = [["URL", l.url], ["方法", l.method], ["参数", l.parameter]];
+  if (l.http_exchange_id) {
+    pairs.push(["关联流量", el("button", {
+      type: "button",
+      class: "subtle sm",
+      text: `查看流量 #${shortId(l.http_exchange_id)}`,
+      onclick: () => go("traffic", { selectId: l.http_exchange_id }),
+    })]);
+  }
+  return pairs;
 }
 
-function observationDetail(box, o, reload) {
+const FINDING_FIELD_LABELS = {
+  title: "标题",
+  severity: "严重度",
+  description: "问题描述",
+  remediation: "修复建议",
+  status: "状态",
+};
+
+function observationDetail(box, o, reload, pid = state.pid) {
   const actions = [];
   if (o.status === "new") {
     const dismiss = el("button", { type: "button", class: "sm", text: "忽略" });
@@ -739,24 +1474,41 @@ function observationDetail(box, o, reload) {
       const answer = await ask({ title: "忽略观察结果", text: o.title });
       if (!answer) return;
       try {
-        await api(projectPath(`observations/${encodeURIComponent(o.id)}/dismiss`), { reason: answer.reason });
+        await api(projectPath(`observations/${encodeURIComponent(o.id)}/dismiss`, pid), { reason: answer.reason });
+        if (state.pid !== pid) return;
         show("已忽略。");
         await reload();
         refreshCounts();
-      } catch (e) { show(e.message, true); }
+      } catch (e) { if (state.pid === pid) show(e.message, true); }
     });
     const promoteOne = el("button", { type: "button", class: "primary sm", text: "转为发现" });
     promoteOne.addEventListener("click", async () => {
       const answer = await ask({ title: "转为发现", text: o.title });
       if (!answer) return;
       try {
-        await api(projectPath("observations/promote"), { ids: [o.id], reason: answer.reason });
+        await api(projectPath("observations/promote", pid), { ids: [o.id], reason: answer.reason });
+        if (state.pid !== pid) return;
         show("已转为发现，可在「发现」中查看。");
         await reload();
         refreshCounts();
-      } catch (e) { show(e.message, true); }
+      } catch (e) { if (state.pid === pid) show(e.message, true); }
     });
     actions.push(dismiss, promoteOne);
+  }
+  const pairs = [
+    ["观察 ID", el("span", { class: "chips" }, el("span", { class: "mono", text: o.id }), copyButton(o.id, "复制 ID"))],
+    ["漏洞类型", o.vuln_class],
+    ["可信度", label(o.confidence)],
+    ...locationPairs(o.location),
+    ["创建时间", time(o.created_at)],
+  ];
+  if (o.finding_id) {
+    pairs.push(["所属发现", el("button", {
+      type: "button",
+      class: "subtle sm",
+      text: `查看发现 #${shortId(o.finding_id)}`,
+      onclick: () => go("findings", { selectId: o.finding_id }),
+    })]);
   }
   box.replaceChildren(
     el("div", { class: "detail-head" },
@@ -764,15 +1516,9 @@ function observationDetail(box, o, reload) {
         el("div", { class: "chips" }, severityTag(o.severity), statusTag(o.status), originChip(o.origin, o.origin_detail)),
         actions.length ? el("div", { class: "detail-actions" }, actions) : null),
       el("div", { class: "detail-title", text: o.title })),
-    kv([
-      ["漏洞类型", o.vuln_class],
-      ["可信度", label(o.confidence)],
-      ...locationPairs(o.location),
-      ["创建时间", time(o.created_at)],
-    ]),
+    kv(pairs),
     ...(o.detail ? [el("h2", { text: "详情" }), el("div", { class: "prose-block", text: o.detail })] : []));
   if (o.location && o.location.kind === "code") {
-    const pid = state.pid;
     const shown = box.firstChild;
     const append = (source) => {
       if (box.isConnected && state.pid === pid && box.firstChild === shown) box.append(...sourceBlock(source));
@@ -783,27 +1529,88 @@ function observationDetail(box, o, reload) {
   }
 }
 
-async function findingDetail(box, id, reload) {
-  const pid = state.pid;
+async function findingDetail(box, id, reload, pid = state.pid) {
   box.replaceChildren(el("p", { class: "muted", text: "加载中…" }));
   try {
     const f = await api(projectPath(`findings/${encodeURIComponent(id)}`, pid));
     if (!box.isConnected || state.pid !== pid) return;
+    const editBtn = el("button", { type: "button", class: "secondary sm", text: "编辑字段" });
+    editBtn.addEventListener("click", async () => {
+      const fieldSel = el("select", {},
+        [["title", "标题"], ["severity", "严重度"], ["description", "问题描述"], ["remediation", "修复建议"]]
+          .map(([v, t]) => el("option", { value: v, text: t })));
+      const sevSel = el("select", {}, SEVERITIES.map((s) => el("option", { value: s, text: label(s) })));
+      sevSel.value = f.severity || "medium";
+      const valInput = el("textarea", { rows: 4 });
+      const reasonInput = el("input", { type: "text", placeholder: "可选：记录修改理由" });
+      const sevWrap = field("新严重度", sevSel);
+      const valWrap = field("新内容", valInput);
+      const syncField = () => {
+        const isSev = fieldSel.value === "severity";
+        sevWrap.hidden = !isSev;
+        valWrap.hidden = isSev;
+        if (!isSev) {
+          valInput.value = fieldSel.value === "title" ? (f.title || "")
+            : fieldSel.value === "description" ? (f.description || "")
+            : (f.remediation || "");
+        }
+      };
+      fieldSel.addEventListener("change", syncField);
+      syncField();
+      const res = await formDialog({
+        title: "编辑发现字段（人工锁定）",
+        text: "人工修改后的字段会自动锁定，不再被重扫、导入或 AI 覆盖。",
+        fields: [field("修改字段", fieldSel), sevWrap, valWrap, field("修改理由（写入审计日志）", reasonInput)],
+        okText: "保存并锁定",
+        wide: true,
+        onSubmit: async () => {
+          const value = fieldSel.value === "severity" ? sevSel.value : valInput.value;
+          if (fieldSel.value === "title" && !value.trim()) {
+            throw new Error("标题不能为空。");
+          }
+          return api(projectPath(`findings/${encodeURIComponent(id)}/update`, pid), {
+            field: fieldSel.value,
+            value,
+            reason: reasonInput.value.trim() || null,
+          });
+        },
+      });
+      if (!res || state.pid !== pid) return;
+      if (res.write === "unchanged") {
+        show("字段内容未变化，未写入新修改。");
+      } else if (res.write === "skipped_locked") {
+        show("该字段已被人工锁定，未覆盖。", true);
+      } else {
+        show("字段已更新并人工锁定。");
+      }
+      await reload(id);
+      refreshCounts();
+    });
     const change = el("button", { type: "button", class: "primary sm", text: "修改状态" });
     change.addEventListener("click", async () => {
       const answer = await ask({ title: "修改发现状态", text: f.title, choices: FINDING_STATUSES, initial: f.status });
       if (!answer) return;
       try {
-        await api(projectPath(`findings/${encodeURIComponent(id)}/status`), { status: answer.choice, reason: answer.reason });
+        await api(projectPath(`findings/${encodeURIComponent(id)}/status`, pid), { status: answer.choice, reason: answer.reason });
+        if (state.pid !== pid) return;
         show(`状态已改为「${label(answer.choice)}」。`);
         await reload(id);
-      } catch (e) { show(e.message, true); }
+        refreshCounts();
+      } catch (e) { if (state.pid === pid) show(e.message, true); }
     });
+    const locked = Array.isArray(f.locked_fields) ? f.locked_fields : [];
+    const lockedTag = locked.length
+      ? el("span", {
+          class: "tag in quiet",
+          title: `已人工锁定字段：${locked.map((k) => FINDING_FIELD_LABELS[k] || k).join("、")}`,
+          text: `已锁定：${locked.map((k) => FINDING_FIELD_LABELS[k] || k).join("、")}`,
+        })
+      : null;
     box.replaceChildren(
       el("div", { class: "detail-head" },
         el("div", { class: "detail-bar" },
-          el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), originChip(f.origin, f.origin_detail)),
-          el("div", { class: "detail-actions" }, change)),
+          el("div", { class: "chips" }, severityTag(f.severity), statusTag(f.status), originChip(f.origin, f.origin_detail), lockedTag),
+          el("div", { class: "detail-actions" }, editBtn, change)),
         el("div", { class: "detail-title", text: f.title })),
       kv([
         ["漏洞类型", f.vuln_class],
@@ -817,7 +1624,13 @@ async function findingDetail(box, id, reload) {
       f.evidence.length === 0 ? el("p", { class: "muted", text: "暂无证据。" })
         : el("ul", { class: "evidence" }, f.evidence.map((ev) => el("li", {},
           el("span", { class: "tag plain", text: label(ev.kind) }),
-          el("span", { class: "mono", text: ev.caption || ev.http_exchange_id || ev.id })))));
+          el("span", { class: "mono", text: ev.caption || ev.http_exchange_id || ev.id }),
+          ev.http_exchange_id ? el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: "查看流量",
+            onclick: () => go("traffic", { selectId: ev.http_exchange_id }),
+          }) : null))));
   } catch (err) {
     if (box.isConnected && state.pid === pid) {
       box.replaceChildren(el("p", { class: "muted", text: err.message }));
@@ -826,10 +1639,1248 @@ async function findingDetail(box, id, reload) {
 }
 
 // =========================================================================
+// Copilot & Outbound Gateway Panels
+// =========================================================================
+
+function formatProposalHeaders(headers) {
+  if (!Array.isArray(headers) || !headers.length) return "";
+  return headers.map((h) => {
+    if (Array.isArray(h)) return `${h[0] ?? ""}: ${h[1] ?? ""}`;
+    if (h && typeof h === "object") return `${h.name ?? ""}: ${h.value ?? ""}`;
+    return String(h ?? "");
+  }).join("\n");
+}
+
+function appendCsvToken(input, token) {
+  const existing = input.value.split(",").map((s) => s.trim()).filter(Boolean);
+  if (!existing.includes(token)) existing.push(token);
+  input.value = existing.join(", ");
+  input.dispatchEvent(typeof Event === "function" ? new Event("input") : "input");
+}
+
+function isInterruptedRun(r) {
+  return Boolean(r && r.status === "running" && r.driver_active === false);
+}
+
+function hasActiveRun(runs) {
+  return Array.isArray(runs) && runs.some((r) => r.status === "running" && r.driver_active !== false);
+}
+
+function sessionRunsDigest(runs, sessionId) {
+  if (!sessionId || !Array.isArray(runs)) return "";
+  return runs
+    .filter((r) => r && r.session_id === sessionId)
+    .map((r) => [
+      r.id || "",
+      r.status || "",
+      r.driver_active === false ? "0" : "1",
+      r.turns ?? "",
+      r.requests ?? "",
+      r.stop_reason || "",
+    ].join("\0"))
+    .sort()
+    .join("\n");
+}
+
+function hasSessionRunChanged(prevRuns, nextRuns, sessionId) {
+  if (!sessionId) return false;
+  return sessionRunsDigest(prevRuns, sessionId) !== sessionRunsDigest(nextRuns, sessionId);
+}
+
+function createCopilotChat(
+  container,
+  ctx,
+  pid,
+  initial,
+  { onSelectSession, onRefresh, isCurrent = () => !ctx.isStale() },
+) {
+  let outbound = initial.outbound;
+  let sessions = initial.sessions || [];
+  let runs = initial.runs || [];
+  let selectedSession = initial.selectedSession || null;
+  let showAllRuns = false;
+  let feedSeq = 0;
+  let lastFeedSession = null;
+  let lastFeedDigest = null;
+  let serviceKey = "";
+  let pollError = null;
+  let draftVersion = 0;
+  let sessionNavSeq = 0;
+
+  const getActiveSvcs = () => (outbound.services || []).filter((s) => s.status === "active");
+  const getIsManual = () => outbound.autonomy_level === "manual";
+  const getIsAutonomous = () => outbound.autonomy_level === "autonomous";
+
+  const openStartRunDialog = async () => {
+    const activeSvcs = getActiveSvcs();
+    if (!activeSvcs.length) {
+      show("请先在「外发网关与模型设置」中添加可用模型服务。", true);
+      return;
+    }
+    const svcSel = el("select", {}, activeSvcs.map((s) => el("option", { value: s.name, text: `${s.name} (${label(s.locality)} · ${label(s.protocol)})` })));
+    const modelIn = el("input", { type: "text", required: true, placeholder: "模型名，如 gpt-4o / qwen2.5:14b" });
+    const goalIn = el("textarea", { rows: 3, required: true, placeholder: "输入本次自主任务的具体目标，例如：检查订单接口是否存在越权" });
+    const turnsIn = el("input", { type: "text", value: "10" });
+    const reqsIn = el("input", { type: "text", value: "20" });
+    const minsIn = el("input", { type: "text", value: "30" });
+    const approveIn = el("input", { type: "text", placeholder: "可选：外发级别为受控时填人工放行理由（留空则在需审批外发时自动暂停）" });
+    const insecureBox = el("input", { type: "checkbox" });
+    const created = await formDialog({
+      title: "启动自主运行任务",
+      text: "所有轮数、请求数、时间上限均在数据层强制执行；每次主动请求仍走本地授权范围判定，越界即自动暂停交还人工。",
+      fields: [
+        el("div", { class: "form-row" }, field("模型服务", svcSel), field("模型名（必填）", modelIn)),
+        field("任务目标（必填）", goalIn),
+        el("div", { class: "form-row" },
+          field("最大轮数", turnsIn),
+          field("最大请求数", reqsIn),
+          field("最长分钟数", minsIn)),
+        field("外发人工放行理由（可选）", approveIn),
+        el("label", { class: "field check" }, insecureBox, el("span", { text: "接受无效的上游 TLS 证书（仅限内网靶场）" })),
+      ],
+      okText: "启动任务",
+      wide: true,
+      onSubmit: async () => {
+        const goal = goalIn.value.trim();
+        const model = modelIn.value.trim();
+        if (!goal) throw new Error("请填写任务目标。");
+        if (!model) throw new Error("请填写模型名。");
+        const maxTurns = Number(turnsIn.value.trim());
+        const maxRequests = Number(reqsIn.value.trim());
+        const maxMinutes = Number(minsIn.value.trim());
+        if (!Number.isInteger(maxTurns) || maxTurns <= 0
+          || !Number.isInteger(maxRequests) || maxRequests <= 0
+          || !Number.isInteger(maxMinutes) || maxMinutes <= 0) {
+          throw new Error("轮数、请求数与分钟上限必须为正整数。");
+        }
+        return api(projectPath("agent/runs", pid), {
+          service: svcSel.value,
+          model,
+          goal,
+          max_turns: maxTurns,
+          max_requests: maxRequests,
+          max_minutes: maxMinutes,
+          approve: approveIn.value.trim() || null,
+          insecure: insecureBox.checked,
+        });
+      },
+    });
+    if (!created || !isCurrent()) return;
+    show(`已启动自主任务「${created.goal}」（#${shortId(created.id)}）。`);
+    onSelectSession(created.session_id, { isNew: false, refresh: true });
+    refreshCounts();
+  };
+
+  const openResumeRunDialog = async (r) => {
+    const approveIn = el("input", { type: "text", placeholder: "可选：若因需人工放行而暂停，请填写批准理由" });
+    const insecureBox = el("input", { type: "checkbox" });
+    const resumed = await formDialog({
+      title: "恢复自主运行",
+      text: `继续任务「${r.goal}」（#${shortId(r.id)}），时间上限将重新计时，不延续上次临时放行或 TLS 选项。`,
+      fields: [
+        field("外发人工放行理由（可选）", approveIn),
+        el("label", { class: "field check" }, insecureBox, el("span", { text: "接受无效的上游 TLS 证书（仅限内网靶场）" })),
+      ],
+      okText: "恢复运行",
+      onSubmit: async () => api(projectPath(`agent/runs/${encodeURIComponent(r.id)}/resume`, pid), {
+        approve: approveIn.value.trim() || null,
+        insecure: insecureBox.checked,
+      }),
+    });
+    if (!resumed || !isCurrent()) return;
+    show(`已恢复自主任务「${r.goal}」。`);
+    onRefresh({ forceFeed: false });
+    refreshCounts();
+  };
+
+  // Left sidebar: sessions + autonomous runs (updated incrementally without touching composer)
+  const sessListWrap = el("div", { class: "copilot-side-sec" });
+  const drawSessionsList = () => {
+    const newSessBtn = el("button", {
+      type: "button",
+      class: "subtle sm",
+      text: "新会话",
+      onclick: () => onSelectSession(null, { isNew: true }),
+    });
+    const sessNodes = sessions.length
+      ? sessions.map((s) => el("button", {
+          type: "button",
+          class: "session-item",
+          "aria-current": s.id === selectedSession ? "true" : null,
+          onclick: () => onSelectSession(s.id, { isNew: false }),
+        },
+        el("span", { class: "session-item-title", text: s.title || "未命名会话" }),
+        el("span", { class: "session-item-sub", text: `${shortId(s.id)} · ${time(s.updated_at)}` })))
+      : [el("div", { class: "pm-empty", text: "还没有对话会话" })];
+    sessListWrap.replaceChildren(
+      el("div", { class: "copilot-side-title" }, el("span", { text: `会话 (${sessions.length})` }), newSessBtn),
+      ...sessNodes);
+  };
+
+  const runListWrap = el("div", { class: "copilot-side-sec" });
+  const drawRunsList = () => {
+    const activeSvcs = getActiveSvcs();
+    const isAutonomous = getIsAutonomous();
+    const startRunBtn = el("button", {
+      type: "button",
+      class: "subtle sm",
+      text: "启动自主任务",
+      disabled: !isAutonomous || !activeSvcs.length,
+      title: !isAutonomous
+        ? "需先在「外发网关与模型设置」中将协作模式切换为「自主模式」"
+        : !activeSvcs.length
+          ? "请先添加可用模型服务"
+          : "按 ADR 0015 上限与授权范围启动自主任务",
+      onclick: openStartRunDialog,
+    });
+    const visibleRuns = showAllRuns ? runs : runs.slice(0, 8);
+    const runNodes = visibleRuns.length
+      ? visibleRuns.map((r) => {
+          const interrupted = isInterruptedRun(r);
+          const canStop = r.status === "running" || r.status === "paused";
+          const btns = [];
+          if (r.status === "running" && !interrupted) {
+            btns.push(el("button", {
+              type: "button",
+              class: "subtle sm",
+              text: "接管暂停",
+              onclick: async () => {
+                const ans = await ask({ title: "接管自主运行", text: `暂停任务「${r.goal}」，后续提议等待人工审批。` });
+                if (!ans) return;
+                try {
+                  await api(projectPath(`agent/runs/${encodeURIComponent(r.id)}/takeover`, pid), { reason: ans.reason });
+                  if (!isCurrent()) return;
+                  show("已接管并暂停该运行。");
+                  onRefresh({ forceFeed: false });
+                  refreshCounts();
+                } catch (e) { if (isCurrent()) show(e.message, true); }
+              },
+            }));
+          }
+          if (r.status === "paused" || interrupted) {
+            btns.push(el("button", {
+              type: "button",
+              class: "primary sm",
+              text: "恢复运行",
+              disabled: !isAutonomous,
+              title: isAutonomous
+                ? (interrupted ? "确认后重新启动该已中断的自主任务" : "继续该已暂停的自主任务")
+                : "需处于自主模式才能恢复运行",
+              onclick: () => openResumeRunDialog(r),
+            }));
+          }
+          if (canStop) {
+            btns.push(el("button", {
+              type: "button",
+              class: "danger sm",
+              text: "紧急停止",
+              onclick: async () => {
+                const ans = await ask({ title: "紧急停止自主运行", text: `终止任务「${r.goal}」。` });
+                if (!ans) return;
+                try {
+                  await api(projectPath(`agent/runs/${encodeURIComponent(r.id)}/stop`, pid), { reason: ans.reason });
+                  if (!isCurrent()) return;
+                  show("已停止该自主运行。");
+                  onRefresh({ forceFeed: false });
+                  refreshCounts();
+                } catch (e) { if (isCurrent()) show(e.message, true); }
+              },
+            }));
+          }
+          const statusText = interrupted ? "中断待恢复" : label(r.status);
+          const reasonNode = interrupted
+            ? el("div", { class: "run-card-reason", text: "当前服务无执行器（服务已重启或中断），不会自动继续；请确认后恢复运行或紧急停止。" })
+            : (r.stop_reason ? el("div", { class: "run-card-reason", text: `停止/暂停原因：${r.stop_reason}` }) : null);
+          return el("div", { class: "run-card" },
+            el("div", { class: "run-card-goal", text: r.goal }),
+            el("div", { class: "run-card-meta", text: `${statusText} · ${r.turns}/${r.max_turns} 轮 · ${r.requests}/${r.max_requests} 请求` }),
+            r.service || r.model ? el("div", { class: "run-card-meta", text: `${r.service || ""} · ${r.model || ""}` }) : null,
+            reasonNode,
+            el("div", { class: btns.length >= 2 ? "row-actions cols-2" : "row-actions" },
+              ...btns,
+              r.session_id ? el("button", {
+                type: "button",
+                class: "subtle sm",
+                text: "查看会话",
+                onclick: () => onSelectSession(r.session_id, { isNew: false }),
+              }) : null));
+        })
+      : [el("div", { class: "pm-empty", text: isAutonomous ? "无自主运行记录，可点击上方「启动自主任务」" : "无自主运行记录（切换至自主模式后可启动）" })];
+
+    const moreBtn = !showAllRuns && runs.length > 8
+      ? el("button", {
+          type: "button",
+          class: "subtle sm",
+          text: `展开全部 (${runs.length})`,
+          onclick: () => { showAllRuns = true; drawRunsList(); },
+        })
+      : null;
+
+    runListWrap.replaceChildren(...[
+      el("div", { class: "copilot-side-title" }, el("span", { text: `自主运行 (${runs.length})` }), startRunBtn),
+      pollError ? el("div", { class: "inline-note warn", text: pollError }) : null,
+      ...runNodes,
+      moreBtn,
+    ].filter(Boolean));
+  };
+
+  const sideCol = el("aside", { class: "copilot-side" }, sessListWrap, runListWrap);
+
+  // Composer inputs (persistent across polling updates)
+  const svcSel = el("select", { "aria-label": "模型服务" });
+  const modelIn = el("input", { type: "text", placeholder: "模型名，如 gpt-4o / qwen2.5:14b" });
+  const exIn = el("input", { type: "text", placeholder: "可选：附带流量 ID（逗号分隔）" });
+  const obsIn = el("input", { type: "text", placeholder: "可选：附带观察结果 ID（逗号分隔）" });
+  const codeIn = el("input", { type: "text", placeholder: "可选：附带代码 REPO:FILE:LINE（逗号分隔）" });
+  const promptIn = el("textarea", { rows: 3, placeholder: "向 Copilot 提问（目标流量与源码会被放进 <untrusted-data> 块并先做脱敏预览）…" });
+  const previewWrap = el("div");
+
+  let previewSeq = 0;
+  const clearPreview = () => {
+    previewSeq += 1;
+    previewWrap.replaceChildren();
+  };
+  const onDraftEdit = () => {
+    draftVersion += 1;
+    clearPreview();
+  };
+  for (const ctrl of [svcSel, modelIn, exIn, obsIn, codeIn, promptIn]) {
+    ctrl.addEventListener("input", onDraftEdit);
+    ctrl.addEventListener("change", onDraftEdit);
+  }
+
+  const syncServices = () => {
+    const activeSvcs = getActiveSvcs();
+    const nextKey = activeSvcs.map((s) => `${s.name}\0${s.locality}\0${s.protocol}`).join("\n");
+    if (nextKey === serviceKey && svcSel.children.length > 0) return;
+    const prevVal = svcSel.value;
+    const hadKey = serviceKey !== "";
+    serviceKey = nextKey;
+    svcSel.replaceChildren(...(activeSvcs.length
+      ? activeSvcs.map((s) => el("option", { value: s.name, text: `${s.name} (${label(s.locality)} · ${label(s.protocol)})` }))
+      : [el("option", { value: "", text: "请先在「外发网关与模型设置」中添加服务" })]));
+    if (prevVal && activeSvcs.some((s) => s.name === prevVal)) {
+      svcSel.value = prevVal;
+    } else if (activeSvcs.length) {
+      svcSel.value = activeSvcs[0].name;
+      if (hadKey) clearPreview();
+    } else {
+      svcSel.value = "";
+      if (hadKey) clearPreview();
+    }
+  };
+
+  // Right pane: manual banner + feed + persistent composer
+  const manualBannerWrap = el("div");
+  const feed = el("div", { class: "copilot-feed" });
+
+  const splitIds = (s) => s.split(",").map((x) => x.trim()).filter(Boolean);
+
+  const previewBtn = el("button", {
+    type: "button",
+    class: "primary",
+    text: "1. 预览外发（脱敏检查）",
+    onclick: async () => {
+      const q = promptIn.value.trim();
+      const model = modelIn.value.trim();
+      if (!q || !model) { show("请填写模型名和问题内容。", true); return; }
+      const myPrevSeq = ++previewSeq;
+      previewBtn.disabled = true;
+      try {
+        const basePayload = {
+          session_id: selectedSession || null,
+          service: svcSel.value,
+          model,
+          question: q,
+          exchanges: splitIds(exIn.value),
+          observations: splitIds(obsIn.value),
+          code: splitIds(codeIn.value),
+        };
+        const prev = await api(projectPath("agent/ask", pid), { ...basePayload, confirm: false });
+        if (!isCurrent() || previewSeq !== myPrevSeq) return;
+        const approveIn = el("input", { type: "text", placeholder: "当前为受控外发，请填写人工放行理由" });
+        const sendBtn = el("button", {
+          type: "button",
+          class: "primary sm",
+          text: "2. 确认放行发送",
+          disabled: prev.verdict === "deny",
+          onclick: async () => {
+            if (prev.verdict === "needs_approval" && !approveIn.value.trim()) {
+              show("请填写人工放行理由。", true);
+              approveIn.focus();
+              return;
+            }
+            sendBtn.disabled = true;
+            sendBtn.textContent = "发送中…";
+            const sentSessionId = basePayload.session_id;
+            const sentNavSeq = sessionNavSeq;
+            const sentDraftVersion = draftVersion;
+            const sentSnapshot = {
+              prompt: promptIn.value,
+              ex: exIn.value,
+              obs: obsIn.value,
+              code: codeIn.value,
+            };
+            try {
+              const res = await api(projectPath("agent/ask", pid), {
+                ...basePayload,
+                confirm: true,
+                confirm_sha256: prev.content_sha256,
+                approve: prev.verdict === "needs_approval" ? approveIn.value.trim() : null,
+              });
+              if (!isCurrent()) return;
+              const extra = [];
+              if (res.proposals && res.proposals.length) extra.push(`新增 ${res.proposals.length} 条待审批提议`);
+              if (res.observations && res.observations.length) extra.push(`新增 ${res.observations.length} 条 AI 观察`);
+              if (res.code_requests && res.code_requests.length) extra.push(`模型请求附带 ${res.code_requests.length} 处代码`);
+              const sameSessionContext = sessionNavSeq === sentNavSeq && selectedSession === sentSessionId;
+              const sameDraft = draftVersion === sentDraftVersion
+                && promptIn.value === sentSnapshot.prompt
+                && exIn.value === sentSnapshot.ex
+                && obsIn.value === sentSnapshot.obs
+                && codeIn.value === sentSnapshot.code;
+              const samePreview = previewSeq === myPrevSeq;
+              const extraSuffix = extra.length ? `（${extra.join("，")}）` : "";
+              show(sameSessionContext
+                ? `已收到回复${extraSuffix}。`
+                : `会话 #${shortId(res.session_id)} 已收到回复${extraSuffix}。`);
+              if (sameSessionContext) {
+                if (sameDraft && samePreview) {
+                  promptIn.value = "";
+                  exIn.value = "";
+                  obsIn.value = "";
+                  codeIn.value = "";
+                  clearPreview();
+                } else if (samePreview) {
+                  clearPreview();
+                }
+                if (sentSessionId === null && res.session_id) {
+                  onSelectSession(res.session_id, { isNew: false, refresh: true });
+                } else {
+                  onRefresh({ forceFeed: true, preserveSelection: true });
+                }
+              } else {
+                onRefresh({ forceFeed: selectedSession === res.session_id, preserveSelection: true });
+              }
+              refreshCounts();
+            } catch (e) {
+              if (!isCurrent()) return;
+              show(e.message, true);
+              sendBtn.disabled = false;
+              sendBtn.textContent = "2. 确认放行发送";
+            }
+          },
+        });
+        const cancelPrev = el("button", { type: "button", class: "subtle sm", text: "取消预览", onclick: clearPreview });
+        const targetSummary = `${prev.service || basePayload.service} · ${basePayload.model} · ${basePayload.session_id ? `会话 #${shortId(basePayload.session_id)}` : "新会话"}`;
+        previewWrap.replaceChildren(el("div", { class: "preview-box" },
+          el("div", { class: "preview-meta" },
+            el("span", { text: `目标：${targetSummary} · 判定：${label(prev.verdict)} · 脱敏 ${prev.redactions} 处 · ${formatBytes(prev.bytes)}` }),
+            el("span", { class: "mono", text: `#${shortId(prev.content_sha256)}` })),
+          prev.deny_reason ? el("div", { class: "inline-note bad", text: prev.deny_reason }) : null,
+          el("div", { class: "preview-messages", text: prev.messages.map((m) => `[${m.role}]\n${m.text}`).join("\n\n---\n\n") }),
+          prev.verdict === "needs_approval" ? field("人工放行理由（必填）", approveIn) : null,
+          el("div", { class: "toolbar" }, sendBtn, cancelPrev)));
+      } catch (e) { if (isCurrent()) show(e.message, true); }
+      finally { previewBtn.disabled = getIsManual() || !getActiveSvcs().length; }
+    },
+  });
+
+  const drawManualBanner = () => {
+    const isManual = getIsManual();
+    previewBtn.disabled = isManual || !getActiveSvcs().length;
+    if (!isManual) {
+      manualBannerWrap.replaceChildren();
+      return;
+    }
+    const enableBtn = el("button", {
+      type: "button",
+      class: "primary sm",
+      text: "切到 Copilot 协同模式",
+      onclick: async () => {
+        try {
+          const updated = await api(projectPath("autonomy", pid), { autonomy_level: "copilot" });
+          if (!isCurrent()) return;
+          const idx = state.projects.findIndex((x) => x.id === pid);
+          if (idx >= 0) state.projects[idx] = updated;
+          updateProjectPicker();
+          updateMeta();
+          show("已切换为 Copilot 协同模式；所有外发仍需预览确认，所有主动请求仍需人工批准。");
+          onRefresh({ refreshOutbound: true, forceFeed: false });
+          refreshCounts();
+        } catch (e) { if (isCurrent()) show(e.message, true); }
+      },
+    });
+    manualBannerWrap.replaceChildren(el("div", { class: "inline-note warn" },
+      el("div", { class: "toolbar" },
+        el("span", { text: "当前项目处于「人工模式」，Copilot 提问已禁用。切换后不会放宽授权范围或外发级别。" }),
+        enableBtn)));
+  };
+
+  const composer = el("div", { class: "copilot-composer" },
+    el("div", { class: "form-row" }, field("模型服务", svcSel), field("模型名", modelIn)),
+    el("div", { class: "form-row" },
+      field("附带流量 ID（可选）", exIn),
+      field("附带观察结果 ID（可选）", obsIn),
+      field("附带代码片段（可选）", codeIn)),
+    promptIn,
+    el("div", { class: "toolbar" }, previewBtn),
+    previewWrap);
+
+  const loadFeed = async (targetSession, { showLoading = true, force = false, signal = undefined } = {}) => {
+    const myFeedSeq = ++feedSeq;
+    if (!targetSession) {
+      lastFeedSession = null;
+      lastFeedDigest = null;
+      if (!getIsManual()) {
+        feed.replaceChildren(el("div", { class: "empty", text: "新会话：在下方输入问题，先点击「预览外发」确认脱敏后的内容与网关判定，再放行发送。" }));
+      } else {
+        feed.replaceChildren();
+      }
+      return { ok: true };
+    }
+    const loadingPlaceholder = showLoading ? el("div", { class: "empty", text: "加载会话记录中…" }) : null;
+    if (loadingPlaceholder) feed.replaceChildren(loadingPlaceholder);
+    try {
+      const detail = await api(projectPath(`agent/sessions/${encodeURIComponent(targetSession)}`, pid), undefined, { signal });
+      if (!isCurrent() || myFeedSeq !== feedSeq || !feed.isConnected) return { ok: false, stale: true };
+      const digest = JSON.stringify(detail);
+      if (!force && lastFeedSession === targetSession && lastFeedDigest === digest) return { ok: true };
+      lastFeedSession = targetSession;
+      lastFeedDigest = digest;
+      const turnNodes = (detail.turns || []).map((turn) => {
+        const propCards = (turn.proposals || []).map((pr) => {
+          const isPending = pr.status === "pending";
+          const headersText = formatProposalHeaders(pr.headers);
+          const bodyText = typeof pr.body === "string" ? pr.body : (pr.body ? String(pr.body) : "");
+          const hasDetails = Boolean(headersText || bodyText);
+          const actions = [];
+          if (isPending) {
+            actions.push(el("button", {
+              type: "button",
+              class: "primary sm",
+              text: "批准重放",
+              onclick: async () => {
+                const detailHint = hasDetails
+                  ? `（包含 ${headersText ? `${headersText.split("\n").length} 条请求头` : "0 条请求头"}${bodyText ? `、${formatBytes(bodyText.length)} 正文` : "、无正文"}，仍会重新做本地授权范围判定）`
+                  : "（无自定义请求头与正文，仍会重新做本地授权范围判定）";
+                const ans = await ask({
+                  title: `批准并重放 AI 提议请求 #${shortId(pr.id)}`,
+                  text: `${pr.method} ${pr.url}${detailHint}`,
+                });
+                if (!ans) return;
+                try {
+                  const r = await api(projectPath(`agent/proposals/${encodeURIComponent(pr.id)}/approve`, pid), { reason: ans.reason });
+                  if (!isCurrent()) return;
+                  show(`已执行提议：HTTP ${r.http_status}（流量 #${shortId(r.exchange_id)}）。`);
+                  onRefresh({ forceFeed: true });
+                  refreshCounts();
+                } catch (e) {
+                  if (!isCurrent()) return;
+                  show(e.message, true);
+                  onRefresh({ forceFeed: true });
+                  refreshCounts();
+                }
+              },
+            }));
+            actions.push(el("button", {
+              type: "button",
+              class: "danger sm",
+              text: "驳回提议",
+              onclick: async () => {
+                const ans = await ask({ title: `驳回 AI 提议请求 #${shortId(pr.id)}`, text: `${pr.method} ${pr.url}` });
+                if (!ans) return;
+                try {
+                  await api(projectPath(`agent/proposals/${encodeURIComponent(pr.id)}/reject`, pid), { reason: ans.reason });
+                  if (!isCurrent()) return;
+                  show("已驳回该提议请求。");
+                  onRefresh({ forceFeed: true });
+                  refreshCounts();
+                } catch (e) { if (isCurrent()) show(e.message, true); }
+              },
+            }));
+          }
+
+          const reqDetailLines = [];
+          if (headersText) {
+            reqDetailLines.push(el("div", { class: "proposal-detail-sec" },
+              el("div", { class: "proposal-detail-label", text: "请求头" }),
+              el("pre", { class: "proposal-pre", text: headersText })));
+          }
+          if (bodyText) {
+            reqDetailLines.push(el("div", { class: "proposal-detail-sec" },
+              el("div", { class: "proposal-detail-label", text: `请求正文（${formatBytes(bodyText.length)}）` }),
+              el("pre", { class: "proposal-pre", text: bodyText })));
+          } else {
+            reqDetailLines.push(el("div", { class: "muted", text: "请求正文：无" }));
+          }
+
+          return el("div", { class: "proposal-card" },
+            el("div", { class: "proposal-head" },
+              el("div", { class: "chips" },
+                methodText(pr.method),
+                el("span", { class: `tag ${pr.status === "executed" || pr.status === "sent" ? "in" : pr.status === "failed" || pr.status === "rejected" ? "out" : "warn"}`, text: label(pr.status) }),
+                el("span", { class: "mono muted", text: `#${shortId(pr.id)}` })),
+              actions.length ? el("div", { class: "row-actions cols-2" }, ...actions) : null),
+            el("div", { class: "proposal-url", text: pr.url }),
+            pr.rationale ? el("div", { class: "muted", text: `理由：${pr.rationale}` }) : null,
+            el("div", { class: "proposal-payload" }, ...reqDetailLines),
+            pr.error ? el("div", { class: "inline-note bad", text: pr.error }) : null,
+            pr.exchange_id ? el("div", { class: "chips" },
+              el("span", { class: "muted", text: `已记录流量：#${shortId(pr.exchange_id)}` }),
+              el("button", {
+                type: "button",
+                class: "subtle sm",
+                text: "查看流量",
+                onclick: () => go("traffic", { selectId: pr.exchange_id }),
+              })) : null);
+        });
+
+        const codeReqNodes = (turn.code_requests || []).map((cr) => el("div", { class: "proposal-card" },
+          el("div", { class: "proposal-head" },
+            el("div", { class: "chips" },
+              el("span", { class: "tag plain", text: "请求源码" }),
+              el("span", { class: "mono", text: cr.spec }),
+              cr.symbol ? el("span", { class: "muted", text: cr.symbol }) : null),
+            el("button", {
+              type: "button",
+              class: "secondary sm",
+              text: "填入代码附件",
+              title: "仅填入下方输入框，不会自动读取或外发",
+              onclick: () => {
+                appendCsvToken(codeIn, cr.spec);
+                show(`已将 ${cr.spec} 填入代码附件输入框，请重新预览确认后发送。`);
+              },
+            })),
+          cr.why ? el("div", { class: "muted", text: `原因：${cr.why}` }) : null));
+
+        return el("div", { class: "turn-card" },
+          el("div", { class: "turn-prompt" },
+            el("span", { text: turn.prompt }),
+            el("span", { class: "muted", text: time(turn.created_at) })),
+          el("div", { class: "turn-reply", text: turn.reply }),
+          propCards.length ? el("div", { class: "proposal-list" }, ...propCards) : null,
+          codeReqNodes.length ? el("div", { class: "proposal-list" }, ...codeReqNodes) : null);
+      });
+      feed.replaceChildren(...turnNodes);
+      return { ok: true };
+    } catch (e) {
+      if (!isCurrent() || myFeedSeq !== feedSeq || !feed.isConnected) return { ok: false, stale: true };
+      if (showLoading) feed.replaceChildren(el("div", { class: "inline-note bad", text: e.message }));
+      return { ok: false, error: e };
+    }
+  };
+
+  syncServices();
+  drawManualBanner();
+  drawSessionsList();
+  drawRunsList();
+
+  const layout = el("div", { class: "copilot-layout" }, sideCol, el("div", { class: "copilot-main" }, manualBannerWrap, feed, composer));
+  if (isCurrent()) container.replaceChildren(layout);
+
+  return {
+    isConnected: () => layout.isConnected,
+    loadFeed,
+    setPollError(message) {
+      const nextMsg = message || null;
+      if (pollError === nextMsg) return;
+      pollError = nextMsg;
+      drawRunsList();
+    },
+    async sync(next) {
+      const targetChanged = next.selectedSession !== undefined && next.selectedSession !== selectedSession;
+      if (next.sessionChanged || targetChanged) {
+        sessionNavSeq += 1;
+        clearPreview();
+      }
+      if (next.pollError !== undefined) pollError = next.pollError;
+      if (next.outbound !== undefined) {
+        outbound = next.outbound;
+        syncServices();
+        drawManualBanner();
+      }
+      if (next.sessions !== undefined) sessions = next.sessions;
+      if (next.runs !== undefined) runs = next.runs;
+      if (next.selectedSession !== undefined) selectedSession = next.selectedSession;
+      drawSessionsList();
+      drawRunsList();
+      if (next.shouldRefreshFeed) {
+        return loadFeed(selectedSession, {
+          showLoading: Boolean(next.showFeedLoading),
+          force: Boolean(next.forceFeed),
+          signal: next.signal,
+        });
+      }
+      return { ok: true };
+    },
+  };
+}
+
+function renderOutboundSettings(container, pid, outbound, reloadAll) {
+  const limits = outbound.limits || {};
+  const usage = outbound.usage || {};
+  const services = outbound.services || [];
+  const prices = outbound.prices || [];
+  const usageRows = usage.rows || [];
+
+  const openPolicyDialog = async () => {
+    const baseline = {
+      level: outbound.outbound_level,
+      autonomy: outbound.autonomy_level,
+      perReq: limits.per_request_bytes || 0,
+      total: limits.total_bytes || 0,
+      hasBudget: usage.budget_micros !== null && usage.budget_micros !== undefined,
+      budgetDisplay: usage.budget_display || "",
+    };
+
+    const levelSel = el("select", {}, ["strict", "controlled", "open"].map((v) => el("option", { value: v, text: label(v) })));
+    levelSel.value = baseline.level;
+    const autoSel = el("select", {}, ["manual", "copilot", "autonomous"].map((v) => el("option", { value: v, text: label(v) })));
+    autoSel.value = baseline.autonomy;
+    const perReqIn = el("input", { type: "text", value: String(baseline.perReq) });
+    const totalIn = el("input", { type: "text", value: String(baseline.total) });
+    const budgetIn = el("input", { type: "text", value: baseline.budgetDisplay, placeholder: "如 5.00 或 0.005（留空保持不变）" });
+    const clearBudgetBox = el("input", { type: "checkbox" });
+    const reasonIn = el("input", { type: "text", placeholder: "放宽级别 / 调高限额 / 调高或清除预算 / 启用自主模式时必填" });
+
+    await formDialog({
+      title: "配置外发策略与限额",
+      text: "仅提交发生变更的配置项；任何放宽安全或成本控制的修改均须填写理由并写入审计日志。",
+      fields: [
+        el("div", { class: "form-row" }, field("外发级别", levelSel), field("AI 协作模式", autoSel)),
+        el("div", { class: "form-row" }, field("单次上限（字节）", perReqIn), field("总上限（字节）", totalIn)),
+        field("成本预算（美元，最多 6 位小数）", budgetIn),
+        baseline.hasBudget
+          ? el("label", { class: "field check" }, clearBudgetBox, el("span", { text: "清除当前成本预算限制（需填写理由）" }))
+          : null,
+        field("变更理由（放宽控制时必填）", reasonIn),
+      ],
+      okText: "保存配置",
+      wide: true,
+      onSubmit: async ({ setError }) => {
+        const reason = reasonIn.value.trim() || null;
+        const perReq = Number(perReqIn.value.trim());
+        const total = Number(totalIn.value.trim());
+        if (!Number.isInteger(perReq) || !Number.isInteger(total) || perReq < 0 || total < 0) {
+          throw new Error("字节限额必须为非负整数。");
+        }
+        const budgetRaw = budgetIn.value.trim();
+
+        const steps = [];
+        if (levelSel.value !== baseline.level) {
+          const targetLevel = levelSel.value;
+          steps.push({
+            name: "外发级别",
+            run: async () => {
+              await api(projectPath("outbound/level", pid), { level: targetLevel, reason });
+              baseline.level = targetLevel;
+              const idx = state.projects.findIndex((x) => x.id === pid);
+              if (idx >= 0) state.projects[idx].outbound_level = targetLevel;
+            },
+          });
+        }
+        if (autoSel.value !== baseline.autonomy) {
+          const targetAuto = autoSel.value;
+          steps.push({
+            name: "AI 协作模式",
+            run: async () => {
+              const updated = await api(projectPath("autonomy", pid), { autonomy_level: targetAuto, reason });
+              baseline.autonomy = targetAuto;
+              const idx = state.projects.findIndex((x) => x.id === pid);
+              if (idx >= 0) state.projects[idx] = updated;
+            },
+          });
+        }
+        if (perReq !== baseline.perReq || total !== baseline.total) {
+          steps.push({
+            name: "字节限额",
+            run: async () => {
+              await api(projectPath("outbound/limits", pid), { per_request_bytes: perReq, total_bytes: total, reason });
+              baseline.perReq = perReq;
+              baseline.total = total;
+            },
+          });
+        }
+        if (clearBudgetBox.checked) {
+          steps.push({
+            name: "清除成本预算",
+            run: async () => {
+              await api(projectPath("outbound/budget", pid), { clear: true, reason });
+              baseline.hasBudget = false;
+              baseline.budgetDisplay = "";
+              clearBudgetBox.checked = false;
+              budgetIn.value = "";
+            },
+          });
+        } else if (budgetRaw && budgetRaw !== baseline.budgetDisplay) {
+          steps.push({
+            name: "成本预算",
+            run: async () => {
+              const res = await api(projectPath("outbound/budget", pid), { budget: budgetRaw, reason });
+              baseline.hasBudget = true;
+              baseline.budgetDisplay = res.budget_display || budgetRaw;
+            },
+          });
+        }
+
+        if (!steps.length) {
+          show("未检测到配置变更。");
+          return true;
+        }
+
+        const saved = [];
+        const failed = [];
+        for (const step of steps) {
+          try {
+            await step.run();
+            saved.push(step.name);
+          } catch (err) {
+            failed.push(`${step.name}：${err && err.message ? err.message : String(err)}`);
+          }
+        }
+
+        if (saved.length > 0) {
+          updateProjectPicker();
+          updateMeta();
+          reloadAll();
+          refreshCounts();
+        }
+
+        if (failed.length > 0) {
+          const prefix = saved.length > 0 ? `已保存：${saved.join("、")}。未生效：` : "保存失败：";
+          const msg = `${prefix}${failed.join("；")}`;
+          setError(msg);
+          show(msg, true);
+          return false;
+        }
+
+        show(`已更新 ${saved.length} 项网关策略配置。`);
+        return true;
+      },
+    });
+  };
+
+  const policySummaryCard = el("div", { class: "card-box" },
+    el("div", { class: "card-box-head" },
+      el("h2", { text: "当前策略与用量概览" }),
+      el("button", { type: "button", class: "primary sm card-head-btn", text: "配置策略与限额", onclick: openPolicyDialog })),
+    el("div", { class: "stat-row" },
+      el("div", { class: "stat-tile" }, el("span", { text: "外发级别" }), el("strong", { text: label(outbound.outbound_level) }), el("small", { text: "放宽须填写审计理由" })),
+      el("div", { class: "stat-tile" }, el("span", { text: "协作模式" }), el("strong", { text: label(outbound.autonomy_level) }), el("small", { text: "人工 / Copilot / 自主" })),
+      el("div", { class: "stat-tile" }, el("span", { text: "远端字节已用" }), el("strong", { text: formatBytes(limits.used_bytes || 0) }), el("small", { text: `上限 ${formatBytes(limits.total_bytes || 0)} · 单次 ${formatBytes(limits.per_request_bytes || 0)}` })),
+      el("div", { class: "stat-tile" },
+        el("span", { text: "累计成本 / 预算" }),
+        el("strong", { text: formatUsd(usage.spent_display) }),
+        el("small", { text: usage.budget_display ? `预算上限 ${formatUsd(usage.budget_display)}` : "未设成本预算" }))));
+
+  // Services + System Credential Store Key Management
+  const addSvcBtn = el("button", {
+    type: "button",
+    class: "secondary sm card-head-btn",
+    text: "添加模型服务",
+    onclick: async () => {
+      const nameIn = el("input", { type: "text", required: true, placeholder: "例如：ollama-local 或 openai" });
+      const epIn = el("input", { type: "text", required: true, placeholder: "例如：http://127.0.0.1:11434 或 https://api.openai.com/v1" });
+      const locSel = el("select", {}, el("option", { value: "local", text: "本地（仅限回环地址）" }), el("option", { value: "external", text: "远端（经脱敏与外发控制）" }));
+      const protoSel = el("select", {}, ["ollama", "openai", "anthropic"].map((v) => el("option", { value: v, text: label(v) })));
+      const keyIn = el("input", { type: "password", autocomplete: "off", placeholder: "可选：API Key（存入系统凭据库，不落明文）" });
+      epIn.addEventListener("input", () => {
+        const v = epIn.value.trim();
+        if (/^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])/i.test(v)) locSel.value = "local";
+        else if (/^https?:\/\//i.test(v)) locSel.value = "external";
+      });
+      const added = await formDialog({
+        title: "添加模型服务",
+        text: "API Key 会写入操作系统凭据管理器，绝不保存在项目数据库或配置文件中。",
+        fields: [
+          field("服务名称（必填）", nameIn),
+          field("接口地址（必填）", epIn),
+          el("div", { class: "form-row" }, field("运行位置", locSel), field("协议", protoSel)),
+          field("API Key（可选）", keyIn),
+        ],
+        okText: "添加服务",
+        onSubmit: async () => {
+          const name = nameIn.value.trim();
+          const endpoint = epIn.value.trim();
+          if (!name) throw new Error("请输入服务名称。");
+          if (!endpoint) throw new Error("请输入接口地址。");
+          await api(projectPath("outbound/services", pid), {
+            name,
+            endpoint,
+            locality: locSel.value,
+            protocol: protoSel.value,
+            api_key: keyIn.value.trim() || null,
+          });
+          return name;
+        },
+      });
+      if (!added) return;
+      show(`已添加模型服务「${added}」。`);
+      reloadAll();
+      refreshCounts();
+    },
+  });
+
+  const svcCard = el("div", { class: "card-box" },
+    el("div", { class: "card-box-head" }, el("h2", { text: `模型服务（${services.length}）` }), addSvcBtn),
+    el("div", { class: "table-wrap" }, table([
+      { label: "名称", cls: "tight", cell: (s) => el("strong", { text: s.name }) },
+      { label: "端点", cls: "mono", cell: (s) => s.endpoint },
+      { label: "位置 / 协议", cls: "tight", cell: (s) => `${label(s.locality)} · ${label(s.protocol)}` },
+      { label: "凭据", cls: "tight", cell: (s) => el("span", { class: `tag ${s.has_key ? "in" : "plain"}`, text: s.has_key ? "已存 Key" : "无 Key" }) },
+      { label: "状态", cls: "tight", cell: (s) => statusTag(s.status) },
+      {
+        label: "操作",
+        cls: "proj-actions-cell",
+        thCls: "proj-actions-col",
+        cell: (s) => el("div", { class: "row-actions cols-2" },
+          el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: s.has_key ? "更新 Key" : "设置 Key",
+            onclick: async () => {
+              const keyIn = el("input", { type: "password", autocomplete: "off", placeholder: "输入新 API Key" });
+              const delBox = el("input", { type: "checkbox" });
+              const res = await formDialog({
+                title: `管理服务「${s.name}」的 API Key`,
+                text: "仅写入系统凭据库，不在界面回显。",
+                fields: [
+                  field("API Key", keyIn),
+                  s.has_key ? el("label", { class: "field check" }, delBox, el("span", { text: "删除已存 API Key" })) : null,
+                ],
+                okText: "保存",
+                onSubmit: async () => {
+                  if (!delBox.checked && !keyIn.value.trim()) {
+                    throw new Error("请输入新的 API Key，或勾选「删除已存 API Key」。");
+                  }
+                  await api(projectPath(`outbound/services/${encodeURIComponent(s.name)}/key`, pid),
+                    delBox.checked ? { delete: true } : { api_key: keyIn.value.trim() });
+                  return delBox.checked ? "deleted" : "updated";
+                },
+              });
+              if (!res) return;
+              show(res === "deleted" ? "已删除系统凭据库中的 Key。" : "已更新 API Key。");
+              reloadAll();
+              refreshCounts();
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: s.status === "active" ? "停用" : "启用",
+            onclick: async () => {
+              try {
+                await api(projectPath(`outbound/services/${encodeURIComponent(s.name)}/status`, pid), {
+                  status: s.status === "active" ? "disabled" : "active",
+                });
+                reloadAll();
+                refreshCounts();
+              } catch (e) { show(e.message, true); }
+            },
+          })),
+      },
+    ], services, null, "", "尚未配置模型服务；点击右上角「添加模型服务」开始。")));
+
+  const openPriceDialog = async (preset = null) => {
+    if (!services.length) {
+      show("请先添加模型服务后再配置单价。", true);
+      return;
+    }
+    const svcSel = el("select", {}, services.map((s) => el("option", { value: s.name, text: s.name })));
+    if (preset && preset.service && services.some((s) => s.name === preset.service)) {
+      svcSel.value = preset.service;
+    }
+    const modIn = el("input", { type: "text", required: true, value: preset ? (preset.model || "") : "", placeholder: "模型名" });
+    const inIn = el("input", { type: "text", required: true, value: preset ? (preset.input_display || "") : "", placeholder: "输入 $/1M tokens，如 2.50" });
+    const outIn = el("input", { type: "text", required: true, value: preset ? (preset.output_display || "") : "", placeholder: "输出 $/1M tokens，如 10.00" });
+    const rsnIn = el("input", { type: "text", placeholder: "下调已有单价时必填理由" });
+    const saved = await formDialog({
+      title: preset ? `编辑模型单价（${preset.service} / ${preset.model}）` : "设置模型单价（每百万 tokens）",
+      text: "单价支持最多 6 位小数（微美元精度）；下调已有单价必须填写审计理由。",
+      fields: [
+        field("服务", svcSel),
+        field("模型名（必填）", modIn),
+        el("div", { class: "form-row" }, field("输入单价 ($/1M)", inIn), field("输出单价 ($/1M)", outIn)),
+        field("修改理由（下调时必填）", rsnIn),
+      ],
+      okText: "保存单价",
+      onSubmit: async () => {
+        const model = modIn.value.trim();
+        const input = inIn.value.trim();
+        const output = outIn.value.trim();
+        if (!model || !input || !output) throw new Error("请完整填写模型名与输入/输出单价。");
+        await api(projectPath("outbound/prices", pid), {
+          service: svcSel.value,
+          model,
+          input,
+          output,
+          reason: rsnIn.value.trim() || null,
+        });
+        return true;
+      },
+    });
+    if (!saved) return;
+    show("模型单价已更新。");
+    reloadAll();
+    refreshCounts();
+  };
+
+  const addPriceBtn = el("button", {
+    type: "button",
+    class: "secondary sm card-head-btn",
+    text: "设置模型单价",
+    disabled: !services.length,
+    title: services.length ? "配置或更新模型每百万 token 单价" : "请先添加模型服务",
+    onclick: () => openPriceDialog(null),
+  });
+
+  const priceCard = el("div", { class: "card-box" },
+    el("div", { class: "card-box-head" }, el("h2", { text: `模型单价（${prices.length}）` }), addPriceBtn),
+    el("div", { class: "table-wrap" }, table([
+      { label: "服务", cls: "tight", cell: (p) => el("strong", { text: p.service }) },
+      { label: "模型", cls: "mono", cell: (p) => p.model },
+      { label: "输入单价 / 1M", cls: "num", cell: (p) => formatUsd(p.input_display) },
+      { label: "输出单价 / 1M", cls: "num", cell: (p) => formatUsd(p.output_display) },
+      { label: "更新时间", cls: "num hide-sm", cell: (p) => shortTime(p.updated_at) },
+      {
+        label: "操作",
+        cls: "proj-actions-cell single",
+        thCls: "proj-actions-col single",
+        cell: (p) => el("button", {
+          type: "button",
+          class: "subtle sm",
+          text: "编辑",
+          onclick: () => openPriceDialog(p),
+        }),
+      },
+    ], prices, null, "", "尚未配置模型单价；未配置单价的调用将记为未计价调用。")));
+
+  const usageCard = el("div", { class: "card-box" },
+    el("div", { class: "card-box-head" }, el("h2", { text: `分模型用量与成本（${usageRows.length}）` })),
+    el("div", { class: "table-wrap" }, table([
+      { label: "服务 / 模型", cls: "mono", cell: (r) => `${r.service} · ${r.model}` },
+      { label: "调用次数", cls: "num", cell: (r) => String(r.calls ?? 0) },
+      { label: "输入 / 输出 Tokens", cls: "num", cell: (r) => `${r.input_tokens ?? 0} / ${r.output_tokens ?? 0}` },
+      {
+        label: "累计费用",
+        cls: "num",
+        cell: (r) => el("span", { class: "chips" },
+          el("span", { text: formatUsd(r.cost_display) }),
+          r.unpriced_calls > 0 ? el("span", { class: "tag warn", text: `含 ${r.unpriced_calls} 次未计价` }) : null),
+      },
+    ], usageRows, null, "", "暂无模型用量记录。")));
+
+  const logCard = el("div", { class: "card-box" },
+    el("div", { class: "card-box-head" }, el("h2", { text: `外发决策日志（最近 ${(outbound.records || []).length} 条）` })),
+    el("div", { class: "table-wrap" }, table([
+      { label: "时间", cls: "num", cell: (r) => shortTime(r.created_at) },
+      { label: "服务 / 模型", cls: "mono", cell: (r) => `${r.service} · ${r.model}` },
+      { label: "判定", cls: "tight", cell: (r) => el("span", { class: `tag ${r.decision === "denied" ? "out" : "in"}`, text: label(r.decision) }) },
+      { label: "字节", cls: "num", cell: (r) => formatBytes(r.bytes_sent) },
+      { label: "理由", cell: (r) => r.reason || label(r.decided_by) },
+    ], outbound.records || [], null, "", "暂无外发记录。")));
+
+  container.replaceChildren(el("div", { class: "panel-scroll" }, policySummaryCard, svcCard, priceCard, usageCard, logCard));
+}
+
+// =========================================================================
 // Views
 // =========================================================================
 
 const views = {
+  // History project selector & manager view
+  async projects(root) {
+    if (!state.projects.length) {
+      renderEmptyWorkspace(root);
+      return;
+    }
+    const filter = { q: "", status: "all", scenario: "all", sort: "recent" };
+
+    const search = el("input", {
+      type: "search",
+      placeholder: "搜索历史项目名称、场景或 ID…",
+      "aria-label": "搜索历史项目",
+    });
+    const scenarioSel = el("select", { "aria-label": "按场景筛选" },
+      el("option", { value: "all", text: "全部场景" }),
+      ...SCENARIOS.map((s) => el("option", { value: s.value, text: label(s.value) })));
+    const sortSel = el("select", { "aria-label": "排序方式" },
+      el("option", { value: "recent", text: "按最近使用" }),
+      el("option", { value: "updated", text: "按最近更新" }),
+      el("option", { value: "created", text: "按创建时间" }),
+      el("option", { value: "name", text: "按名称排序" }));
+    const countLabel = el("span", { class: "toolbar-count" });
+
+    const strip = el("div", { class: "strip" });
+    const listPane = el("div", { class: "pane fill" });
+
+    const drawStrip = () => {
+      const total = state.projects.length;
+      const active = state.projects.filter((p) => p.status === "active").length;
+      const archived = total - active;
+      const chip = (key, caption, count, tone) => el("button", {
+        type: "button",
+        class: `chip-btn${count === 0 ? " is-zero" : ""}${tone ? ` tone-${tone}` : ""}`,
+        "aria-pressed": String(filter.status === key),
+        onclick: () => {
+          filter.status = key;
+          drawStrip();
+          drawList();
+        },
+      },
+      tone ? el("span", { class: "dot", "aria-hidden": "true" }) : null,
+      el("span", { text: caption }),
+      el("span", { class: "n", text: String(count) }));
+
+      strip.replaceChildren(
+        el("div", { class: "strip-group" },
+          chip("all", "全部", total, ""),
+          chip("active", "生效", active, "ok"),
+          chip("archived", "已归档", archived, "warn")),
+        el("div", { class: "strip-right" }, countLabel));
+    };
+
+    const drawList = () => {
+      const list = sortProjects(state.projects, filter.sort).filter((p) => {
+        if (filter.status === "active" && p.status !== "active") return false;
+        if (filter.status === "archived" && p.status === "active") return false;
+        if (filter.scenario !== "all" && p.scenario !== filter.scenario) return false;
+        return matchesProjectQuery(p, filter.q);
+      });
+      countLabel.textContent = `显示 ${list.length} / ${state.projects.length} 个项目`;
+      if (!list.length) {
+        listPane.replaceChildren(el("div", { class: "empty" },
+          el("p", { text: "没有符合条件的历史项目。" }),
+          el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: "清空筛选",
+            onclick: () => {
+              filter.q = "";
+              filter.status = "all";
+              filter.scenario = "all";
+              search.value = "";
+              scenarioSel.value = "all";
+              drawStrip();
+              drawList();
+            },
+          })));
+        return;
+      }
+
+      const hasArchivedRow = list.some((x) => x.status !== "active");
+      const body = el("tbody", {}, list.map((p) => {
+        const isCurrent = p.id === state.pid;
+        const isArchived = p.status !== "active";
+        const lastVisit = Number(state.recent[p.id]) || 0;
+        const openProject = () => selectProject(p.id, { targetView: "overview" });
+        const lifecycleAction = async (kind) => {
+          const cfg = kind === "archive"
+            ? { title: "归档项目", text: `归档后「${p.name}」变为只读，所有主动范围判定均拒绝。`, endpoint: "archive", done: `已归档项目「${p.name}」。` }
+            : kind === "reactivate"
+              ? { title: "重新激活项目", text: `恢复「${p.name}」为可写入状态。`, endpoint: "reactivate", done: `已重新激活项目「${p.name}」。` }
+              : { title: "清理归档流量正文", text: `删除「${p.name}」原始请求/响应正文以释放空间，保留流量元数据与已确认发现的证据。`, endpoint: "purge-bodies", done: `已清理「${p.name}」的流量正文。` };
+          const answer = await ask({ title: cfg.title, text: cfg.text });
+          if (!answer) return;
+          try {
+            const res = await api(projectPath(cfg.endpoint, p.id), { reason: answer.reason });
+            if (kind !== "purge") {
+              const idx = state.projects.findIndex((x) => x.id === p.id);
+              if (idx >= 0) state.projects[idx] = res;
+              updateProjectPicker();
+              updateMeta();
+            }
+            show(kind === "purge"
+              ? `已清理 ${res.exchanges} 条流量的正文（释放 ${formatBytes(res.bytes)}）。`
+              : cfg.done);
+            drawStrip();
+            drawList();
+            if (p.id === state.pid) refreshCounts();
+          } catch (e) { show(e.message, true); }
+        };
+        const rowBtns = [
+          el("button", {
+            type: "button",
+            class: `${isCurrent ? "subtle" : "secondary"} sm proj-action-btn`,
+            text: isCurrent ? "继续查看" : "进入项目",
+            onclick: (e) => {
+              e.stopPropagation();
+              openProject();
+            },
+          }),
+          el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: isArchived ? "重新激活" : "归档",
+            onclick: (e) => {
+              e.stopPropagation();
+              lifecycleAction(isArchived ? "reactivate" : "archive");
+            },
+          }),
+        ];
+        if (hasArchivedRow) {
+          rowBtns.push(isArchived
+            ? el("button", {
+                type: "button",
+                class: "danger sm",
+                text: "清理正文",
+                onclick: (e) => {
+                  e.stopPropagation();
+                  lifecycleAction("purge");
+                },
+              })
+            : el("span", { class: "row-actions-placeholder", "aria-hidden": "true" }));
+        }
+        const tr = el("tr", {
+          class: isArchived ? "proj-row-archived" : null,
+          "aria-selected": isCurrent ? "true" : null,
+          tabIndex: 0,
+          onclick: openProject,
+          onkeydown: (e) => { if (e.key === "Enter") openProject(); },
+        },
+        el("td", { class: "title" },
+          el("div", { class: "proj-name-row" },
+            el("span", { class: projectDotClass(p), "aria-hidden": "true" }),
+            el("span", { class: "proj-name-text", text: p.name, title: p.name }),
+            isCurrent ? el("span", { class: "tag current", text: "当前" }) : null,
+            isArchived ? el("span", { class: "tag warn", text: "已归档 · 只读" }) : null),
+          el("span", { class: "cell-sub", title: p.id, text: `ID ${shortId(p.id)}` })),
+        el("td", { class: "tight" }, el("span", { class: "tag plain", text: label(p.scenario) })),
+        el("td", { class: "tight" }, el("span", { class: "tag plain", text: label(p.outbound_level) })),
+        el("td", { class: "num hide-sm" }, lastVisit ? shortTime(lastVisit) : (p.updated_at ? shortTime(p.updated_at) : "—")),
+        el("td", { class: "num hide-sm" }, p.created_at ? shortTime(p.created_at) : "—"),
+        el("td", { class: "proj-actions-cell" }, el("div", { class: `row-actions ${hasArchivedRow ? "cols-3" : "cols-2"}` }, ...rowBtns)));
+        return tr;
+      }));
+
+      listPane.replaceChildren(el("table", {},
+        el("thead", {}, el("tr", {},
+          el("th", { text: "项目名称" }),
+          el("th", { text: "场景" }),
+          el("th", { text: "外发级别" }),
+          el("th", { class: "hide-sm", text: "最近活动" }),
+          el("th", { class: "hide-sm", text: "创建时间" }),
+          el("th", { class: "proj-actions-col", text: "操作" }))),
+        body));
+    };
+
+    search.addEventListener("input", () => { filter.q = search.value; drawList(); });
+    scenarioSel.addEventListener("change", () => { filter.scenario = scenarioSel.value; drawList(); });
+    sortSel.addEventListener("change", () => { filter.sort = sortSel.value; drawList(); });
+
+    const newBtn = el("button", { type: "button", class: "primary", onclick: () => createProject("pentest") },
+      icon("i-plus"), el("span", { text: "新建项目" }));
+
+    root.append(el("div", { class: "workbench" },
+      heading("项目", "选择历史项目继续分析，或新建一个本地隔离的工作项目",
+        el("div", { class: "toolbar" }, search, scenarioSel, sortSel, newBtn)),
+      el("div", { class: "board" }, strip, listPane)));
+
+    drawStrip();
+    drawList();
+  },
+
   // Mission Control home (Prototype E): numbered telemetry strip + live triage workbench + persistent intel rail.
   async overview(root, ctx) {
     const pid = ctx.pid;
@@ -1042,12 +3093,21 @@ const views = {
     let list = el("div", { class: "pane list" });
     const detail = detailPane("i-observations", "选择左侧条目立即查看并处理。");
 
-    const reloadAll = async () => { await render(); refreshCounts(); };
-    for (const [btn, run] of [[importBtn, importDialog], [scanBtn, scanDialog]]) {
+    const reloadAll = async (keepId) => {
+      const keys = Object.keys(RESOURCE_LABELS);
+      const fetched = await Promise.all(keys.map((k) => fetchResource(k, pid)));
+      if (ctx.isStale()) return;
+      keys.forEach((k, i) => { resources[k] = fetched[i]; });
+      drawTelemetry();
+      drawSheet(keepId);
+      drawIntel();
+      refreshCounts();
+    };
+    for (const [btn, run] of [[importBtn, () => importDialog(pid)], [scanBtn, () => scanDialog(pid)]]) {
       btn.addEventListener("click", async () => {
         importBtn.disabled = scanBtn.disabled = true;
-        try { if (await run()) await reloadAll(); }
-        catch (e) { show(e.message, true); }
+        try { if (await run() && !ctx.isStale()) await reloadAll(); }
+        catch (e) { if (!ctx.isStale()) show(e.message, true); }
         finally { importBtn.disabled = scanBtn.disabled = false; }
       });
     }
@@ -1089,7 +3149,7 @@ const views = {
         list.replaceWith(list = table([
           { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
           { label: "线索与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
-        ], visible, (r) => observationDetail(detailBox(detail), r, reloadAll), "pane list", "当前没有待分诊线索。"));
+        ], visible, (r) => observationDetail(detailBox(detail), r, reloadAll, pid), "pane list", "当前没有待分诊线索。"));
         detail.reset();
         reselect(list, visible, keepId, true);
       } else if (activeTab === "traffic") {
@@ -1103,7 +3163,7 @@ const views = {
           { label: "METHOD", cls: "tight", cell: (r) => methodText(r.method) },
           { label: "ENDPOINT", cls: "url", cell: (r) => urlLine(r.url) },
           { label: "STATUS", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "ERR" }) : statusCode(r.status) },
-        ], visible, (r) => exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, reloadAll), "pane list", "没有匹配的流量记录。"));
+        ], visible, (r) => exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, reloadAll, pid), "pane list", "没有匹配的流量记录。"));
         detail.reset();
         reselect(list, visible, keepId, true);
       } else {
@@ -1120,7 +3180,7 @@ const views = {
           { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
           { label: "标题与位置", cls: "title", cell: (r) => titleCell(r.title, r.location, r.vuln_class) },
           { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-        ], visible, (r) => findingDetail(detailBox(detail), r.id, reloadAll), "pane list", emptyText));
+        ], visible, (r) => findingDetail(detailBox(detail), r.id, reloadAll, pid), "pane list", emptyText));
         detail.reset();
         reselect(list, visible, keepId, true);
       }
@@ -1251,10 +3311,13 @@ const views = {
           el("div", { class: "ih", onclick: () => go("rules") }, el("span", { text: "ACTIVE SCOPE GUARD" }), el("b", { text: "默认拒绝" })),
           liveRules.length === 0
             ? el("p", { class: "muted", text: "尚未配置允许规则（所有主动请求默认拒绝）" })
-            : liveRules.map((r) => el("div", { class: "rule-mini" },
-              el("span", { class: r.effect === "deny" ? "r-deny" : "r-allow", text: r.effect === "deny" ? "DENY" : "ALLOW" }),
-              el("span", { class: "r-target", title: r.target, text: r.target }),
-              el("span", { class: "r-ops", text: String(r.operations || "").split(",").map(label).slice(0, 1).join("") }))));
+            : liveRules.map((r) => {
+                const opsText = String(r.operations || "").split(",").map((s) => label(s.trim())).filter(Boolean).join("、");
+                return el("div", { class: "rule-mini" },
+                  el("span", { class: r.effect === "deny" ? "r-deny" : "r-allow", text: r.effect === "deny" ? "DENY" : "ALLOW" }),
+                  el("span", { class: "r-target", title: r.target, text: r.target }),
+                  el("span", { class: "r-ops", title: opsText, text: opsText }));
+              }));
       }
 
       intelCol.replaceWith(intelCol = el("aside", { class: "intel-col", "aria-label": "项目情报" }, riskCard, tandemCard, hotCard, scopeCard));
@@ -1284,13 +3347,152 @@ const views = {
     const detail = detailPane("i-traffic", "选择一条请求，查看 Raw HTTP 请求与响应报文。");
     const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
 
+    const proxyBar = el("div", { class: "proxy-bar" });
+    let selectedExchangeId = preset.selectId || null;
+    const openCaDialog = async () => {
+      try {
+        const info = await api("/api/ca");
+        const dlBtn = el("button", {
+          type: "button",
+          class: "primary sm",
+          text: "下载 CA 证书 (.pem)",
+          onclick: async () => {
+            dlBtn.disabled = true;
+            try {
+              const blob = await apiBlob(info.download_url || "/api/ca.pem");
+              downloadBlob(blob, "tandemsec-ca.pem");
+            } catch (e) { show(e.message, true); }
+            finally { dlBtn.disabled = false; }
+          },
+        });
+        await formDialog({
+          title: "本机代理 CA 证书",
+          text: "仅用于抓取本机浏览器 HTTPS 流量；建议在独立浏览器 Profile 中临时信任，不建议随意修改系统全局信任库。",
+          fields: [
+            el("div", { class: "cmd-row" }, el("code", { text: info.cert_path || "" }), copyButton(info.cert_path || ""), dlBtn),
+          ],
+          okText: "关闭",
+          closeOnly: true,
+          wide: true,
+        });
+      } catch (e) { show(e.message, true); }
+    };
+
+    const drawProxyBar = async () => {
+      let st;
+      try {
+        st = await api(projectPath("proxy/status", pid));
+      } catch (_) {
+        proxyBar.replaceChildren(el("div", { class: "proxy-info", text: "抓包代理状态暂不可用" }));
+        return;
+      }
+      if (ctx.isStale()) return;
+      const caBtn = el("button", { type: "button", class: "subtle sm", text: "CA 证书", onclick: openCaDialog });
+      if (st.running) {
+        const stopBtn = el("button", {
+          type: "button",
+          class: "danger sm",
+          text: "停止代理",
+          onclick: async () => {
+            let force = false;
+            if (!st.same_project) {
+              const confirmed = await formDialog({
+                title: "停止其他项目的抓包代理",
+                text: `当前代理正在为项目 #${shortId(st.project_id)} 监听（http://${st.addr}），确认强制停止吗？`,
+                fields: [],
+                okText: "确认停止",
+              });
+              if (!confirmed) return;
+              force = true;
+            }
+            stopBtn.disabled = true;
+            try {
+              await api(projectPath("proxy/stop", pid), force ? { force: true } : {});
+              if (ctx.isStale()) return;
+              show("已停止本机抓包代理。");
+              await drawProxyBar();
+            } catch (e) { if (!ctx.isStale()) show(e.message, true); stopBtn.disabled = false; }
+          },
+        });
+        const refreshBtn = el("button", {
+          type: "button",
+          class: "subtle sm",
+          text: "刷新流量",
+          onclick: () => { load(selectedExchangeId); refreshCounts(); },
+        });
+        const labelText = st.same_project
+          ? "HTTPS 抓包代理运行中："
+          : `代理正在为其他项目运行（${shortId(st.project_id)}）：`;
+        proxyBar.replaceChildren(
+          el("div", { class: "proxy-info" },
+            el("span", { class: "proj-dot is-active", "aria-hidden": "true" }),
+            el("span", { text: labelText }),
+            el("b", { text: `http://${st.addr}` }),
+            el("span", { class: "tag plain", text: st.block ? "范围外拦截" : "范围外仅标记" })),
+          el("div", { class: "proxy-actions" }, copyButton(`http://${st.addr}`, "复制地址"), refreshBtn, caBtn, stopBtn));
+      } else {
+        const startBtn = el("button", {
+          type: "button",
+          class: "secondary sm",
+          text: "启动抓包代理",
+          onclick: async () => {
+            const portInput = el("input", { type: "text", value: "8080", placeholder: "0 为自动端口" });
+            const blockBox = el("input", { type: "checkbox" });
+            const insecureBox = el("input", { type: "checkbox" });
+            const started = await formDialog({
+              title: "启动本机 HTTPS 抓包代理",
+              text: "代理严格仅监听 127.0.0.1；规则变更会自动同步到运行中的代理。",
+              fields: [
+                field("监听端口（0 表示自动选择空闲端口）", portInput),
+                el("label", { class: "field check" }, blockBox, el("span", { text: "直接拦截范围外请求（不勾选则仅标记为范围外）" })),
+                el("label", { class: "field check" }, insecureBox, el("span", { text: "忽略目标站点自签名 TLS 证书校验（仅限内网靶场）" })),
+              ],
+              okText: "启动监听",
+              onSubmit: async () => {
+                const portNum = Number(portInput.value.trim() || "0");
+                if (!Number.isInteger(portNum) || portNum < 0 || portNum > 65535) {
+                  throw new Error("端口必须是 0 到 65535 之间的整数。");
+                }
+                return api(projectPath("proxy/start", pid), {
+                  port: portNum,
+                  block: blockBox.checked,
+                  insecure: insecureBox.checked,
+                });
+              },
+            });
+            if (!started || ctx.isStale()) return;
+            show(`抓包代理已启动：http://${started.addr}`);
+            await drawProxyBar();
+          },
+        });
+        proxyBar.replaceChildren(
+          el("div", { class: "proxy-info" },
+            el("span", { class: "proj-dot", "aria-hidden": "true" }),
+            el("span", { text: "本机 HTTPS 抓包代理未启动（仅 127.0.0.1 回环监听）" })),
+          el("div", { class: "proxy-actions" }, caBtn, startBtn));
+      }
+    };
+
     root.append(el("div", { class: "workbench" },
-      heading("HTTP 流量", "高密度请求历史与 Raw 报文检视器（支持 ↑↓ 切行、复制报文与重放）", search, count),
+      heading("HTTP 流量", "高密度请求历史、本机抓包代理与 Raw 报文检视器（支持 ↑↓ 切行与重放）", search, count),
+      proxyBar,
       board));
+    drawProxyBar();
 
     let rawRows = [];
     let filterMode = preset.filterMode || "all";
     let originFilter = "";
+
+    const setFilterMode = (next) => {
+      const prevScope = filterMode === "in" || filterMode === "out" ? filterMode : "";
+      const nextScope = next === "in" || next === "out" ? next : "";
+      filterMode = next;
+      if (prevScope !== nextScope) {
+        load(selectedExchangeId).catch((e) => { if (!ctx.isStale()) show(e.message, true); });
+      } else {
+        applyFilter(selectedExchangeId);
+      }
+    };
 
     const applyFilter = (keep) => {
       const visible = rawRows.filter((r) => {
@@ -1309,10 +3511,10 @@ const views = {
 
       strip.replaceWith(strip = el("div", { class: "strip" },
         el("div", { class: "strip-group" },
-          chipBtn({ text: "全部", count: rawRows.length >= 500 ? "500+" : rawRows.length, active: filterMode === "all", onclick: () => { filterMode = "all"; applyFilter(); } }),
-          chipBtn({ text: "范围内", count: inCount, tone: "ok", active: filterMode === "in", onclick: () => { filterMode = filterMode === "in" ? "all" : "in"; applyFilter(); } }),
-          chipBtn({ text: "范围外", count: outCount, tone: outCount ? "bad" : "gray", active: filterMode === "out", onclick: () => { filterMode = filterMode === "out" ? "all" : "out"; applyFilter(); } }),
-          chipBtn({ text: "出错", count: errCount, tone: errCount ? "warn" : "gray", active: filterMode === "err", onclick: () => { filterMode = filterMode === "err" ? "all" : "err"; applyFilter(); } })),
+          chipBtn({ text: "全部", count: filterMode === "in" || filterMode === "out" ? undefined : (rawRows.length >= 500 ? "500+" : rawRows.length), active: filterMode === "all", onclick: () => setFilterMode("all") }),
+          chipBtn({ text: "范围内", count: filterMode === "out" ? undefined : inCount, tone: "ok", active: filterMode === "in", onclick: () => setFilterMode(filterMode === "in" ? "all" : "in") }),
+          chipBtn({ text: "范围外", count: filterMode === "in" ? undefined : outCount, tone: outCount || filterMode === "out" ? "bad" : "gray", active: filterMode === "out", onclick: () => setFilterMode(filterMode === "out" ? "all" : "out") }),
+          chipBtn({ text: "出错", count: errCount, tone: errCount ? "warn" : "gray", active: filterMode === "err", onclick: () => setFilterMode(filterMode === "err" ? "all" : "err") })),
         el("span", { class: "strip-sep", "aria-hidden": "true" }),
         el("div", { class: "strip-group" },
           ...ORIGINS.map((o) => {
@@ -1323,7 +3525,7 @@ const views = {
               count: n,
               tone,
               active: originFilter === o,
-              onclick: () => { originFilter = originFilter === o ? "" : o; applyFilter(); },
+              onclick: () => { originFilter = originFilter === o ? "" : o; applyFilter(selectedExchangeId); },
             });
           }))));
 
@@ -1333,7 +3535,10 @@ const views = {
         { label: "STATUS", cls: "num", cell: (r) => r.error ? el("span", { class: "tag warn", text: "ERR" }) : statusCode(r.status) },
         { label: "TIME", cls: "num muted-num hide-sm", cell: (r) => r.duration_ms === null || r.duration_ms === undefined ? "" : `${r.duration_ms}ms` },
         { label: "ORIGIN", cls: "tight hide-sm", cell: (r) => compactOrigin(r.origin, r.origin_detail) },
-      ], visible, (r) => exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, load), "pane list", "当前筛选条件下没有流量记录。"));
+      ], visible, (r) => {
+        selectedExchangeId = r.id;
+        exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, load, pid);
+      }, "pane list", "当前筛选条件下没有流量记录。"));
       detail.reset();
       reselect(list, visible, keep);
     };
@@ -1343,6 +3548,8 @@ const views = {
       const seq = ++loadSeq;
       const query = new URLSearchParams();
       if (search.value) query.set("url", search.value);
+      if (filterMode === "in") query.set("in_scope", "true");
+      else if (filterMode === "out") query.set("in_scope", "false");
       const rows = await api(projectPath(`exchanges?${query}`, pid));
       if (ctx.isStale() || loadSeq !== seq) return;
       rawRows = rows;
@@ -1352,9 +3559,9 @@ const views = {
     let timer = null;
     search.addEventListener("input", () => {
       clearTimeout(timer);
-      timer = setTimeout(() => load().catch((e) => { if (!ctx.isStale()) show(e.message, true); }), 220);
+      timer = setTimeout(() => load(selectedExchangeId).catch((e) => { if (!ctx.isStale()) show(e.message, true); }), 220);
     });
-    await load();
+    await load(selectedExchangeId);
   },
 
   async observations(root, ctx) {
@@ -1364,6 +3571,7 @@ const views = {
     const search = el("input", { type: "search", placeholder: "搜索标题、文件、规则或来源", "aria-label": "筛选观察结果" });
     const all = el("input", { type: "checkbox", id: "obs-all" });
     const promote = el("button", { class: "primary", type: "button", disabled: true, text: "转为发现" });
+    const manualBtn = el("button", { type: "button", text: "手动记录" });
     const importButton = el("button", { type: "button", text: "导入结果" });
     const scanButton = el("button", { type: "button", text: "运行扫描" });
     let strip = el("div", { class: "strip" });
@@ -1373,8 +3581,8 @@ const views = {
     const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
 
     root.append(el("div", { class: "workbench" },
-      heading("观察结果", "工具与 AI 助手产出的线索，仅人工可转为发现",
-        search, el("label", { class: "check-inline" }, all, "显示已处理"), importButton, scanButton, promote),
+      heading("观察结果", "工具、AI 助手与人工记录的线索，仅人工可转为发现",
+        search, el("label", { class: "check-inline" }, all, "显示已处理"), manualBtn, importButton, scanButton, promote),
       board));
 
     let rawRows = [];
@@ -1473,7 +3681,7 @@ const views = {
       if (all.checked) obsColumns.push({ label: "状态", cls: "tight", cell: (r) => statusTag(r.status) });
       obsColumns.push({ label: "来源", cls: "tight hide-sm", cell: (r) => originChip(r.origin, r.origin_detail) });
 
-      list.replaceWith(list = table(obsColumns, visible, (r) => observationDetail(detailBox(detail), r, load), "pane list", "当前筛选条件下没有观察结果。"));
+      list.replaceWith(list = table(obsColumns, visible, (r) => observationDetail(detailBox(detail), r, load, pid), "pane list", "当前筛选条件下没有观察结果。"));
       detail.reset();
       reselect(list, visible, keep);
     };
@@ -1497,12 +3705,52 @@ const views = {
         refreshCounts();
       } catch (e) { show(e.message, true); }
     });
-    for (const [button, run] of [[importButton, importDialog], [scanButton, scanDialog]]) {
+    manualBtn.addEventListener("click", async () => {
+      const titleInput = el("input", { type: "text", required: true, placeholder: "简述可疑点或测试现象" });
+      const sevSel = el("select", {}, el("option", { value: "", text: "未分级" }),
+        ...SEVERITIES.map((s) => el("option", { value: s, text: label(s) })));
+      const classInput = el("input", { type: "text", placeholder: "例如：IDOR / CWE-89 / XSS（可选）" });
+      const urlInput = el("input", { type: "text", placeholder: "例如：https://example.com/api/orders/2（可选）" });
+      const methodSel = el("select", {}, ["", "GET", "POST", "PUT", "DELETE", "PATCH"].map((m) => el("option", { value: m, text: m || "不指定" })));
+      const paramInput = el("input", { type: "text", placeholder: "可疑参数名（可选）" });
+      const detailInput = el("textarea", { rows: 4, placeholder: "记录复现步骤、请求差异或初步判断…" });
+      const saved = await formDialog({
+        title: "手动记录观察结果",
+        text: "录入后记为人工来源，可直接勾选转为发现。",
+        fields: [
+          field("标题（必填）", titleInput),
+          el("div", { class: "form-row" }, field("严重度", sevSel), field("漏洞类型", classInput)),
+          field("相关 URL（可选）", urlInput),
+          el("div", { class: "form-row" }, field("HTTP 方法", methodSel), field("参数名", paramInput)),
+          field("详情说明", detailInput),
+        ],
+        okText: "保存记录",
+        wide: true,
+        onSubmit: async () => {
+          const title = titleInput.value.trim();
+          if (!title) throw new Error("请输入标题。");
+          return api(projectPath("observations", pid), {
+            title,
+            severity: sevSel.value || null,
+            vuln_class: classInput.value.trim() || null,
+            url: urlInput.value.trim() || null,
+            method: methodSel.value || null,
+            parameter: paramInput.value.trim() || null,
+            detail: detailInput.value.trim() || null,
+          });
+        },
+      });
+      if (!saved || ctx.isStale()) return;
+      show("已记录一条人工观察结果。");
+      await load();
+      refreshCounts();
+    });
+    for (const [button, run] of [[importButton, () => importDialog(pid)], [scanButton, () => scanDialog(pid)]]) {
       button.addEventListener("click", async () => {
         importButton.disabled = scanButton.disabled = true;
         try {
-          if (await run()) { await load(); refreshCounts(); }
-        } catch (e) { show(e.message, true); }
+          if (await run() && !ctx.isStale()) { await load(); refreshCounts(); }
+        } catch (e) { if (!ctx.isStale()) show(e.message, true); }
         finally { importButton.disabled = scanButton.disabled = false; }
       });
     }
@@ -1516,13 +3764,14 @@ const views = {
     const preset = state.pending || {};
     state.pending = null;
     const search = el("input", { type: "search", placeholder: "搜索标题、位置或漏洞类型", "aria-label": "筛选发现" });
+    const exportBtn = el("button", { type: "button", class: "secondary", text: "导出报告", onclick: () => go("report") });
     let strip = el("div", { class: "strip" });
     let list = el("div", { class: "pane list" });
-    const detail = detailPane("i-findings", "选择一条发现，查看证据、源码或修改状态。");
+    const detail = detailPane("i-findings", "选择一条发现，查看证据、源码、编辑字段或修改状态。");
     const board = el("div", { class: "board" }, strip, splitLayout(list, detail));
 
     root.append(el("div", { class: "workbench" },
-      heading("发现", "项目全部发现记录；仅已确认、已修复、待复测写入最终报告", search),
+      heading("发现", "项目全部发现记录；仅已确认、已修复、待复测写入最终报告", search, exportBtn),
       board));
 
     let rawRows = [];
@@ -1580,7 +3829,7 @@ const views = {
         { label: "级别", cls: "tight", cell: (r) => severityTag(r.severity) },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
         { label: "更新时间", cls: "num hide-sm", cell: (r) => shortTime(r.updated_at) },
-      ], visible, (r) => findingDetail(detailBox(detail), r.id, load), "pane list", "当前筛选条件下没有发现记录。"));
+      ], visible, (r) => findingDetail(detailBox(detail), r.id, load, pid), "pane list", "当前筛选条件下没有发现记录。"));
       detail.reset();
       reselect(list, visible, keep);
     };
@@ -1594,60 +3843,153 @@ const views = {
       applyFilter(keep);
     };
     search.addEventListener("input", () => applyFilter());
-    await load();
+    await load(preset.selectId);
   },
 
   async rules(root, ctx) {
+    const pid = ctx.pid;
     const search = el("input", { type: "search", placeholder: "按目标或类型筛选", "aria-label": "筛选规则" });
-    const rows = await api(projectPath("rules", ctx.pid));
-    if (ctx.isStale()) return;
-    const live = rows.filter((r) => r.status === "active");
-    const allow = live.filter((r) => r.effect === "allow").length;
-    const deny = live.filter((r) => r.effect === "deny").length;
-    const inactive = rows.length - live.length;
-
+    const addBtn = el("button", { type: "button", class: "primary" }, icon("i-plus"), el("span", { text: "添加规则" }));
+    let strip = el("div", { class: "strip" });
     let list = el("div", { class: "pane fill" });
-    const board = el("div", { class: "board" },
-      el("div", { class: "strip" },
+    const board = el("div", { class: "board" }, strip, list);
+
+    root.append(el("div", { class: "workbench" },
+      heading("授权范围", "所有主动发包、扫描与重放均按此处规则本地判定；默认拒绝，拒绝优先", search, addBtn),
+      board));
+
+    let rows = [];
+    const draw = () => {
+      const live = rows.filter((r) => r.status === "active");
+      const allow = live.filter((r) => r.effect === "allow").length;
+      const deny = live.filter((r) => r.effect === "deny").length;
+      const inactive = rows.length - live.length;
+      strip.replaceWith(strip = el("div", { class: "strip" },
         el("div", { class: "strip-group" },
           chipStatic("允许", allow, allow ? "ok" : "gray"),
           chipStatic("拒绝", deny, deny ? "bad" : "gray"),
           chipStatic("已停用/归档", inactive, "gray")),
-        el("span", { class: "strip-right strip-note", text: "默认拒绝 · 拒绝规则优先于允许规则" })),
-      list);
+        el("span", { class: "strip-right strip-note", text: "默认拒绝 · 拒绝规则优先于允许规则 · 修改同步到运行中代理" })));
 
-    root.append(el("div", { class: "workbench" },
-      heading("授权范围", "主动发包均先按此处规则判定；此处只读，修改请用命令行 tandemsec rule", search),
-      board));
-
-    const draw = () => {
       const q = search.value.trim().toLowerCase();
-      const visible = q ? rows.filter((r) => matchText(`${r.target} ${r.target_kind} ${r.operations || ""}`, q)) : rows;
+      const visible = q
+        ? rows.filter((r) => matchText(`${r.target} ${r.target_kind} ${label(r.target_kind)} ${label(r.effect)} ${r.operations || ""}`, q))
+        : rows;
       list.replaceWith(list = table([
         { label: "效果", cls: "tight", cell: (r) => el("span", { class: `tag ${r.effect === "deny" ? "out" : "in"}`, text: label(r.effect) }) },
         { label: "类型", cls: "tight", cell: (r) => label(r.target_kind) },
         { label: "目标", cls: "mono", cell: (r) => r.target },
         { label: "允许操作", cell: (r) => String(r.operations || "").split(",").map(label).join("、") },
-        { label: "时间窗口", cls: "num", cell: (r) => r.window_start || r.window_end ? `${time(r.window_start)} – ${time(r.window_end)}` : "不限" },
-        { label: "速率", cls: "num", cell: (r) => r.rate_limit_rps ? `${r.rate_limit_rps}/s` : "" },
+        { label: "时间窗口", cls: "num hide-sm", cell: (r) => r.window_start || r.window_end ? `${time(r.window_start)} – ${time(r.window_end)}` : "不限" },
+        { label: "速率", cls: "num hide-sm", cell: (r) => r.rate_limit_rps ? `${r.rate_limit_rps}/s` : "" },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
-      ], visible, null, "pane fill", "没有匹配的授权规则。"));
+        {
+          label: "操作",
+          cls: "proj-actions-cell single",
+          thCls: "proj-actions-col single",
+          cell: (r) => {
+            const isActive = r.status === "active";
+            const nextStatus = isActive ? "disabled" : "active";
+            return el("button", {
+              type: "button",
+              class: "subtle sm",
+              text: isActive ? "停用" : "启用",
+              onclick: async () => {
+                const answer = await ask({
+                  title: isActive ? "停用授权规则" : "重新启用授权规则",
+                  text: `${label(r.effect)} · ${label(r.target_kind)} · ${r.target}`,
+                });
+                if (!answer) return;
+                try {
+                  await api(projectPath(`rules/${encodeURIComponent(r.id)}/status`, pid), {
+                    status: nextStatus,
+                    reason: answer.reason,
+                  });
+                  show(isActive ? "已停用该授权规则。" : "已重新启用该授权规则。");
+                  await load();
+                  refreshCounts();
+                } catch (e) { show(e.message, true); }
+              },
+            });
+          },
+        },
+      ], visible, null, "pane fill", "还没有授权规则；点击右上角「添加规则」配置已获授权的目标。"));
     };
+
+    let loadSeq = 0;
+    const load = async () => {
+      const seq = ++loadSeq;
+      const fetched = await api(projectPath("rules", pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rows = fetched;
+      draw();
+    };
+
+    addBtn.addEventListener("click", async () => {
+      const effectSel = el("select", {},
+        el("option", { value: "allow", text: "允许（allow）" }),
+        el("option", { value: "deny", text: "拒绝（deny，优先于允许）" }));
+      const kindSel = el("select", {},
+        ["domain", "host", "url_prefix", "cidr", "repository"].map((k) => el("option", { value: k, text: label(k) })));
+      const targetInput = el("input", { type: "text", required: true, placeholder: "例如：example.com / 127.0.0.1 / https://example.com/api" });
+      const rpsInput = el("input", { type: "text", placeholder: "可选，如 5（次/秒）" });
+      const opBoxes = ["passive", "active_scan", "exploit"].map((op) => ({
+        op,
+        box: el("input", { type: "checkbox", checked: true }),
+      }));
+      const opsRow = el("div", { class: "check-grid" },
+        opBoxes.map(({ op, box }) => el("label", {}, box, el("span", { text: label(op) }))));
+      const added = await formDialog({
+        title: "添加授权规则",
+        text: "规则写入审计日志并立即对重放、扫描器与运行中的抓包代理生效。",
+        fields: [
+          el("div", { class: "form-row" }, field("规则效果", effectSel), field("目标类型", kindSel)),
+          field("目标值（必填）", targetInput),
+          el("div", { class: "field" }, el("span", { text: "适用操作" }), opsRow),
+          field("速率限制（可选，请求/秒）", rpsInput),
+        ],
+        okText: "添加规则",
+        onSubmit: async () => {
+          const target = targetInput.value.trim();
+          if (!target) throw new Error("请输入目标值。");
+          const chosenOps = opBoxes.filter((x) => x.box.checked).map((x) => x.op);
+          if (!chosenOps.length) throw new Error("请至少勾选一种适用操作。");
+          const payload = {
+            effect: effectSel.value,
+            target_kind: kindSel.value,
+            target,
+            operations: chosenOps.length === 3 ? "all" : chosenOps,
+          };
+          if (rpsInput.value.trim()) {
+            const num = Number(rpsInput.value.trim());
+            if (!Number.isFinite(num) || num <= 0) throw new Error("速率限制必须为正数。");
+            payload.rate_limit_rps = num;
+          }
+          return api(projectPath("rules", pid), payload);
+        },
+      });
+      if (!added || ctx.isStale()) return;
+      show("已添加授权规则。");
+      await load();
+      refreshCounts();
+    });
+
     search.addEventListener("input", draw);
-    draw();
+    await load();
   },
 
   async assets(root, ctx) {
+    const pid = ctx.pid;
     const search = el("input", { type: "search", placeholder: "按资产值或类型筛选", "aria-label": "筛选资产" });
-    const rows = await api(projectPath("assets", ctx.pid));
-    if (ctx.isStale()) return;
+    const addBtn = el("button", { type: "button", class: "primary" }, icon("i-plus"), el("span", { text: "添加资产" }));
     let strip = el("div", { class: "strip" });
     let list = el("div", { class: "pane fill" });
     const board = el("div", { class: "board" }, strip, list);
     root.append(el("div", { class: "workbench" },
-      heading("资产", "本项目已知的主机、URL 与代码仓库", search),
+      heading("资产", "本项目已知的主机、域名、URL 与代码仓库", search, addBtn),
       board));
 
+    let rows = [];
     let originFilter = "";
     const draw = () => {
       const q = search.value.trim().toLowerCase();
@@ -1677,10 +4019,837 @@ const views = {
         { label: "值", cls: "mono", cell: (r) => r.value },
         { label: "状态", cls: "tight", cell: (r) => statusTag(r.status) },
         { label: "来源", cls: "tight", cell: (r) => originChip(r.origin, r.origin_detail) },
+        {
+          label: "操作",
+          cls: "proj-actions-cell single",
+          thCls: "proj-actions-col single",
+          cell: (r) => el("button", {
+            type: "button",
+            class: "subtle sm",
+            text: "修改状态",
+            onclick: async () => {
+              const answer = await ask({
+                title: "修改资产状态",
+                text: `${label(r.kind)} · ${r.value}`,
+                choices: ["active", "out_of_scope", "retired"],
+                initial: r.status,
+              });
+              if (!answer) return;
+              try {
+                await api(projectPath(`assets/${encodeURIComponent(r.id)}/status`, pid), {
+                  status: answer.choice,
+                  reason: answer.reason,
+                });
+                show(`资产状态已更新为「${label(answer.choice)}」。`);
+                await load();
+                refreshCounts();
+              } catch (e) { show(e.message, true); }
+            },
+          }),
+        },
       ], visible, null, "pane fill", "没有匹配的资产记录。"));
     };
+
+    let loadSeq = 0;
+    const load = async () => {
+      const seq = ++loadSeq;
+      const fetched = await api(projectPath("assets", pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rows = fetched;
+      draw();
+    };
+
+    addBtn.addEventListener("click", async () => {
+      const kindSel = el("select", {},
+        ["domain", "host", "url", "repository"].map((k) => el("option", { value: k, text: label(k) })));
+      const valueInput = el("input", { type: "text", required: true, placeholder: "例如：api.example.com 或 https://example.com" });
+      const res = await formDialog({
+        title: "添加项目资产",
+        fields: [field("资产类型", kindSel), field("资产值（必填）", valueInput)],
+        okText: "添加",
+        onSubmit: async () => {
+          const value = valueInput.value.trim();
+          if (!value) throw new Error("请输入资产值。");
+          return api(projectPath("assets", pid), { kind: kindSel.value, value });
+        },
+      });
+      if (!res || ctx.isStale()) return;
+      show(res.created ? "已添加资产。" : "该资产已存在。");
+      await load();
+      refreshCounts();
+    });
+
     search.addEventListener("input", draw);
-    draw();
+    await load();
+  },
+
+  async repos(root, ctx) {
+    const pid = ctx.pid;
+    const importBtn = el("button", { type: "button", class: "primary" }, icon("i-plus"), el("span", { text: "导入源码快照" }));
+    let list = el("div", { class: "pane list" });
+    const detail = detailPane("i-code", "选择一个代码仓库快照，浏览符号大纲或运行 Opengrep / Gitleaks / SARIF 分析。");
+    const board = el("div", { class: "board" }, splitLayout(list, detail));
+
+    root.append(el("div", { class: "workbench" },
+      heading("白盒代码", "将本机源码目录复制为只读快照，支持 Opengrep 规则扫描、Gitleaks 密钥检测与 SARIF 导入", importBtn),
+      board));
+
+    let rows = [];
+    const showRepo = async (repo) => {
+      const box = detailBox(detail);
+      box.replaceChildren(el("p", { class: "muted", text: "加载符号大纲…" }));
+
+      const runScan = async (kind, triggerBtn) => {
+        const title = kind === "opengrep" ? "运行 Opengrep 源码扫描" : "运行 Gitleaks 密钥扫描";
+        const extraInput = el("input", {
+          type: "text",
+          placeholder: kind === "opengrep" ? "可选：自定义规则路径（逗号分隔）" : "可选：gitleaks.toml 路径",
+        });
+        const res = await formDialog({
+          title,
+          text: kind === "gitleaks"
+            ? "检出的凭据会自动登记到脱敏映射中，仅以占位符入库。"
+            : "扫描结果会自动导入为观察结果并定位到快照源码行。",
+          fields: [field(kind === "opengrep" ? "规则配置（可选）" : "配置文件（可选）", extraInput)],
+          okText: "开始扫描",
+          onSubmit: async () => {
+            if (triggerBtn) triggerBtn.disabled = true;
+            show(`正在运行 ${kind} 扫描…`);
+            const payload = { kind };
+            const raw = extraInput.value.trim();
+            if (raw) {
+              if (kind === "opengrep") payload.configs = raw.split(",").map((s) => s.trim()).filter(Boolean);
+              else payload.config = raw;
+            }
+            try {
+              return await api(projectPath(`repos/${encodeURIComponent(repo.id)}/scan`, pid), payload);
+            } finally {
+              if (triggerBtn) triggerBtn.disabled = false;
+            }
+          },
+        });
+        if (!res || ctx.isStale()) return;
+        show(`${kind} 完成：新增 ${res.observations} 条观察结果（并入已有发现 ${res.attached} 条）。`);
+        refreshCounts();
+      };
+
+      const importSarif = async (triggerBtn) => {
+        const sarifPicker = filePicker({ accept: ".sarif,.json,application/json", buttonText: "选择 SARIF 文件", emptyText: "支持 .sarif / .json 文件" });
+        const textIn = el("textarea", { rows: 5, placeholder: "或直接粘贴 SARIF 2.1.0 JSON 内容…" });
+        const res = await formDialog({
+          title: "导入 SARIF 静态分析结果",
+          text: "路径相对于所选代码快照根目录。",
+          fields: [field("选择 SARIF 文件", sarifPicker.node), field("或粘贴内容", textIn)],
+          okText: "导入",
+          wide: true,
+          onSubmit: async () => {
+            let content = textIn.value.trim();
+            const pickedFile = sarifPicker.file();
+            if (pickedFile) content = await pickedFile.text();
+            if (!content.trim()) throw new Error("请提供 SARIF 文件或内容。");
+            if (triggerBtn) triggerBtn.disabled = true;
+            try {
+              return await api(projectPath(`repos/${encodeURIComponent(repo.id)}/sarif`, pid), { content });
+            } finally {
+              if (triggerBtn) triggerBtn.disabled = false;
+            }
+          },
+        });
+        if (!res || ctx.isStale()) return;
+        show(`SARIF 导入完成：新增 ${res.observations} 条观察结果，跳过 ${res.skipped} 条。`);
+        refreshCounts();
+      };
+
+      try {
+        const outline = await api(projectPath(`repos/${encodeURIComponent(repo.id)}/outline`, pid));
+        if (!box.isConnected || ctx.isStale()) return;
+        const symSearch = el("input", { type: "search", placeholder: "按类名、函数名或文件筛选…" });
+        const symBox = el("div");
+        const skippedList = Array.isArray(outline.skipped) ? outline.skipped : [];
+        const drawSyms = () => {
+          const q = symSearch.value.trim().toLowerCase();
+          const vis = q
+            ? outline.symbols.filter((s) => matchText(`${s.name} ${s.file_path} ${s.kind}`, q))
+            : outline.symbols;
+          const truncatedNote = vis.length > 300
+            ? el("p", { class: "muted", text: `当前仅展示前 300 / 共 ${vis.length} 个符号，请使用上方搜索框缩小范围。` })
+            : null;
+          symBox.replaceChildren(...[
+            truncatedNote,
+            table([
+              { label: "类型", cls: "tight", cell: (s) => el("span", { class: "tag plain", text: s.kind }) },
+              { label: "符号", cls: "mono", cell: (s) => s.name },
+              { label: "位置", cls: "mono", cell: (s) => `${s.file_path}:${s.start_line}-${s.end_line}` },
+              {
+                label: "Copilot 定位",
+                cls: "proj-actions-cell single",
+                thCls: "proj-actions-col single",
+                cell: (s) => copyButton(`${repo.id}:${s.file_path}:${s.start_line}`, "复制定位"),
+              },
+            ], vis.slice(0, 300), null, "", "没有匹配的符号。"),
+          ].filter(Boolean));
+        };
+        symSearch.addEventListener("input", drawSyms);
+        drawSyms();
+
+        const opengrepBtn = el("button", { type: "button", class: "secondary sm repo-action-btn", text: "Opengrep" });
+        opengrepBtn.addEventListener("click", () => runScan("opengrep", opengrepBtn));
+        const gitleaksBtn = el("button", { type: "button", class: "secondary sm repo-action-btn", text: "Gitleaks" });
+        gitleaksBtn.addEventListener("click", () => runScan("gitleaks", gitleaksBtn));
+        const sarifBtn = el("button", { type: "button", class: "subtle sm repo-action-btn", text: "导入 SARIF" });
+        sarifBtn.addEventListener("click", () => importSarif(sarifBtn));
+
+        const skippedNotice = skippedList.length
+          ? el("div", { class: "inline-note warn", text: `有 ${skippedList.length} 个文件未解析（例如：${skippedList.slice(0, 3).map((s) => `${s.file_path}：${s.reason}`).join("；")}${skippedList.length > 3 ? " 等" : ""}）。` })
+          : null;
+
+        box.replaceChildren(...[
+          el("div", { class: "detail-head" },
+            el("div", { class: "detail-bar" },
+              el("div", { class: "chips" },
+                el("span", { class: "tag plain", text: `${outline.files} 个可解析文件` }),
+                el("span", { class: "tag plain", text: `${outline.symbols.length} 个符号` }),
+                skippedList.length ? el("span", { class: "tag warn", text: `跳过 ${skippedList.length} 个文件` }) : null),
+              el("div", { class: "detail-actions" }, opengrepBtn, gitleaksBtn, sarifBtn)),
+            el("div", { class: "detail-title", text: repo.name })),
+          kv([
+            ["快照 ID", el("span", { class: "chips" }, el("span", { class: "mono", text: repo.id }), copyButton(repo.id, "复制 ID"))],
+            ["快照目录", repo.snapshot_path],
+            ["Commit", repo.commit_hash || "—"],
+            ["导入时间", time(repo.created_at)],
+          ]),
+          skippedNotice,
+          el("div", { class: "section-bar" }, el("h2", { text: "代码符号大纲" }), symSearch),
+          symBox,
+        ].filter(Boolean));
+      } catch (e) {
+        if (box.isConnected) box.replaceChildren(el("p", { class: "muted", text: e.message }));
+      }
+    };
+
+    let loadSeq = 0;
+    const load = async (keep) => {
+      const seq = ++loadSeq;
+      const fetched = await api(projectPath("repos", pid));
+      if (ctx.isStale() || loadSeq !== seq) return;
+      rows = fetched;
+      list.replaceWith(list = table([
+        { label: "仓库名称", cls: "title", cell: (r) => el("div", {}, el("div", { class: "cell-main", text: r.name }), el("span", { class: "cell-sub", text: r.commit_hash ? `${r.commit_hash.slice(0, 10)} · #${shortId(r.id)}` : `#${shortId(r.id)}` })) },
+        { label: "导入时间", cls: "num hide-sm", cell: (r) => shortTime(r.created_at) },
+      ], rows, (r) => showRepo(r), "pane list", "尚未导入代码仓库快照；点击右上角「导入源码快照」添加本机源码目录。"));
+      detail.reset();
+      reselect(list, rows, keep);
+    };
+
+    importBtn.addEventListener("click", async () => {
+      const srcInput = el("input", { type: "text", required: true, placeholder: "输入本机源码目录绝对路径，例如 /path/to/my-app" });
+      const nameInput = el("input", { type: "text", placeholder: "留空则使用目录名" });
+      const commitInput = el("input", { type: "text", placeholder: "可选：Git Commit 哈希（7-64 位十六进制）" });
+      const res = await formDialog({
+        title: "导入本机源码快照",
+        text: "只读复制指定目录到项目内部，不会修改原代码目录，也不会跟随符号链接。",
+        fields: [
+          field("本机源码目录路径（必填）", srcInput),
+          el("div", { class: "form-row" }, field("仓库名称（可选）", nameInput), field("Commit 哈希（可选）", commitInput)),
+        ],
+        okText: "复制导入",
+        wide: true,
+        onSubmit: async () => {
+          const source = srcInput.value.trim();
+          if (!source) throw new Error("请输入源码目录绝对路径。");
+          show("正在复制源码快照…");
+          return api(projectPath("repos/import", pid), {
+            source,
+            name: nameInput.value.trim() || null,
+            commit_hash: commitInput.value.trim() || null,
+          });
+        },
+      });
+      if (!res || ctx.isStale()) return;
+      show(`已导入快照「${res.repository.name}」：${res.files} 个文件（${formatBytes(res.bytes)}）。`);
+      await load(res.repository.id);
+      refreshCounts();
+    });
+
+    await load();
+  },
+
+  async report(root, ctx) {
+    const pid = ctx.pid;
+    const [summary, outboundRes] = await Promise.all([
+      api(projectPath("report/summary", pid)),
+      fetchResource("outbound", pid),
+    ]);
+    if (ctx.isStale()) return;
+    const outbound = outboundRes.ok ? outboundRes.data : null;
+
+    const counts = summary.counts || {};
+    const statRow = el("div", { class: "stat-row" },
+      el("div", { class: "stat-tile" }, el("span", { text: "可出报发现" }), el("strong", { text: String(summary.total || 0) }), el("small", { text: "已确认 / 已修复 / 待复测" })),
+      el("div", { class: "stat-tile" }, el("span", { text: "严重 / 高危" }), el("strong", { text: `${counts.critical || 0} / ${counts.high || 0}` }), el("small", { text: "按严重度降序排列" })),
+      el("div", { class: "stat-tile" }, el("span", { text: "中危 / 低危" }), el("strong", { text: `${counts.medium || 0} / ${counts.low || 0}` }), el("small", { text: `信息级 ${counts.info || 0} 项` })),
+      el("div", { class: "stat-tile" }, el("span", { text: "默认报告日期" }), el("strong", { text: summary.report_date || "" }), el("small", { text: "误报与待分析不写入报告" })));
+
+    // Card 1: Direct Export (Built-in HTML + Custom DOCX Template)
+    const dateInput = el("input", { type: "text", value: summary.report_date || "", placeholder: "YYYY-MM-DD" });
+    const htmlBtn = el("button", {
+      type: "button",
+      class: "primary card-action-btn",
+      text: "导出内置 HTML 报告",
+      onclick: async () => {
+        htmlBtn.disabled = true;
+        try {
+          const blob = await apiBlob(projectPath("report/html", pid), { report_date: dateInput.value.trim() || null });
+          if (ctx.isStale()) return;
+          downloadBlob(blob, `tandemsec-report-${dateInput.value.trim() || "report"}.html`);
+          show("已生成并下载单文件 HTML 报告（已转义且禁用脚本）。");
+        } catch (e) { if (!ctx.isStale()) show(e.message, true); }
+        finally { htmlBtn.disabled = false; }
+      },
+    });
+
+    const tplPicker = filePicker({ accept: ".docx", buttonText: "选择模板", emptyText: "未选择 .docx 模板文件" });
+    const docxBtn = el("button", {
+      type: "button",
+      class: "secondary card-action-btn",
+      text: "用 Word 模板生成 .docx",
+      onclick: async () => {
+        const picked = tplPicker.file();
+        if (!picked) { show("请先选择一个已转正的 .docx 模板文件。", true); return; }
+        docxBtn.disabled = true;
+        try {
+          const template_base64 = await fileToBase64(picked);
+          const blob = await apiBlob(projectPath("report/docx", pid), {
+            template_base64,
+            report_date: dateInput.value.trim() || null,
+          });
+          if (ctx.isStale()) return;
+          downloadBlob(blob, `tandemsec-report-${dateInput.value.trim() || "report"}.docx`);
+          show("已按模板生成并下载 Word 报告。");
+        } catch (e) { if (!ctx.isStale()) show(e.message, true); }
+        finally { docxBtn.disabled = false; }
+      },
+    });
+
+    const exportCard = el("div", { class: "card-box" },
+      el("div", { class: "card-box-head" }, el("h2", { text: "导出报告" }), el("span", { class: "tag plain", text: "HTML 开箱即用 · DOCX 支持自定义模板" })),
+      el("p", { class: "muted", text: "内置 HTML 报告零模板依赖且全部字段转义；Word 报告使用标准占位符模板渲染，未转正草稿会被拒绝。" }),
+      field("报告日期", dateInput),
+      el("div", { class: "toolbar" }, htmlBtn),
+      field("Word 模板文件（.docx）", tplPicker.node),
+      el("div", { class: "toolbar" }, docxBtn));
+
+    // Card 2: Tier-2 Template Learn (strict preview -> release) & Accept
+    const activeSvcs = (outbound && outbound.services || []).filter((s) => s.status === "active");
+    const samplePicker = filePicker({ accept: ".docx", buttonText: "选择样例", emptyText: "未选择历史报告样例（.docx）" });
+    const svcSel = el("select", {},
+      activeSvcs.length
+        ? activeSvcs.map((s) => el("option", { value: s.name, text: `${s.name} (${label(s.locality)})` }))
+        : [el("option", { value: "", text: outboundRes.ok ? "请先在 Copilot -> 外发设置中添加模型服务" : `外发配置读取失败：${outboundRes.error}` })]);
+    const modelIn = el("input", { type: "text", placeholder: "模型名，例如 gpt-4o / qwen2.5" });
+    const learnPreviewBox = el("div");
+    let learnPreviewSeq = 0;
+
+    const clearLearnPreview = () => {
+      learnPreviewSeq += 1;
+      learnPreviewBox.replaceChildren();
+    };
+    samplePicker.input.addEventListener("change", clearLearnPreview);
+    svcSel.addEventListener("change", clearLearnPreview);
+    modelIn.addEventListener("input", clearLearnPreview);
+
+    const previewLearnBtn = el("button", {
+      type: "button",
+      class: "secondary card-action-btn",
+      text: "1. 脱敏预览样本",
+      disabled: !activeSvcs.length,
+      onclick: async () => {
+        const pickedSample = samplePicker.file();
+        if (!pickedSample) { show("请先选择历史样本报告（.docx）。", true); return; }
+        const model = modelIn.value.trim();
+        if (!model) { show("请输入模型名称。", true); return; }
+        const service = svcSel.value;
+        const mySeq = ++learnPreviewSeq;
+        previewLearnBtn.disabled = true;
+        try {
+          const sample_base64 = await fileToBase64(pickedSample);
+          const prev = await api(projectPath("report/learn", pid), {
+            sample_base64,
+            service,
+            model,
+            confirm: false,
+          });
+          if (ctx.isStale() || learnPreviewSeq !== mySeq) return;
+          const frozen = { sample_base64, service, model, fileName: pickedSample.name, sha: prev.content_sha256, verdict: prev.verdict };
+          const approveReason = el("input", { type: "text", placeholder: "受控外发需填写人工批准理由" });
+          const releaseBtn = el("button", {
+            type: "button",
+            class: "primary sm",
+            text: "2. 确认放行并生成草稿",
+            disabled: prev.verdict === "deny",
+            onclick: async () => {
+              if (prev.verdict === "needs_approval" && !approveReason.value.trim()) {
+                show("当前外发判定为需人工批准，请填写批准理由。", true);
+                approveReason.focus();
+                return;
+              }
+              releaseBtn.disabled = true;
+              releaseBtn.textContent = "生成中…";
+              try {
+                const res = await api(projectPath("report/learn", pid), {
+                  sample_base64: frozen.sample_base64,
+                  service: frozen.service,
+                  model: frozen.model,
+                  confirm: true,
+                  confirm_sha256: frozen.sha,
+                  approve: prev.verdict === "needs_approval" ? approveReason.value.trim() : null,
+                });
+                if (ctx.isStale()) return;
+                downloadBase64(res.draft_base64, "application/vnd.openxmlformats-officedocument.wordprocessingml.document", "tandemsec-template-draft.docx");
+                show(`已生成草稿模板（${res.edit_count} 处改写）并下载；请在 Word 核对后下方上传转正。`);
+                clearLearnPreview();
+                refreshCounts();
+              } catch (e) {
+                if (!ctx.isStale()) show(e.message, true);
+                releaseBtn.disabled = false;
+                releaseBtn.textContent = "2. 确认放行并生成草稿";
+              }
+            },
+          });
+          const cancelLearnBtn = el("button", { type: "button", class: "subtle sm", text: "取消预览", onclick: clearLearnPreview });
+          learnPreviewBox.replaceChildren(el("div", { class: "preview-box" },
+            el("div", { class: "preview-meta" },
+              el("span", { text: `目标：${prev.service || frozen.service} · ${frozen.model} · ${frozen.fileName} · 判定：${label(prev.verdict)} · 脱敏 ${prev.redactions} 处 · ${formatBytes(prev.bytes)}` }),
+              el("span", { class: "mono", text: `#${shortId(prev.content_sha256)}` })),
+            prev.deny_reason ? el("div", { class: "inline-note bad", text: prev.deny_reason }) : null,
+            el("div", { class: "preview-messages", text: prev.messages.map((m) => `[${m.role}]\n${m.text}`).join("\n\n---\n\n") }),
+            prev.verdict === "needs_approval" ? field("人工批准理由（必填）", approveReason) : null,
+            el("div", { class: "toolbar" }, releaseBtn, cancelLearnBtn)));
+        } catch (e) { if (!ctx.isStale()) show(e.message, true); }
+        finally { previewLearnBtn.disabled = !activeSvcs.length; }
+      },
+    });
+
+    const draftPicker = filePicker({ accept: ".docx", buttonText: "选择草稿", emptyText: "未选择已审阅草稿（.docx）" });
+    const acceptBtn = el("button", {
+      type: "button",
+      class: "secondary card-action-btn",
+      text: "3. 校验草稿并转正下载",
+      onclick: async () => {
+        const pickedDraft = draftPicker.file();
+        if (!pickedDraft) { show("请先选择人工审阅后的草稿模板（.docx）。", true); return; }
+        acceptBtn.disabled = true;
+        try {
+          const draft_base64 = await fileToBase64(pickedDraft);
+          const blob = await apiBlob(projectPath("report/accept", pid), { draft_base64 });
+          if (ctx.isStale()) return;
+          downloadBlob(blob, "tandemsec-template.docx");
+          show("草稿已通过渲染校验并转正，可用于正式生成 Word 报告。");
+        } catch (e) { if (!ctx.isStale()) show(e.message, true); }
+        finally { acceptBtn.disabled = false; }
+      },
+    });
+
+    const learnCard = el("div", { class: "card-box" },
+      el("div", { class: "card-box-head" }, el("h2", { text: "模板学习与草稿转正" }), el("span", { class: "tag plain", text: "强制走外发网关" })),
+      !outboundRes.ok ? el("div", { class: "inline-note bad", text: `无法读取外发模型配置：${outboundRes.error}` }) : null,
+      el("p", { class: "muted", text: "上传一份成品报告样例，由模型改写为带草稿标记的模板；必须先看脱敏预览并人工放行，经核对转正后才可出报。" }),
+      field("历史成品报告样例（.docx）", samplePicker.node),
+      el("div", { class: "form-row" }, field("模型服务", svcSel), field("模型名", modelIn)),
+      el("div", { class: "toolbar" }, previewLearnBtn),
+      learnPreviewBox,
+      field("已审阅草稿模板（.docx）", draftPicker.node),
+      el("div", { class: "toolbar" }, acceptBtn));
+
+    const previewList = el("div", { class: "card-box" },
+      el("div", { class: "card-box-head" }, el("h2", { text: `将纳入报告的发现（${summary.total || 0}）` }),
+        el("button", { type: "button", class: "secondary sm card-head-btn", text: "前往发现页", onclick: () => go("findings") })),
+      el("div", { class: "table-wrap" }, table([
+        { label: "标题", cls: "title", cell: (f) => el("span", { class: "cell-main", text: f.title }) },
+        { label: "严重度", cls: "tight", cell: (f) => severityTag(f.severity) },
+        { label: "状态", cls: "tight", cell: (f) => statusTag(f.status) },
+        { label: "类型", cls: "mono hide-sm", cell: (f) => f.vuln_class || "—" },
+      ], summary.findings || [], null, "", "当前没有可出报发现；请在「发现」页将复核通过的漏洞改为已确认、已修复或待复测。")));
+
+    root.append(el("div", { class: "workbench" },
+      heading("报告", "基于已人工确认发现导出单文件 HTML 或 Word 报告，并支持模板学习与转正"),
+      el("div", { class: "panel-scroll" }, statRow, el("div", { class: "card-grid" }, exportCard, learnCard), previewList)));
+  },
+
+  async copilot(root, ctx) {
+    const pid = ctx.pid;
+    const POLL_BASE_MS = 2500;
+    const POLL_RETRY_BASE_MS = 5000;
+    const POLL_RETRY_MAX_MS = 30000;
+    const nextRetryDelay = (failures) => Math.min(
+      POLL_RETRY_BASE_MS * Math.pow(2, Math.max(0, failures - 1)),
+      POLL_RETRY_MAX_MS,
+    );
+
+    let activeTab = (state.pending && state.pending.tab) || "chat";
+    state.pending = null;
+    let selectedSession = null;
+    let composingNew = false;
+    let bodySeq = 0;
+    let pollSeq = 0;
+    let pollTimer = null;
+    let activePollController = null;
+    let pollFailures = 0;
+    let lastRuns = [];
+    let pendingFeedSession = null;
+    let lastPollStatusText = null;
+    let chatCtrl = null;
+    let lastSessionUpdated = new Map();
+
+    const abortActivePoll = () => {
+      if (activePollController) {
+        try { activePollController.abort(); } catch (_) { /* ignore */ }
+        activePollController = null;
+      }
+    };
+
+    const clearPoll = () => {
+      if (pollTimer !== null) {
+        clearTimeout(pollTimer);
+        pollTimer = null;
+      }
+    };
+
+    const clearPollStatusNotice = () => {
+      if (lastPollStatusText === null) return;
+      const box = document.getElementById("status");
+      if (box && box.textContent === lastPollStatusText) show("");
+      lastPollStatusText = null;
+    };
+
+    const needsPollTracking = (runs) => hasActiveRun(runs)
+      || Boolean(pendingFeedSession && selectedSession === pendingFeedSession);
+
+    if (typeof ctx.onCleanup === "function") {
+      ctx.onCleanup(() => {
+        clearPoll();
+        abortActivePoll();
+        pollSeq += 1;
+      });
+    }
+
+    const recordSessionTimestamps = (sessions) => {
+      lastSessionUpdated = new Map((sessions || []).map((s) => [s.id, s.updated_at]));
+    };
+
+    const tabBar = el("div", { class: "seg", role: "tablist" });
+    const bodyBox = el("div", { class: "board" });
+
+    const drawTabs = () => {
+      tabBar.replaceChildren(...[
+        ["chat", "Copilot 对话与审批"],
+        ["outbound", "外发网关与模型设置"],
+      ].map(([key, caption]) => el("button", {
+        type: "button",
+        class: activeTab === key ? "on" : null,
+        "aria-selected": String(activeTab === key),
+        text: caption,
+        onclick: () => {
+          activeTab = key;
+          drawTabs();
+          drawBody();
+        },
+      })));
+    };
+
+    const schedulePoll = (runs, seq, delayMs = POLL_BASE_MS) => {
+      clearPoll();
+      if (ctx.isStale() || bodySeq !== seq || activeTab !== "chat" || !needsPollTracking(runs)) return;
+      pollTimer = setTimeout(() => {
+        pollTimer = null;
+        if (!ctx.isStale() && bodySeq === seq && activeTab === "chat" && chatCtrl && chatCtrl.isConnected()) {
+          pollChat(seq);
+        }
+      }, delayMs);
+      if (pollTimer && typeof pollTimer.unref === "function") pollTimer.unref();
+    };
+
+    const reportPollRetry = (prefix, err, seq) => {
+      pollFailures += 1;
+      const delay = nextRetryDelay(pollFailures);
+      const errText = err && err.message ? err.message : "网络或服务暂时不可用";
+      chatCtrl.setPollError(`${prefix}（${errText}），${Math.round(delay / 1000)} 秒后重试（第 ${pollFailures} 次）`);
+      if (pollFailures === 1) {
+        const statusMsg = `${prefix}（${errText}），正在退避重试…`;
+        lastPollStatusText = statusMsg;
+        show(statusMsg, true);
+      }
+      schedulePoll(lastRuns, seq, delay);
+    };
+
+    const fetchPollListsSettled = async (controller) => {
+      const signal = controller ? controller.signal : undefined;
+      let firstError = null;
+      const track = (promise) => promise.catch((err) => {
+        if (!firstError && (!err || err.name !== "AbortError")) firstError = err;
+        if (controller && !controller.signal.aborted) {
+          try { controller.abort(); } catch (_) { /* ignore */ }
+        }
+        throw err;
+      });
+      const results = await Promise.allSettled([
+        track(api(projectPath("agent/sessions", pid), undefined, { signal })),
+        track(api(projectPath("agent/runs", pid), undefined, { signal })),
+      ]);
+      if (results[0].status === "fulfilled" && results[1].status === "fulfilled") {
+        return [results[0].value, results[1].value];
+      }
+      throw firstError
+        || (results[0].status === "rejected" ? results[0].reason : results[1].reason);
+    };
+
+    const pollChat = async (seq) => {
+      clearPoll();
+      abortActivePoll();
+      const myPollSeq = ++pollSeq;
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      activePollController = controller;
+      const isPollCurrent = () => !ctx.isStale() && bodySeq === seq && pollSeq === myPollSeq
+        && activeTab === "chat" && Boolean(chatCtrl && chatCtrl.isConnected());
+      try {
+        if (!hasActiveRun(lastRuns) && pendingFeedSession && selectedSession === pendingFeedSession) {
+          const feedRes = await chatCtrl.loadFeed(selectedSession, {
+            showLoading: false,
+            force: false,
+            signal: controller ? controller.signal : undefined,
+          });
+          if (activePollController === controller) activePollController = null;
+          if (!isPollCurrent()) return;
+          if (!feedRes || !feedRes.ok) {
+            if (feedRes && feedRes.stale) {
+              schedulePoll(lastRuns, seq, POLL_BASE_MS);
+              return;
+            }
+            reportPollRetry("会话详情读取异常", feedRes && feedRes.error, seq);
+            return;
+          }
+          pendingFeedSession = null;
+          pollFailures = 0;
+          clearPollStatusNotice();
+          chatCtrl.setPollError(null);
+          return;
+        }
+
+        const [sessions, runs] = await fetchPollListsSettled(controller);
+        if (!isPollCurrent()) return;
+        const prevRuns = lastRuns;
+        lastRuns = runs;
+        const prevUpdated = selectedSession ? lastSessionUpdated.get(selectedSession) : undefined;
+        const curSess = selectedSession ? sessions.find((s) => s.id === selectedSession) : null;
+        if (selectedSession && !curSess) {
+          selectedSession = null;
+          pendingFeedSession = null;
+        }
+        const selectedIsRunning = Boolean(selectedSession && runs.some(
+          (r) => r.session_id === selectedSession && r.status === "running" && r.driver_active !== false,
+        ));
+        const sessionUpdatedChanged = Boolean(curSess && prevUpdated !== undefined && curSess.updated_at !== prevUpdated);
+        const runChangedForSelected = hasSessionRunChanged(prevRuns, runs, selectedSession);
+        const shouldRefreshFeed = Boolean(selectedSession && (
+          selectedIsRunning || sessionUpdatedChanged || runChangedForSelected || pendingFeedSession === selectedSession
+        ));
+        recordSessionTimestamps(sessions);
+        const syncRes = await chatCtrl.sync({
+          sessions,
+          runs,
+          selectedSession,
+          pollError: shouldRefreshFeed ? undefined : null,
+          shouldRefreshFeed,
+          showFeedLoading: false,
+          forceFeed: false,
+          sessionChanged: false,
+          signal: controller ? controller.signal : undefined,
+        });
+        if (activePollController === controller) activePollController = null;
+        if (!isPollCurrent()) return;
+        if (shouldRefreshFeed && syncRes && !syncRes.ok) {
+          if (syncRes.stale) {
+            // Stale detail from a session the user switched away from: discard it,
+            // keep the current session untouched, and continue polling active runs.
+            pollFailures = 0;
+            clearPollStatusNotice();
+            chatCtrl.setPollError(null);
+            schedulePoll(runs, seq, POLL_BASE_MS);
+            return;
+          }
+          pendingFeedSession = selectedSession;
+          reportPollRetry("会话详情读取异常", syncRes.error, seq);
+          return;
+        }
+        if (pendingFeedSession === selectedSession) pendingFeedSession = null;
+        pollFailures = 0;
+        clearPollStatusNotice();
+        chatCtrl.setPollError(null);
+        schedulePoll(runs, seq, POLL_BASE_MS);
+      } catch (e) {
+        if (activePollController === controller) activePollController = null;
+        if (!isPollCurrent()) return;
+        if (!needsPollTracking(lastRuns)) {
+          pollFailures = 0;
+          clearPollStatusNotice();
+          chatCtrl.setPollError(null);
+          return;
+        }
+        reportPollRetry("状态轮询连接异常", e, seq);
+      }
+    };
+
+    const refreshChat = async ({ refreshOutbound = false, forceFeed = false, showFeedLoading = false, sessionChanged = false, preserveSelection = false } = {}) => {
+      const seq = bodySeq;
+      if (activeTab !== "chat" || !chatCtrl || !chatCtrl.isConnected()) {
+        await drawBody();
+        return;
+      }
+      const isCurrent = () => !ctx.isStale() && bodySeq === seq && activeTab === "chat" && Boolean(chatCtrl && chatCtrl.isConnected());
+      pollSeq += 1;
+      clearPoll();
+      abortActivePoll();
+      try {
+        const [outbound, sessions, runs] = await Promise.all([
+          refreshOutbound ? api(projectPath("outbound", pid)) : Promise.resolve(undefined),
+          api(projectPath("agent/sessions", pid)),
+          api(projectPath("agent/runs", pid)),
+        ]);
+        if (!isCurrent()) return;
+        const prevRuns = lastRuns;
+        lastRuns = runs;
+        if (selectedSession && !sessions.some((s) => s.id === selectedSession)) selectedSession = null;
+        if (!preserveSelection && !composingNew && !selectedSession && sessions.length) selectedSession = sessions[0].id;
+        if (pendingFeedSession && pendingFeedSession !== selectedSession) pendingFeedSession = null;
+        recordSessionTimestamps(sessions);
+        const runChangedForSelected = hasSessionRunChanged(prevRuns, runs, selectedSession);
+        const shouldRefreshFeed = Boolean(
+          forceFeed || sessionChanged || runChangedForSelected || (pendingFeedSession && pendingFeedSession === selectedSession),
+        );
+        const syncRes = await chatCtrl.sync({
+          outbound,
+          sessions,
+          runs,
+          selectedSession,
+          pollError: shouldRefreshFeed ? undefined : null,
+          shouldRefreshFeed,
+          showFeedLoading,
+          forceFeed,
+          sessionChanged,
+        });
+        if (!isCurrent()) return;
+        if (shouldRefreshFeed && syncRes && !syncRes.ok && !syncRes.stale) {
+          pendingFeedSession = selectedSession;
+          reportPollRetry("会话详情读取异常", syncRes.error, seq);
+          return;
+        }
+        if (pendingFeedSession === selectedSession) pendingFeedSession = null;
+        pollFailures = 0;
+        clearPollStatusNotice();
+        chatCtrl.setPollError(null);
+        schedulePoll(runs, seq, POLL_BASE_MS);
+      } catch (e) {
+        if (!isCurrent()) return;
+        show(e && e.message ? e.message : "刷新失败", true);
+        if (needsPollTracking(lastRuns)) {
+          reportPollRetry("状态轮询连接异常", e, seq);
+        }
+      }
+    };
+
+    const handleSelectSession = (nextId, opts = {}) => {
+      const nextComposing = Boolean(opts.isNew) || (nextId === null && opts.isNew !== false);
+      const changed = nextId !== selectedSession || nextComposing !== composingNew;
+      const explicitSessionSwitch = changed || Boolean(opts.isNew);
+      composingNew = nextComposing;
+      selectedSession = nextId;
+      if (pendingFeedSession && pendingFeedSession !== selectedSession) {
+        pendingFeedSession = null;
+        if (!hasActiveRun(lastRuns)) {
+          clearPoll();
+          pollFailures = 0;
+          clearPollStatusNotice();
+          if (chatCtrl) chatCtrl.setPollError(null);
+        }
+      }
+      if (opts.refresh) {
+        refreshChat({ forceFeed: true, showFeedLoading: changed, sessionChanged: explicitSessionSwitch });
+      } else if (chatCtrl && chatCtrl.isConnected()) {
+        chatCtrl.sync({
+          selectedSession,
+          shouldRefreshFeed: true,
+          showFeedLoading: true,
+          forceFeed: true,
+          sessionChanged: explicitSessionSwitch,
+        });
+        if (pollTimer === null && hasActiveRun(lastRuns)) {
+          schedulePoll(lastRuns, bodySeq, POLL_BASE_MS);
+        }
+      } else {
+        drawBody();
+      }
+    };
+
+    const drawBody = async () => {
+      clearPoll();
+      abortActivePoll();
+      clearPollStatusNotice();
+      pendingFeedSession = null;
+      pollSeq += 1;
+      chatCtrl = null;
+      const seq = ++bodySeq;
+      const isCurrent = () => !ctx.isStale() && bodySeq === seq;
+      bodyBox.replaceChildren(el("div", { class: "empty", text: "加载中…" }));
+      try {
+        const outbound = await api(projectPath("outbound", pid));
+        if (!isCurrent()) return;
+        if (activeTab === "outbound") {
+          renderOutboundSettings(bodyBox, pid, outbound, drawBody);
+          return;
+        }
+        const [sessions, runs] = await Promise.all([
+          api(projectPath("agent/sessions", pid)),
+          api(projectPath("agent/runs", pid)),
+        ]);
+        if (!isCurrent()) return;
+        pollFailures = 0;
+        lastRuns = runs;
+        clearPollStatusNotice();
+        if (selectedSession && !sessions.some((s) => s.id === selectedSession)) selectedSession = null;
+        if (!composingNew && !selectedSession && sessions.length) selectedSession = sessions[0].id;
+        recordSessionTimestamps(sessions);
+        chatCtrl = createCopilotChat(
+          bodyBox,
+          ctx,
+          pid,
+          { outbound, sessions, runs, selectedSession },
+          {
+            onSelectSession: handleSelectSession,
+            onRefresh: refreshChat,
+            isCurrent,
+          },
+        );
+        if (!isCurrent()) return;
+        await chatCtrl.loadFeed(selectedSession, { showLoading: true, force: true });
+        if (!isCurrent()) return;
+        schedulePoll(runs, seq, POLL_BASE_MS);
+      } catch (e) {
+        if (!isCurrent()) return;
+        const msg = e && e.message ? e.message : "加载失败";
+        show(msg, true);
+        bodyBox.replaceChildren(el("div", { class: "pane fill" },
+          el("div", { class: "load-error" },
+            el("strong", { text: "Copilot 数据读取失败" }),
+            el("p", { text: msg }),
+            el("button", { type: "button", class: "subtle sm", text: "重试", onclick: () => drawBody() }))));
+      }
+    };
+
+    root.append(el("div", { class: "workbench" },
+      heading("Copilot 与外发网关", "所有外发均经脱敏预览与人工放行；模型提议请求须人工批准并重新过本地授权范围", tabBar),
+      bodyBox));
+    drawTabs();
+    await drawBody();
   },
 
   async audit(root, ctx) {
@@ -1698,8 +4867,8 @@ const views = {
     } else {
       summary = block("red", "i-alert", "日志被截断", `锚点记录 ${result.anchored} 字节，实际 ${result.found} 字节`);
     }
-    const p = state.projects.find((x) => x.id === state.pid);
-    const cliCmd = `tandemsec audit -p ${p ? p.name : "<project>"}`;
+    const targetId = ctx.pid || state.pid;
+    const cliCmd = `tandemsec audit -p ${targetId ? shellQuote(targetId) : "<project>"}`;
     root.append(el("div", { class: "workbench" },
       heading("审计日志", "状态变更、审批与外发均写入带哈希链校验的日志"),
       el("div", { class: "board" },
@@ -1723,7 +4892,11 @@ async function refreshCounts() {
     const node = document.querySelector(`[data-count="${name}"]`);
     if (node && !isStale()) node.textContent = text;
   };
-  for (const node of document.querySelectorAll("[data-count]")) node.textContent = "";
+  for (const node of document.querySelectorAll("[data-count]")) {
+    if (node.dataset && node.dataset.count === "projects") continue;
+    if (node.getAttribute && node.getAttribute("data-count") === "projects") continue;
+    node.textContent = "";
+  }
 
   const policyEl = document.getElementById("sb-policy");
   const origEl = document.getElementById("sb-origins");
@@ -1741,12 +4914,13 @@ async function refreshCounts() {
   setStatusBarItem(origEl, "muted", "人工 ", el("b", { text: "—" }), " · 工具 ", el("b", { text: "—" }), " · AI ", el("b", { text: "—" }));
   setStatusBarItem(auditEl, "muted", "审计链 ", el("b", { text: "校验中…" }));
 
-  const [exchanges, observations, findings, rules, assets, audit] = await Promise.all([
+  const [exchanges, observations, findings, rules, assets, repos, audit] = await Promise.all([
     api(projectPath("exchanges", pid)).catch(() => null),
     api(projectPath("observations", pid)).catch(() => null),
     api(projectPath("findings", pid)).catch(() => null),
     api(projectPath("rules", pid)).catch(() => null),
     api(projectPath("assets", pid)).catch(() => null),
+    api(projectPath("repos", pid)).catch(() => null),
     api(projectPath("audit", pid)).catch(() => null),
   ]);
   if (isStale()) return;
@@ -1756,6 +4930,7 @@ async function refreshCounts() {
   if (findings) set("findings", String(findings.length));
   if (rules) set("rules", String(rules.length));
   if (assets) set("assets", String(assets.length));
+  if (repos) set("repos", repos.length ? String(repos.length) : "");
 
   if (rules) {
     const live = rules.filter((r) => r.status === "active");
@@ -1786,9 +4961,24 @@ async function refreshCounts() {
 }
 
 async function render() {
+  if (typeof state.viewCleanup === "function") {
+    try { state.viewCleanup(); } catch (_) { /* ignore cleanup errors */ }
+    state.viewCleanup = null;
+  }
   const seq = ++state.renderSeq;
   const pid = state.pid;
-  const ctx = { pid, isStale: () => state.pid !== pid || state.renderSeq !== seq };
+  const cleanups = [];
+  const ctx = {
+    pid,
+    isStale: () => state.pid !== pid || state.renderSeq !== seq,
+    onCleanup: (fn) => { if (typeof fn === "function") cleanups.push(fn); },
+  };
+  state.viewCleanup = () => {
+    while (cleanups.length) {
+      const fn = cleanups.pop();
+      try { fn(); } catch (_) { /* ignore */ }
+    }
+  };
   const root = document.getElementById("view");
   for (const link of document.querySelectorAll(".side a")) {
     if (link.dataset.view === state.view) link.setAttribute("aria-current", "page");
@@ -1797,7 +4987,9 @@ async function render() {
   root.replaceChildren();
   show("");
   if (!pid) {
-    root.append(el("div", { class: "empty", text: "还没有项目，请先用 tandemsec project new 创建。" }));
+    renderEmptyWorkspace(root);
+    updateMeta();
+    refreshCounts();
     return;
   }
   try {
@@ -1867,17 +5059,25 @@ function setupSidebar() {
 async function start() {
   setupTheme();
   setupSidebar();
-  const pick = document.getElementById("project");
+  setupProjectSwitcher();
+  state.recent = loadRecentProjects();
+  document.getElementById("new-project").addEventListener("click", () => createProject("pentest"));
   try {
     state.projects = await api("/api/projects");
   } catch (e) {
     show(e.message, true);
     return;
   }
-  pick.replaceChildren(...state.projects.map((p) => el("option", { value: p.id, text: p.name })));
-  state.pid = state.projects.length ? state.projects[0].id : null;
-  pick.addEventListener("change", () => { state.pid = pick.value; updateMeta(); render(); refreshCounts(); });
+  state.pid = chooseInitialProject(state.projects);
+  if (state.pid) recordProjectVisit(state.pid);
+  updateProjectPicker();
   const fromHash = () => {
+    if (state.ignoreHash && location.hash === state.ignoreHash) {
+      state.ignoreHash = null;
+      return;
+    }
+    state.ignoreHash = null;
+    closeProjectMenu();
     const name = location.hash.slice(1);
     state.view = Object.hasOwn(views, name) ? name : "overview";
     render();

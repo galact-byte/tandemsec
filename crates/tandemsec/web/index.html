@@ -18,9 +18,17 @@
     <path d="M16 13.3 L18.4 14.7 L18.4 17.3 L16 18.7 L13.6 17.3 L13.6 14.7 Z" fill="#38bdf8"/>
   </symbol>
   <symbol id="i-overview" viewBox="0 0 24 24"><rect x="3" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="3" width="7.5" height="7.5" rx="1.5"/><rect x="3" y="13.5" width="7.5" height="7.5" rx="1.5"/><rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.5"/></symbol>
+  <symbol id="i-projects" viewBox="0 0 24 24"><path d="M3 7.5A2.5 2.5 0 0 1 5.5 5H9.6l2 2.2H18.5A2.5 2.5 0 0 1 21 9.7v7.8a2.5 2.5 0 0 1-2.5 2.5h-13A2.5 2.5 0 0 1 3 17.5z"/></symbol>
+  <symbol id="i-plus" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></symbol>
+  <symbol id="i-close" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6l-12 12"/></symbol>
+  <symbol id="i-tick" viewBox="0 0 24 24"><path d="M5 12.5l4.2 4.2L19 7.5"/></symbol>
   <symbol id="i-traffic" viewBox="0 0 24 24"><path d="M4 7h13l-3-3M20 17H7l3 3"/></symbol>
   <symbol id="i-observations" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6"/><path d="M20 20l-4.5-4.5"/></symbol>
   <symbol id="i-findings" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 4.5-3.4 8-8 9-4.6-1-8-4.5-8-9V6z"/><path d="M9 12l2 2 4-4"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8.5 8L4 12l4.5 4M15.5 8L20 12l-4.5 4M13.5 5.5l-3 13"/></symbol>
+  <symbol id="i-report" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 13h5M10 17h3M12 9v0"/></symbol>
+  <symbol id="i-copilot" viewBox="0 0 24 24"><path d="M5 6.5A2.5 2.5 0 0 1 7.5 4h9A2.5 2.5 0 0 1 19 6.5v6A2.5 2.5 0 0 1 16.5 15H11l-4 4v-4H7.5A2.5 2.5 0 0 1 5 12.5z"/><path d="M9 9.5h6M9 12h4"/></symbol>
   <symbol id="i-rules" viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M8 9h8M8 13h8M8 17h5"/></symbol>
   <symbol id="i-assets" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M4 12h16M12 4c2.5 2.2 3.5 5 3.5 8s-1 5.8-3.5 8c-2.5-2.2-3.5-5-3.5-8s1-5.8 3.5-8"/></symbol>
   <symbol id="i-audit" viewBox="0 0 24 24"><path d="M7 3h7l4 4v14H7z"/><path d="M14 3v4h4M10 12h5M10 16h5"/></symbol>
@@ -51,11 +59,16 @@
       </div>
       <nav class="nav" aria-label="栏目">
         <a href="#overview" data-view="overview" title="工作台总览"><svg class="icon" aria-hidden="true"><use href="#i-overview"/></svg><span class="nav-label">工作台</span></a>
+        <a href="#projects" data-view="projects" title="全部项目与历史切换"><svg class="icon" aria-hidden="true"><use href="#i-projects"/></svg><span class="nav-label">项目</span><span class="count" data-count="projects"></span></a>
         <span class="nav-title">采集与分析</span>
-        <a href="#traffic" data-view="traffic" title="HTTP 流量"><svg class="icon" aria-hidden="true"><use href="#i-traffic"/></svg><span class="nav-label">流量</span><span class="count" data-count="traffic"></span></a>
+        <a href="#traffic" data-view="traffic" title="HTTP 流量与抓包代理"><svg class="icon" aria-hidden="true"><use href="#i-traffic"/></svg><span class="nav-label">流量</span><span class="count" data-count="traffic"></span></a>
         <a href="#observations" data-view="observations" title="观察结果"><svg class="icon" aria-hidden="true"><use href="#i-observations"/></svg><span class="nav-label">观察结果</span><span class="count" data-count="observations"></span></a>
+        <a href="#repos" data-view="repos" title="白盒代码仓库与扫描"><svg class="icon" aria-hidden="true"><use href="#i-code"/></svg><span class="nav-label">白盒代码</span><span class="count" data-count="repos"></span></a>
         <span class="nav-title">确认结论</span>
         <a href="#findings" data-view="findings" title="发现记录"><svg class="icon" aria-hidden="true"><use href="#i-findings"/></svg><span class="nav-label">发现</span><span class="count" data-count="findings"></span></a>
+        <a href="#report" data-view="report" title="报告导出与模板学习"><svg class="icon" aria-hidden="true"><use href="#i-report"/></svg><span class="nav-label">报告</span></a>
+        <span class="nav-title">AI 协作</span>
+        <a href="#copilot" data-view="copilot" title="Copilot 对话与外发网关"><svg class="icon" aria-hidden="true"><use href="#i-copilot"/></svg><span class="nav-label">Copilot</span></a>
         <span class="nav-title">项目边界</span>
         <a href="#rules" data-view="rules" title="授权范围"><svg class="icon" aria-hidden="true"><use href="#i-rules"/></svg><span class="nav-label">授权范围</span><span class="count" data-count="rules"></span></a>
         <a href="#assets" data-view="assets" title="资产"><svg class="icon" aria-hidden="true"><use href="#i-assets"/></svg><span class="nav-label">资产</span><span class="count" data-count="assets"></span></a>
@@ -72,7 +85,18 @@
       <header class="topbar">
         <div class="workspace-bar">
           <span class="ws-label">项目</span>
-          <select id="project" aria-label="项目"></select>
+          <div class="project-switcher" id="project-switcher">
+            <button type="button" id="project-trigger" class="project-trigger" aria-haspopup="dialog" aria-expanded="false" aria-controls="project-menu">
+              <span class="proj-dot" id="project-dot" aria-hidden="true"></span>
+              <span class="proj-trigger-name" id="project-trigger-name">选择项目</span>
+              <svg class="icon chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+            </button>
+            <div id="project-menu" class="project-menu" role="dialog" aria-label="切换历史项目" hidden></div>
+          </div>
+          <button type="button" id="new-project" class="secondary new-project-btn">
+            <svg class="icon" aria-hidden="true"><use href="#i-plus"/></svg>
+            <span>新建项目</span>
+          </button>
           <div id="project-meta" class="meta"></div>
         </div>
         <div class="topbar-right">

@@ -7,11 +7,19 @@
 //! need a JSON body from the page's own origin (cross-site requests). Target
 //! content is returned as JSON data and only ever rendered as text.
 
+mod copilot_ops;
+mod core_ops;
+mod proxy_repo;
+mod report_ops;
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
@@ -27,26 +35,27 @@ use ring::rand::{SecureRandom, SystemRandom};
 use serde_json::{Value, json};
 use tandem_project::{
     Actor, AuditStatus, BodyRef, Error as ProjectError, Evidence, Exchange, ExchangeFilter,
-    Finding, FindingStatus, Location, Observation, ObservationStatus, Project, ScanTool,
-    ToolFormat, ToolImport, ToolScan, Workspace,
+    Finding, FindingStatus, Location, NewProject, Observation, ObservationStatus, Project,
+    ProjectInfo, Rule, ScanTool, Scenario, ToolFormat, ToolImport, ToolScan, Workspace,
 };
-use tandem_proxy::{ProxyError, ReplayOptions, ReplayRequest};
+use tandem_proxy::{ProxyError, ProxyHandle, ReplayOptions, ReplayRequest};
 use tokio::sync::oneshot;
 
+use crate::keys::{KeyStore, SystemKeyStore};
 use crate::{MAX_BODY_BYTES, find_on_path, operations, scan_through_proxy, upstream};
 
 const COOKIE: &str = "tandemsec";
 /// Request bodies are small JSON commands; nothing legitimate comes close.
 const MAX_REQUEST_BYTES: usize = 64 * 1024;
-/// Pasted or uploaded scanner output and HAR files are much larger.
+/// Pasted or uploaded scanner output, SARIF, DOCX templates and HAR files are larger.
 const MAX_IMPORT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_EXCHANGES: u32 = 500;
 const REPLAY_TIMEOUT: Duration = Duration::from_secs(30);
 const CSP: &str = "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'";
 
-const INDEX_HTML: &str = include_str!("../web/index.html");
-const APP_JS: &str = include_str!("../web/app.js");
-const APP_CSS: &str = include_str!("../web/app.css");
+const INDEX_HTML: &str = include_str!("../../web/index.html");
+const APP_JS: &str = include_str!("../../web/app.js");
+const APP_CSS: &str = include_str!("../../web/app.css");
 
 /// 32 random bytes from the system generator, as lowercase hex.
 pub fn new_token() -> String {
@@ -79,6 +88,53 @@ impl WebServer {
         token: String,
         scanner_dir: Option<PathBuf>,
     ) -> io::Result<Self> {
+        Self::start_with_keys(listener, data, token, scanner_dir, Arc::new(SystemKeyStore))
+    }
+
+    /// Like [`WebServer::start_with_scanners`], using an in-memory credential
+    /// store so integration tests do not touch the host OS keyring.
+    pub fn start_with_memory_keys(
+        listener: TcpListener,
+        data: PathBuf,
+        token: String,
+        scanner_dir: Option<PathBuf>,
+    ) -> io::Result<Self> {
+        Self::start_with_shared_memory_keys(
+            listener,
+            data,
+            token,
+            scanner_dir,
+            &MemoryKeys::default(),
+        )
+    }
+
+    /// Like [`WebServer::start_with_memory_keys`], sharing one in-memory
+    /// credential store across server restarts in integration tests.
+    pub fn start_with_shared_memory_keys(
+        listener: TcpListener,
+        data: PathBuf,
+        token: String,
+        scanner_dir: Option<PathBuf>,
+        keys: &MemoryKeys,
+    ) -> io::Result<Self> {
+        Self::start_with_keys(
+            listener,
+            data,
+            token,
+            scanner_dir,
+            Arc::clone(&keys.0) as Arc<dyn KeyStore + Send + Sync>,
+        )
+    }
+
+    /// Starts the web server with an explicit credential store (used in tests
+    /// so API keys and redaction keys do not touch the host credential store).
+    pub(crate) fn start_with_keys(
+        listener: TcpListener,
+        data: PathBuf,
+        token: String,
+        scanner_dir: Option<PathBuf>,
+        keys: Arc<dyn KeyStore + Send + Sync>,
+    ) -> io::Result<Self> {
         let addr = listener.local_addr()?;
         if !addr.ip().is_loopback() {
             return Err(io::Error::new(
@@ -105,6 +161,10 @@ impl WebServer {
             token: token.clone(),
             port: addr.port(),
             scanner_dir,
+            keys,
+            proxy: RefCell::new(None),
+            active_runs: RefCell::new(HashMap::new()),
+            next_run_gen: Cell::new(0),
         };
         let thread = std::thread::Builder::new()
             .name("tandemsec-web".to_owned())
@@ -156,11 +216,74 @@ impl Drop for WebServer {
     }
 }
 
+/// Reusable in-memory credential store for integration tests that restart a
+/// [`WebServer`] without touching the host OS keyring.
+#[derive(Clone, Default)]
+pub struct MemoryKeys(Arc<MemoryKeyStore>);
+
+#[derive(Default)]
+struct MemoryKeyStore(Mutex<HashMap<String, String>>);
+
+impl KeyStore for MemoryKeyStore {
+    fn get(&self, account: &str) -> crate::Result<Option<String>> {
+        Ok(self
+            .0
+            .lock()
+            .expect("memory keystore poisoned")
+            .get(account)
+            .cloned())
+    }
+
+    fn set(&self, account: &str, key: &str) -> crate::Result<()> {
+        self.0
+            .lock()
+            .expect("memory keystore poisoned")
+            .insert(account.to_owned(), key.to_owned());
+        Ok(())
+    }
+
+    fn delete(&self, account: &str) -> crate::Result<bool> {
+        Ok(self
+            .0
+            .lock()
+            .expect("memory keystore poisoned")
+            .remove(account)
+            .is_some())
+    }
+}
+
+struct RunningProxy {
+    project_id: String,
+    addr: SocketAddr,
+    block: bool,
+    handle: ProxyHandle,
+}
+
+pub(super) struct ActiveRun {
+    pub(super) pid: String,
+    pub(super) generation: u64,
+    pub(super) handle: tokio::task::JoinHandle<()>,
+}
+
 struct Ctx {
     data: PathBuf,
     token: String,
     port: u16,
     scanner_dir: Option<PathBuf>,
+    keys: Arc<dyn KeyStore + Send + Sync>,
+    proxy: RefCell<Option<RunningProxy>>,
+    active_runs: RefCell<HashMap<String, ActiveRun>>,
+    next_run_gen: Cell<u64>,
+}
+
+fn sync_proxy_scope(ctx: &Ctx, pid: &str, project: &Project) {
+    let guard = ctx.proxy.borrow();
+    if let Some(running) = guard.as_ref()
+        && running.project_id == pid
+        && let Ok(snapshot) = project.scope_snapshot()
+    {
+        running.handle.set_scope(snapshot);
+    }
 }
 
 /// One thread, one current-thread runtime: project handles are not shared
@@ -179,7 +302,14 @@ fn serve(
         let ctx = Rc::new(ctx);
         loop {
             let stream = tokio::select! {
-                _ = &mut stopped => return,
+                _ = &mut stopped => {
+                    let running = ctx.proxy.borrow_mut().take();
+                    if let Some(r) = running {
+                        r.handle.shutdown().await;
+                    }
+                    copilot_ops::pause_active_runs_on_shutdown(&ctx);
+                    return;
+                }
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => stream,
                     Err(_) => continue,
@@ -222,11 +352,20 @@ impl From<ProjectError> for Fail {
             ProjectError::InvalidValue { .. }
             | ProjectError::InvalidProjectId(_)
             | ProjectError::InvalidHar(_)
-            | ProjectError::InvalidToolOutput { .. } => StatusCode::BAD_REQUEST,
+            | ProjectError::InvalidToolOutput { .. }
+            | ProjectError::ConfirmationRequired
+            | ProjectError::ApprovalRequired => StatusCode::BAD_REQUEST,
             ProjectError::ProjectNotFound(_) | ProjectError::NotFound { .. } => {
                 StatusCode::NOT_FOUND
             }
-            ProjectError::Archived => StatusCode::CONFLICT,
+            ProjectError::Archived
+            | ProjectError::NotArchived
+            | ProjectError::AgentDisabled
+            | ProjectError::NotAutonomous
+            | ProjectError::RunHalted { .. }
+            | ProjectError::ProposalDecided { .. }
+            | ProjectError::PreviewStale
+            | ProjectError::NotReleased(_) => StatusCode::CONFLICT,
             ProjectError::NotPermitted { .. } | ProjectError::OutOfScope { .. } => {
                 StatusCode::FORBIDDEN
             }
@@ -239,7 +378,7 @@ impl From<ProjectError> for Fail {
 
 type Reply = std::result::Result<Response<Full<Bytes>>, Fail>;
 
-async fn handle(ctx: &Ctx, req: Request<Incoming>) -> Response<Full<Bytes>> {
+async fn handle(ctx: &Rc<Ctx>, req: Request<Incoming>) -> Response<Full<Bytes>> {
     match route(ctx, req).await {
         Ok(response) => response,
         Err(fail) => {
@@ -254,7 +393,7 @@ async fn handle(ctx: &Ctx, req: Request<Incoming>) -> Response<Full<Bytes>> {
     }
 }
 
-async fn route(ctx: &Ctx, req: Request<Incoming>) -> Reply {
+async fn route(ctx: &Rc<Ctx>, req: Request<Incoming>) -> Reply {
     if !host_allowed(&req, ctx.port) {
         return Err(Fail::new(StatusCode::FORBIDDEN, "unexpected Host header"));
     }
@@ -284,7 +423,24 @@ async fn route(ctx: &Ctx, req: Request<Incoming>) -> Reply {
             Ok(asset("text/javascript; charset=utf-8", APP_JS))
         }),
         ["app.css"] => get_only(&method, || Ok(asset("text/css; charset=utf-8", APP_CSS))),
-        ["api", "projects"] => get_only(&method, || projects(ctx)),
+        ["api", "ca"] => get_only(&method, || proxy_repo::ca_info(ctx)),
+        ["api", "ca.pem"] => get_only(&method, || proxy_repo::ca_pem(ctx)),
+        ["api", "projects"] => {
+            if method == Method::GET {
+                projects(ctx)
+            } else {
+                let body = read_json(req).await?;
+                let scenario: Scenario = text(&body, "scenario")?.parse()?;
+                let project = Workspace::open(&ctx.data)?.create_project(&NewProject {
+                    name: text(&body, "name")?.to_owned(),
+                    scenario,
+                    outbound_level: None,
+                })?;
+                let mut response = json_response(&project_summary(project.info()?));
+                *response.status_mut() = StatusCode::CREATED;
+                Ok(response)
+            }
+        }
         ["api", "projects", pid, rest @ ..] => {
             let pid = (*pid).to_owned();
             let rest: Vec<String> = rest.iter().map(|s| (*s).to_owned()).collect();
@@ -295,7 +451,7 @@ async fn route(ctx: &Ctx, req: Request<Incoming>) -> Reply {
 }
 
 async fn project_route(
-    ctx: &Ctx,
+    ctx: &Rc<Ctx>,
     req: Request<Incoming>,
     pid: &str,
     rest: &[String],
@@ -305,6 +461,22 @@ async fn project_route(
     let method = req.method().clone();
     let open = || open_project(ctx, pid);
     match rest.as_slice() {
+        ["archive"] => {
+            let body = read_json(req).await?;
+            core_ops::archive(ctx, pid, &body).await
+        }
+        ["reactivate"] => {
+            let body = read_json(req).await?;
+            core_ops::reactivate(ctx, pid, &body)
+        }
+        ["purge-bodies"] => {
+            let body = read_json(req).await?;
+            core_ops::purge_bodies(ctx, pid, &body)
+        }
+        ["autonomy"] => {
+            let body = read_json(req).await?;
+            core_ops::set_autonomy(ctx, pid, &body)
+        }
         ["exchanges"] => get_only(&method, || exchanges(&open()?, query)),
         ["exchanges", id] => get_only(&method, || exchange(&open()?, id)),
         ["exchanges", id, "replay"] => {
@@ -312,7 +484,14 @@ async fn project_route(
             read_json(req).await?;
             replay(&mut open()?, &id).await
         }
-        ["observations"] => get_only(&method, || observations(&open()?, query)),
+        ["observations"] => {
+            if method == Method::GET {
+                observations(&open()?, query)
+            } else {
+                let body = read_json(req).await?;
+                core_ops::add_observation(ctx, pid, &body)
+            }
+        }
         ["observations", "promote"] => {
             let body = read_json(req).await?;
             let ids = string_list(&body, "ids")?;
@@ -336,6 +515,11 @@ async fn project_route(
             open()?.set_finding_status(&id, status, Actor::Human, text(&body, "reason")?)?;
             Ok(json_response(&json!({ "ok": true })))
         }
+        ["findings", id, "update"] => {
+            let id = (*id).to_owned();
+            let body = read_json(req).await?;
+            core_ops::update_finding(ctx, pid, &id, &body)
+        }
         ["import"] => {
             let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
             import(&mut open()?, &body)
@@ -344,9 +528,153 @@ async fn project_route(
             let body = read_json(req).await?;
             scan(ctx, pid, &body).await
         }
-        ["rules"] => get_only(&method, || rules(&open()?)),
-        ["assets"] => get_only(&method, || assets(&open()?)),
+        ["rules"] => {
+            if method == Method::GET {
+                rules(&open()?)
+            } else {
+                let body = read_json(req).await?;
+                core_ops::add_rule(ctx, pid, &body)
+            }
+        }
+        ["rules", id, "status"] => {
+            let id = (*id).to_owned();
+            let body = read_json(req).await?;
+            core_ops::set_rule_status(ctx, pid, &id, &body)
+        }
+        ["assets"] => {
+            if method == Method::GET {
+                assets(&open()?)
+            } else {
+                let body = read_json(req).await?;
+                core_ops::add_asset(ctx, pid, &body)
+            }
+        }
+        ["assets", id, "status"] => {
+            let id = (*id).to_owned();
+            let body = read_json(req).await?;
+            core_ops::set_asset_status(ctx, pid, &id, &body)
+        }
         ["audit"] => get_only(&method, || audit(&open()?)),
+        ["report", "summary"] => get_only(&method, || report_ops::summary(&open()?)),
+        ["report", "html"] => {
+            let body = read_json(req).await?;
+            report_ops::render_html(&open()?, &body)
+        }
+        ["report", "docx"] => {
+            let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
+            report_ops::render_docx(&open()?, &body)
+        }
+        ["report", "learn"] => {
+            let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
+            report_ops::learn_template(ctx, pid, &body).await
+        }
+        ["report", "accept"] => {
+            let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
+            let project = open()?;
+            project.ensure_active()?;
+            report_ops::accept_template(&body)
+        }
+        ["proxy", "status"] => get_only(&method, || proxy_repo::proxy_status(ctx, pid)),
+        ["proxy", "start"] => {
+            let body = read_json(req).await?;
+            proxy_repo::proxy_start(ctx, pid, &body).await
+        }
+        ["proxy", "stop"] => {
+            let body = read_json(req).await?;
+            proxy_repo::proxy_stop(ctx, pid, &body).await
+        }
+        ["repos"] => get_only(&method, || proxy_repo::repos(&open()?)),
+        ["repos", "import"] => {
+            let body = read_json(req).await?;
+            proxy_repo::import_repo(ctx, pid, &body).await
+        }
+        ["repos", rid, "scan"] => {
+            let rid = (*rid).to_owned();
+            let body = read_json(req).await?;
+            proxy_repo::scan_repo(ctx, pid, &rid, &body).await
+        }
+        ["repos", rid, "sarif"] => {
+            let rid = (*rid).to_owned();
+            let body = read_json_up_to(req, MAX_IMPORT_BYTES).await?;
+            proxy_repo::import_sarif(ctx, pid, &rid, &body)
+        }
+        ["repos", rid, "outline"] => {
+            let rid = (*rid).to_owned();
+            get_only(&method, || proxy_repo::repo_outline(&open()?, &rid, query))
+        }
+        ["outbound"] => get_only(&method, || copilot_ops::outbound_overview(ctx, pid)),
+        ["outbound", "level"] => {
+            let body = read_json(req).await?;
+            copilot_ops::set_level(ctx, pid, &body)
+        }
+        ["outbound", "limits"] => {
+            let body = read_json(req).await?;
+            copilot_ops::set_limits(ctx, pid, &body)
+        }
+        ["outbound", "budget"] => {
+            let body = read_json(req).await?;
+            copilot_ops::set_budget(ctx, pid, &body)
+        }
+        ["outbound", "services"] => {
+            let body = read_json(req).await?;
+            copilot_ops::add_service(ctx, pid, &body)
+        }
+        ["outbound", "services", name, "status"] => {
+            let name = decode_segment(name)?;
+            let body = read_json(req).await?;
+            copilot_ops::set_service_status(ctx, pid, &name, &body)
+        }
+        ["outbound", "services", name, "key"] => {
+            let name = decode_segment(name)?;
+            let body = read_json(req).await?;
+            copilot_ops::set_service_key(ctx, pid, &name, &body)
+        }
+        ["outbound", "prices"] => {
+            let body = read_json(req).await?;
+            copilot_ops::set_price(ctx, pid, &body)
+        }
+        ["agent", "sessions"] => get_only(&method, || copilot_ops::sessions(&open()?)),
+        ["agent", "sessions", sid] => {
+            let sid = (*sid).to_owned();
+            get_only(&method, || copilot_ops::session_detail(ctx, pid, &sid))
+        }
+        ["agent", "ask"] => {
+            let body = read_json(req).await?;
+            copilot_ops::ask(ctx, pid, &body).await
+        }
+        ["agent", "proposals", prop_id, "approve"] => {
+            let prop_id = (*prop_id).to_owned();
+            let body = read_json(req).await?;
+            copilot_ops::approve_proposal(ctx, pid, &prop_id, &body).await
+        }
+        ["agent", "proposals", prop_id, "reject"] => {
+            let prop_id = (*prop_id).to_owned();
+            let body = read_json(req).await?;
+            copilot_ops::reject_proposal(ctx, pid, &prop_id, &body)
+        }
+        ["agent", "runs"] => {
+            if method == Method::GET {
+                copilot_ops::runs(ctx, &open()?)
+            } else {
+                let body = read_json(req).await?;
+                copilot_ops::start_run(ctx, pid, &body)
+            }
+        }
+        ["agent", "runs", run_id, "resume"] => {
+            let run_id = (*run_id).to_owned();
+            let body = read_json(req).await?;
+            copilot_ops::resume_run(ctx, pid, &run_id, &body)
+        }
+        ["agent", "runs", run_id, "takeover"] => {
+            let run_id = (*run_id).to_owned();
+            let body = read_json(req).await?;
+            copilot_ops::takeover_run(ctx, pid, &run_id, &body)
+        }
+        ["agent", "runs", run_id, "stop"] => {
+            let run_id = (*run_id).to_owned();
+            let body = read_json(req).await?;
+            copilot_ops::stop_run(ctx, pid, &run_id, &body)
+        }
         _ => Err(Fail::new(StatusCode::NOT_FOUND, "not found")),
     }
 }
@@ -495,6 +823,130 @@ fn text<'a>(body: &'a Value, key: &str) -> std::result::Result<&'a str, Fail> {
         .ok_or_else(|| Fail::new(StatusCode::BAD_REQUEST, format!("`{key}` must be a string")))
 }
 
+fn opt_text<'a>(body: &'a Value, key: &str) -> std::result::Result<Option<&'a str>, Fail> {
+    match body.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => {
+            let s = v.as_str().ok_or_else(|| {
+                Fail::new(StatusCode::BAD_REQUEST, format!("`{key}` must be a string"))
+            })?;
+            let trimmed = s.trim();
+            Ok((!trimmed.is_empty()).then_some(trimmed))
+        }
+    }
+}
+
+fn decode_segment(seg: &str) -> std::result::Result<String, Fail> {
+    let bytes = seg.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid percent-encoding in URL path segment",
+                ));
+            }
+            let hex = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| {
+                Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid percent-encoding in URL path segment",
+                )
+            })?;
+            let val = u8::from_str_radix(hex, 16).map_err(|_| {
+                Fail::new(
+                    StatusCode::BAD_REQUEST,
+                    "invalid percent-encoding in URL path segment",
+                )
+            })?;
+            out.push(val);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| Fail::new(StatusCode::BAD_REQUEST, "invalid UTF-8 in URL path segment"))
+}
+
+const B64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+
+fn b64_encode(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(B64_TABLE[((n >> 18) & 0x3f) as usize] as char);
+        out.push(B64_TABLE[((n >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(B64_TABLE[((n >> 6) & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(B64_TABLE[(n & 0x3f) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
+
+fn b64_decode(input: &str) -> std::result::Result<Vec<u8>, Fail> {
+    let bytes: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if !bytes.len().is_multiple_of(4) {
+        return Err(Fail::new(StatusCode::BAD_REQUEST, "invalid base64 length"));
+    }
+    let val = |b: u8| -> std::result::Result<u32, Fail> {
+        match b {
+            b'A'..=b'Z' => Ok(u32::from(b - b'A')),
+            b'a'..=b'z' => Ok(u32::from(b - b'a' + 26)),
+            b'0'..=b'9' => Ok(u32::from(b - b'0' + 52)),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                "invalid base64 character",
+            )),
+        }
+    };
+    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
+    for (idx, chunk) in bytes.chunks_exact(4).enumerate() {
+        let last = idx * 4 + 4 == bytes.len();
+        let v0 = val(chunk[0])?;
+        let v1 = val(chunk[1])?;
+        let pad2 = chunk[2] == b'=';
+        let pad3 = chunk[3] == b'=';
+        if (pad2 || pad3) && !last {
+            return Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                "unexpected base64 padding",
+            ));
+        }
+        if pad2 && !pad3 {
+            return Err(Fail::new(
+                StatusCode::BAD_REQUEST,
+                "malformed base64 padding",
+            ));
+        }
+        let v2 = if pad2 { 0 } else { val(chunk[2])? };
+        let v3 = if pad3 { 0 } else { val(chunk[3])? };
+        let n = (v0 << 18) | (v1 << 12) | (v2 << 6) | v3;
+        out.push(((n >> 16) & 0xff) as u8);
+        if !pad2 {
+            out.push(((n >> 8) & 0xff) as u8);
+        }
+        if !pad3 {
+            out.push((n & 0xff) as u8);
+        }
+    }
+    Ok(out)
+}
+
 fn string_list(body: &Value, key: &str) -> std::result::Result<Vec<String>, Fail> {
     let bad = || {
         Fail::new(
@@ -579,20 +1031,22 @@ fn projects(ctx: &Ctx) -> Reply {
     let list: Vec<Value> = Workspace::open(&ctx.data)?
         .list_projects()?
         .into_iter()
-        .map(|p| {
-            json!({
-                "id": p.id,
-                "name": p.name,
-                "scenario": p.scenario.as_str(),
-                "autonomy_level": p.autonomy_level.as_str(),
-                "outbound_level": p.outbound_level.as_str(),
-                "status": p.status.as_str(),
-                "created_at": p.created_at,
-                "updated_at": p.updated_at,
-            })
-        })
+        .map(project_summary)
         .collect();
     Ok(json_response(&Value::Array(list)))
+}
+
+fn project_summary(p: ProjectInfo) -> Value {
+    json!({
+        "id": p.id,
+        "name": p.name,
+        "scenario": p.scenario.as_str(),
+        "autonomy_level": p.autonomy_level.as_str(),
+        "outbound_level": p.outbound_level.as_str(),
+        "status": p.status.as_str(),
+        "created_at": p.created_at,
+        "updated_at": p.updated_at,
+    })
 }
 
 fn exchange_summary(e: &Exchange) -> Value {
@@ -948,27 +1402,26 @@ fn finding(project: &Project, id: &str) -> Reply {
     let mut value = finding_json(&f);
     value["evidence"] = evidence(&project.finding_evidence(id)?);
     value["source"] = source(project, &f.location);
+    value["locked_fields"] = json!(project.finding_locked_fields(id)?);
     Ok(json_response(&value))
 }
 
+fn rule_json(r: &Rule) -> Value {
+    json!({
+        "id": r.id,
+        "effect": r.effect.as_str(),
+        "target_kind": r.target_kind.as_str(),
+        "target": r.target,
+        "operations": operations(&r.operations),
+        "window_start": r.window_start,
+        "window_end": r.window_end,
+        "rate_limit_rps": r.rate_limit_rps,
+        "status": r.status.as_str(),
+    })
+}
+
 fn rules(project: &Project) -> Reply {
-    let list: Vec<Value> = project
-        .rules()?
-        .iter()
-        .map(|r| {
-            json!({
-                "id": r.id,
-                "effect": r.effect.as_str(),
-                "target_kind": r.target_kind.as_str(),
-                "target": r.target,
-                "operations": operations(&r.operations),
-                "window_start": r.window_start,
-                "window_end": r.window_end,
-                "rate_limit_rps": r.rate_limit_rps,
-                "status": r.status.as_str(),
-            })
-        })
-        .collect();
+    let list: Vec<Value> = project.rules()?.iter().map(rule_json).collect();
     Ok(json_response(&Value::Array(list)))
 }
 

@@ -95,6 +95,23 @@ impl Web {
         }
     }
 
+    fn start_mem(data: TempData) -> Self {
+        let token = new_token();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let server = WebServer::start_with_memory_keys(
+            listener,
+            data.path().to_owned(),
+            token.clone(),
+            None,
+        )
+        .unwrap();
+        Self {
+            data,
+            server: Some(server),
+            token,
+        }
+    }
+
     fn addr(&self) -> SocketAddr {
         self.server.as_ref().unwrap().addr()
     }
@@ -160,6 +177,93 @@ impl Drop for Web {
             server.shutdown();
         }
     }
+}
+
+#[test]
+fn creates_projects_from_an_empty_workspace_with_defaults_and_audit() {
+    let web = Web::start(TempData::new());
+    assert_eq!(web.get("/api/projects").json(), json!([]));
+    for (scenario, outbound) in [
+        ("pentest", "controlled"),
+        ("src", "controlled"),
+        ("whitebox", "strict"),
+        ("research", "open"),
+    ] {
+        let reply = web.post(
+            "/api/projects",
+            &json!({
+                "name": "  客户端项目 <test>  ", "scenario": scenario,
+                "autonomy_level": "autonomous", "outbound_level": "open"
+            })
+            .to_string(),
+        );
+        assert_eq!(reply.status, 201, "{}", reply.body);
+        let p = reply.json();
+        assert_eq!(p["name"], "客户端项目 <test>");
+        assert_eq!(p["scenario"], scenario);
+        assert_eq!(p["autonomy_level"], "manual");
+        assert_eq!(p["outbound_level"], outbound);
+        assert_eq!(p["status"], "active");
+        let pid = p["id"].as_str().unwrap();
+        let audit = web.get(&format!("/api/projects/{pid}/audit")).json();
+        assert_eq!(audit["status"], "intact");
+        assert_eq!(
+            web.get(&format!("/api/projects/{pid}/rules")).json(),
+            json!([])
+        );
+        let reopened = tandem_project::Workspace::open(web.data.path())
+            .unwrap()
+            .open_project(pid)
+            .unwrap();
+        assert_eq!(reopened.info().unwrap().name, "客户端项目 <test>");
+    }
+    assert_eq!(web.get("/api/projects").json().as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn invalid_or_cross_origin_project_creation_does_not_write() {
+    let web = Web::start(TempData::new());
+    for body in [
+        "{}",
+        "null",
+        "{",
+        r#"{"name":"   ","scenario":"pentest"}"#,
+        r#"{"name":5,"scenario":"pentest"}"#,
+        r#"{"name":"test","scenario":"unknown"}"#,
+        r#"{"name":"test","scenario":null}"#,
+    ] {
+        assert_eq!(web.post("/api/projects", body).status, 400, "{body}");
+    }
+    let body = r#"{"name":"test","scenario":"pentest"}"#;
+    for headers in [
+        "Content-Type: application/json\r\n",
+        "Origin: https://evil.example\r\nContent-Type: application/json\r\n",
+    ] {
+        assert_eq!(web.post_with("/api/projects", headers, body).status, 403);
+    }
+    assert_eq!(
+        web.post_with(
+            "/api/projects",
+            &format!(
+                "Origin: http://{}\r\nContent-Type: text/plain\r\n",
+                web.host()
+            ),
+            body
+        )
+        .status,
+        415
+    );
+    let unauthenticated = raw(
+        web.addr(),
+        &format!(
+            "POST /api/projects HTTP/1.1\r\nHost: {}\r\nOrigin: http://{}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            web.host(),
+            web.host(),
+            body.len()
+        ),
+    );
+    assert_eq!(unauthenticated.status, 403);
+    assert_eq!(web.get("/api/projects").json(), json!([]));
 }
 
 #[test]
@@ -691,4 +795,1272 @@ fn the_web_command_prints_the_link() {
     assert!(out.contains("http://127.0.0.1:"), "{out}");
     assert!(out.contains("/?token="), "{out}");
     assert!(out.contains("stopped"), "{out}");
+}
+
+#[test]
+fn manages_rules_assets_observations_findings_and_project_lifecycle() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    // Add & disable rule (empty reason rejected)
+    let rule = web.post(
+        &format!("/api/projects/{pid}/rules"),
+        &json!({
+            "effect": "deny",
+            "target_kind": "url_prefix",
+            "target": "https://example.com/admin",
+            "operations": ["active_scan", "exploit"],
+        })
+        .to_string(),
+    );
+    assert_eq!(rule.status, 201, "{}", rule.body);
+    let rid = rule.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/rules/{rid}/status"),
+            r#"{"status":"disabled","reason":"   "}"#,
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/rules/{rid}/status"),
+            r#"{"status":"disabled","reason":"维护窗口结束"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Add asset & change status
+    let asset = web.post(
+        &format!("/api/projects/{pid}/assets"),
+        r#"{"kind":"domain","value":"api.example.com"}"#,
+    );
+    assert_eq!(asset.status, 201, "{}", asset.body);
+    let aid = asset.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/assets/{aid}/status"),
+            r#"{"status":"out_of_scope","reason":"移出测试范围"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Add manual observation, promote it, and edit+lock finding title
+    let obs = web.post(
+        &format!("/api/projects/{pid}/observations"),
+        &json!({
+            "title": "越权访问测试接口",
+            "severity": "high",
+            "vuln_class": "IDOR",
+            "url": "https://example.com/api/orders/2",
+            "method": "GET",
+            "detail": "更换订单号可直接读取他人订单",
+        })
+        .to_string(),
+    );
+    assert_eq!(obs.status, 201, "{}", obs.body);
+    let oid = obs.json()["id"].as_str().unwrap().to_owned();
+    let promoted = web.post(
+        &format!("/api/projects/{pid}/observations/promote"),
+        &json!({"ids": [oid], "reason": "人工复现确认"}).to_string(),
+    );
+    assert_eq!(promoted.status, 200, "{}", promoted.body);
+    let fid = promoted.json()["findings"][0].as_str().unwrap().to_owned();
+    let upd = web.post(
+        &format!("/api/projects/{pid}/findings/{fid}/update"),
+        &json!({
+            "field": "title",
+            "value": "订单详情接口存在水平越权",
+            "reason": "按报告规范重写标题",
+        })
+        .to_string(),
+    );
+    assert_eq!(upd.status, 200, "{}", upd.body);
+    assert_eq!(upd.json()["write"], "applied");
+    let detail = web
+        .get(&format!("/api/projects/{pid}/findings/{fid}"))
+        .json();
+    assert_eq!(detail["title"], "订单详情接口存在水平越权");
+
+    // Purge bodies before archiving is refused (409 Conflict)
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/purge-bodies"),
+            r#"{"reason":"提前清理"}"#,
+        )
+        .status,
+        409
+    );
+
+    // Archive -> writes refused -> purge bodies succeeds -> reactivate -> writes work again
+    let archived = web.post(
+        &format!("/api/projects/{pid}/archive"),
+        r#"{"reason":"项目交付归档"}"#,
+    );
+    assert_eq!(archived.status, 200, "{}", archived.body);
+    assert_eq!(archived.json()["status"], "archived");
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/rules"),
+            r#"{"effect":"allow","target_kind":"host","target":"127.0.0.1"}"#,
+        )
+        .status,
+        409
+    );
+    let purged = web.post(
+        &format!("/api/projects/{pid}/purge-bodies"),
+        r#"{"reason":"归档后清理原始报文"}"#,
+    );
+    assert_eq!(purged.status, 200, "{}", purged.body);
+
+    let reactivated = web.post(
+        &format!("/api/projects/{pid}/reactivate"),
+        r#"{"reason":"复测阶段重启"}"#,
+    );
+    assert_eq!(reactivated.status, 200, "{}", reactivated.body);
+    assert_eq!(reactivated.json()["status"], "active");
+    let audit = web.get(&format!("/api/projects/{pid}/audit")).json();
+    assert_eq!(audit["status"], "intact");
+}
+
+#[test]
+fn exports_report_summary_html_and_rejects_bad_docx() {
+    let web = Web::new();
+    let pid = web.project_id();
+    let oid = web.observation_id();
+    let fid = web
+        .post(
+            &format!("/api/projects/{pid}/observations/promote"),
+            &json!({"ids": [oid], "reason": "人工复核"}).to_string(),
+        )
+        .json()["findings"][0]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Triage finding is excluded from summary; confirmed finding is included
+    assert_eq!(
+        web.get(&format!("/api/projects/{pid}/report/summary"))
+            .json()["total"],
+        0
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/findings/{fid}/status"),
+            r#"{"status":"confirmed","reason":"确认漏洞存在"}"#,
+        )
+        .status,
+        200
+    );
+    let summary = web.get(&format!("/api/projects/{pid}/report/summary"));
+    assert_eq!(summary.status, 200);
+    let sjson = summary.json();
+    assert_eq!(sjson["total"], 1);
+    assert_eq!(sjson["counts"]["critical"], 1);
+
+    // Built-in HTML report download carries strict no-script CSP and attachment header
+    let html = web.post(
+        &format!("/api/projects/{pid}/report/html"),
+        r#"{"report_date":"2026-11-29"}"#,
+    );
+    assert_eq!(html.status, 200);
+    assert!(
+        html.header("content-disposition")
+            .unwrap()
+            .contains(".html")
+    );
+    assert!(html.body.contains("2026-11-29"));
+    assert!(html.body.contains("default-src 'none'"));
+
+    // Invalid base64 or non-docx template rejected cleanly
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/report/docx"),
+            r#"{"template_base64":"not-valid-b64!"}"#,
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/report/docx"),
+            r#"{"template_base64":"aGVsbG8="}"#,
+        )
+        .status,
+        400
+    );
+}
+
+#[test]
+fn controls_loopback_proxy_and_exports_ca_certificate() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    let ca = web.get("/api/ca");
+    assert_eq!(ca.status, 200);
+    assert_eq!(ca.json()["exists"], true);
+    let pem = web.get("/api/ca.pem");
+    assert_eq!(pem.status, 200);
+    assert!(pem.body.contains("BEGIN CERTIFICATE"));
+
+    let st0 = web.get(&format!("/api/projects/{pid}/proxy/status")).json();
+    assert_eq!(st0["running"], false);
+
+    let started = web.post(
+        &format!("/api/projects/{pid}/proxy/start"),
+        r#"{"port":0,"block":false}"#,
+    );
+    assert_eq!(started.status, 200, "{}", started.body);
+    let body = started.json();
+    assert_eq!(body["running"], true);
+    assert!(body["addr"].as_str().unwrap().starts_with("127.0.0.1:"));
+
+    // Second start while running is refused with 409
+    assert_eq!(
+        web.post(&format!("/api/projects/{pid}/proxy/start"), r#"{"port":0}"#)
+            .status,
+        409
+    );
+
+    let stopped = web.post(&format!("/api/projects/{pid}/proxy/stop"), "{}");
+    assert_eq!(stopped.status, 200);
+    assert_eq!(stopped.json()["running"], false);
+}
+
+#[test]
+fn imports_whitebox_repository_and_reads_outline() {
+    let web = Web::new();
+    let pid = web.project_id();
+    let src_dir = web.data.path().join("sample-src");
+    std::fs::create_dir_all(&src_dir).unwrap();
+    std::fs::write(
+        src_dir.join("auth.py"),
+        "class Auth:\n    def verify_token(self, token):\n        return token == 'ok'\n",
+    )
+    .unwrap();
+
+    let imported = web.post(
+        &format!("/api/projects/{pid}/repos/import"),
+        &json!({
+            "source": src_dir.display().to_string(),
+            "name": "auth-svc",
+        })
+        .to_string(),
+    );
+    assert_eq!(imported.status, 201, "{}", imported.body);
+    let rid = imported.json()["repository"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_eq!(imported.json()["files"], 1);
+
+    let list = web.get(&format!("/api/projects/{pid}/repos")).json();
+    assert_eq!(list.as_array().unwrap().len(), 1);
+
+    let outline = web
+        .get(&format!("/api/projects/{pid}/repos/{rid}/outline"))
+        .json();
+    assert_eq!(outline["files"], 1);
+    let names: Vec<&str> = outline["symbols"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.iter().any(|n| n.contains("verify_token")),
+        "{names:?}"
+    );
+}
+
+#[test]
+fn manages_outbound_gateway_and_copilot_preview_release_approval() {
+    let data = TempData::new();
+    data.ok(&["project", "new", "协同测试"]);
+    let web = Web::start_mem(data);
+    let pid = web.project_id();
+
+    // Copilot refused while project is in manual mode
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/agent/ask"),
+            r#"{"service":"mock","model":"m1","question":"帮我分析"}"#,
+        )
+        .status,
+        409
+    );
+
+    // Switch to copilot autonomy
+    let auto = web.post(
+        &format!("/api/projects/{pid}/autonomy"),
+        r#"{"autonomy_level":"copilot"}"#,
+    );
+    assert_eq!(auto.status, 200, "{}", auto.body);
+
+    // Raising outbound level without reason is refused; with reason succeeds
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/level"),
+            r#"{"level":"open"}"#,
+        )
+        .status,
+        400
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/level"),
+            r#"{"level":"open","reason":"本机 mock 联调"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Start a local mock OpenAI-compatible model endpoint
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_thread = std::thread::spawn(move || {
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let reply_json = json!({
+            "id": "chatcmpl-1",
+            "choices": [{
+                "message": {
+                    "role": "assistant",
+                    "content": "建议先验证未授权路径：\n```json\n{\"requests\":[{\"method\":\"GET\",\"url\":\"https://out-of-scope.example/secret\",\"rationale\":\"验证越权\"}],\"observations\":[]}\n```"
+                }
+            }],
+            "usage": { "prompt_tokens": 120, "completion_tokens": 45 }
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+            reply_json.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    // Reject invalid API key (control char)
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "bad",
+                "endpoint": format!("http://{mock_addr}"),
+                "locality": "local",
+                "protocol": "openai",
+                "api_key": "sk-bad\r\ninject",
+            })
+            .to_string(),
+        )
+        .status,
+        400
+    );
+
+    // Add local OpenAI service with valid API key; overview never leaks raw key
+    let svc = web.post(
+        &format!("/api/projects/{pid}/outbound/services"),
+        &json!({
+            "name": "local-mock",
+            "endpoint": format!("http://{mock_addr}"),
+            "locality": "local",
+            "protocol": "openai",
+            "api_key": "sk-secret-value-123",
+        })
+        .to_string(),
+    );
+    assert_eq!(svc.status, 201, "{}", svc.body);
+    let overview = web.get(&format!("/api/projects/{pid}/outbound"));
+    assert_eq!(overview.status, 200);
+    assert!(!overview.body.contains("sk-secret-value-123"));
+    assert_eq!(overview.json()["services"][0]["has_key"], true);
+
+    // Preview ask does not hit mock server or write outbound records
+    let preview = web.post(
+        &format!("/api/projects/{pid}/agent/ask"),
+        &json!({
+            "service": "local-mock",
+            "model": "gpt-test",
+            "question": "帮我检查接口",
+            "confirm": false,
+        })
+        .to_string(),
+    );
+    assert_eq!(preview.status, 200, "{}", preview.body);
+    let pjson = preview.json();
+    assert_eq!(pjson["preview"], true);
+    let sha = pjson["content_sha256"].as_str().unwrap().to_owned();
+
+    // Stale sha rejected
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/agent/ask"),
+            &json!({
+                "service": "local-mock",
+                "model": "gpt-test",
+                "question": "帮我检查接口",
+                "confirm": true,
+                "confirm_sha256": "0000",
+            })
+            .to_string(),
+        )
+        .status,
+        409
+    );
+
+    // Confirmed ask releases through gateway, hits mock server, records session & proposal
+    let asked = web.post(
+        &format!("/api/projects/{pid}/agent/ask"),
+        &json!({
+            "service": "local-mock",
+            "model": "gpt-test",
+            "question": "帮我检查接口",
+            "confirm": true,
+            "confirm_sha256": sha,
+        })
+        .to_string(),
+    );
+    assert_eq!(asked.status, 200, "{}", asked.body);
+    let ajson = asked.json();
+    let prop_id = ajson["proposals"][0]["id"].as_str().unwrap().to_owned();
+    mock_thread.join().unwrap();
+
+    // Approving an out-of-scope proposal is still blocked by local scope guard (403)
+    let approved = web.post(
+        &format!("/api/projects/{pid}/agent/proposals/{prop_id}/approve"),
+        r#"{"reason":"测试拦截"}"#,
+    );
+    assert_eq!(approved.status, 403, "{}", approved.body);
+    assert_eq!(approved.json()["status"], "blocked");
+}
+
+#[test]
+fn add_rule_rejects_empty_operations() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    let empty_arr = web.post(
+        &format!("/api/projects/{pid}/rules"),
+        r#"{"effect":"allow","target_kind":"domain","target":"empty-arr.example","operations":[]}"#,
+    );
+    assert_eq!(empty_arr.status, 400, "{}", empty_arr.body);
+
+    let empty_str = web.post(
+        &format!("/api/projects/{pid}/rules"),
+        r#"{"effect":"allow","target_kind":"domain","target":"empty-str.example","operations":""}"#,
+    );
+    assert_eq!(empty_str.status, 400, "{}", empty_str.body);
+
+    let blank_csv = web.post(
+        &format!("/api/projects/{pid}/rules"),
+        r#"{"effect":"allow","target_kind":"domain","target":"blank-csv.example","operations":" , "}"#,
+    );
+    assert_eq!(blank_csv.status, 400, "{}", blank_csv.body);
+}
+
+#[test]
+fn archive_stops_proxy_and_guards_cross_project_stop_and_report_accept() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    // Create a second active project
+    let other = web.post(
+        "/api/projects",
+        r#"{"name":"second-proj","scenario":"pentest"}"#,
+    );
+    assert_eq!(other.status, 201, "{}", other.body);
+    let other_id = other.json()["id"].as_str().unwrap().to_owned();
+
+    // Start proxy on project 1
+    let started = web.post(&format!("/api/projects/{pid}/proxy/start"), r#"{"port":0}"#);
+    assert_eq!(started.status, 200, "{}", started.body);
+
+    // Non-existent project cannot stop proxy or call report/accept
+    let missing = "00000000-0000-0000-0000-000000000000";
+    assert_eq!(
+        web.post(&format!("/api/projects/{missing}/proxy/stop"), "{}")
+            .status,
+        404
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{missing}/report/accept"),
+            r#"{"draft_base64":""}"#
+        )
+        .status,
+        404
+    );
+
+    // Stopping another project's proxy without force is rejected (409)
+    let cross_stop = web.post(&format!("/api/projects/{other_id}/proxy/stop"), "{}");
+    assert_eq!(cross_stop.status, 409, "{}", cross_stop.body);
+
+    // Archiving project 1 stops its running proxy automatically
+    let archived = web.post(
+        &format!("/api/projects/{pid}/archive"),
+        r#"{"reason":"测试结束"}"#,
+    );
+    assert_eq!(archived.status, 200, "{}", archived.body);
+    let status = web.get(&format!("/api/projects/{pid}/proxy/status")).json();
+    assert_eq!(status["running"], false);
+
+    // Archived project refuses report/accept (409)
+    let accept_archived = web.post(
+        &format!("/api/projects/{pid}/report/accept"),
+        r#"{"draft_base64":"AAAA"}"#,
+    );
+    assert_eq!(accept_archived.status, 409, "{}", accept_archived.body);
+
+    // Cross-project stop with force:true stops a proxy belonging to another project
+    let started2 = web.post(
+        &format!("/api/projects/{other_id}/proxy/start"),
+        r#"{"port":0}"#,
+    );
+    assert_eq!(started2.status, 200, "{}", started2.body);
+    let reactivated = web.post(
+        &format!("/api/projects/{pid}/reactivate"),
+        r#"{"reason":"复测"}"#,
+    );
+    assert_eq!(reactivated.status, 200, "{}", reactivated.body);
+    let force_stop = web.post(
+        &format!("/api/projects/{pid}/proxy/stop"),
+        r#"{"force":true}"#,
+    );
+    assert_eq!(force_stop.status, 200, "{}", force_stop.body);
+    assert_eq!(force_stop.json()["running"], false);
+}
+
+#[test]
+fn finding_detail_exposes_locked_fields_only_when_actually_changed() {
+    let web = Web::new();
+    let pid = web.project_id();
+    let obs = web.get(&format!("/api/projects/{pid}/observations")).json();
+    let oid = obs[0]["id"].as_str().unwrap();
+    let promoted = web.post(
+        &format!("/api/projects/{pid}/observations/promote"),
+        &json!({ "ids": [oid], "reason": "人工复核" }).to_string(),
+    );
+    assert_eq!(promoted.status, 200, "{}", promoted.body);
+    let fid = promoted.json()["findings"][0].as_str().unwrap().to_owned();
+    let orig = web
+        .get(&format!("/api/projects/{pid}/findings/{fid}"))
+        .json();
+    let orig_title = orig["title"].as_str().unwrap().to_owned();
+    assert_eq!(orig["locked_fields"], json!([]));
+
+    // Submitting unchanged value must return unchanged and NOT lock the field
+    let same = web.post(
+        &format!("/api/projects/{pid}/findings/{fid}/update"),
+        &json!({ "field": "title", "value": orig_title }).to_string(),
+    );
+    assert_eq!(same.status, 200, "{}", same.body);
+    assert_eq!(same.json()["write"], "unchanged");
+    let after_same = web
+        .get(&format!("/api/projects/{pid}/findings/{fid}"))
+        .json();
+    assert_eq!(after_same["locked_fields"], json!([]));
+
+    // Changing value returns applied and records the locked field
+    let edited = web.post(
+        &format!("/api/projects/{pid}/findings/{fid}/update"),
+        &json!({ "field": "title", "value": "人工修订后的标题", "reason": "准确描述" }).to_string(),
+    );
+    assert_eq!(edited.status, 200, "{}", edited.body);
+    assert_eq!(edited.json()["write"], "applied");
+    let after_edit = web
+        .get(&format!("/api/projects/{pid}/findings/{fid}"))
+        .json();
+    assert_eq!(after_edit["locked_fields"], json!(["title"]));
+}
+
+#[test]
+fn session_detail_returns_parsed_code_requests() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    // Import a minimal source repository so code_requests resolve cleanly
+    let repo_dir = web.data.0.join("sample-src");
+    std::fs::create_dir_all(&repo_dir).unwrap();
+    std::fs::write(
+        repo_dir.join("app.py"),
+        "def login(user):\n    return user\n",
+    )
+    .unwrap();
+    let imported = web.post(
+        &format!("/api/projects/{pid}/repos/import"),
+        &json!({ "source": repo_dir.to_string_lossy(), "name": "sample" }).to_string(),
+    );
+    assert_eq!(imported.status, 201, "{}", imported.body);
+    let rid = imported.json()["repository"]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"copilot"}"#,
+        )
+        .status,
+        200
+    );
+
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let rid_for_mock = rid.clone();
+    let mock_thread = std::thread::spawn(move || {
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let content = format!(
+            "请附带登录函数源码：\n```json\n{{\"requests\":[],\"observations\":[],\"code\":[{{\"repository\":\"{rid_for_mock}\",\"file\":\"app.py\",\"line\":1,\"why\":\"检查认证逻辑\"}}]}}\n```"
+        );
+        let reply_json = json!({
+            "id": "chatcmpl-code",
+            "choices": [{ "message": { "role": "assistant", "content": content } }],
+            "usage": { "prompt_tokens": 50, "completion_tokens": 30 }
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+            reply_json.len()
+        );
+        stream.write_all(resp.as_bytes()).unwrap();
+    });
+
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "local-code",
+                "endpoint": format!("http://{mock_addr}"),
+                "locality": "local",
+                "protocol": "openai",
+            })
+            .to_string(),
+        )
+        .status,
+        201
+    );
+
+    let prev = web
+        .post(
+            &format!("/api/projects/{pid}/agent/ask"),
+            &json!({
+                "service": "local-code",
+                "model": "gpt-test",
+                "question": "需要看哪些代码？",
+                "confirm": false,
+            })
+            .to_string(),
+        )
+        .json();
+    let sha = prev["content_sha256"].as_str().unwrap();
+    let asked = web.post(
+        &format!("/api/projects/{pid}/agent/ask"),
+        &json!({
+            "service": "local-code",
+            "model": "gpt-test",
+            "question": "需要看哪些代码？",
+            "confirm": true,
+            "confirm_sha256": sha,
+        })
+        .to_string(),
+    );
+    assert_eq!(asked.status, 200, "{}", asked.body);
+    let sid = asked.json()["session_id"].as_str().unwrap().to_owned();
+    mock_thread.join().unwrap();
+
+    // Fetching session_detail later must still return code_requests
+    let detail = web
+        .get(&format!("/api/projects/{pid}/agent/sessions/{sid}"))
+        .json();
+    let code_reqs = detail["turns"][0]["code_requests"]
+        .as_array()
+        .expect("turn should expose code_requests");
+    assert_eq!(code_reqs.len(), 1);
+    assert_eq!(code_reqs[0]["spec"], format!("{rid}:app.py:1"));
+    assert_eq!(code_reqs[0]["why"], "检查认证逻辑");
+}
+
+#[test]
+fn autonomous_run_start_pause_on_out_of_scope_and_resume_to_completion() {
+    let web = Web::new();
+    let pid = web.project_id();
+
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_thread = std::thread::spawn(move || {
+        // Turn 1: propose an out-of-scope request so scope guard pauses the run
+        {
+            let (mut stream, _) = mock_listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let reply_json = json!({
+                "id": "chatcmpl-r1",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "尝试访问范围外目标：\n```json\n{\"requests\":[{\"method\":\"GET\",\"url\":\"https://out-of-scope.invalid/admin\",\"rationale\":\"越界探测\"}],\"observations\":[]}\n```"
+                    }
+                }],
+                "usage": { "prompt_tokens": 40, "completion_tokens": 25 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+                reply_json.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        }
+        // Turn 2 (after resume): propose no further requests -> succeeded
+        {
+            let (mut stream, _) = mock_listener.accept().unwrap();
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let reply_json = json!({
+                "id": "chatcmpl-r2",
+                "choices": [{
+                    "message": {
+                        "role": "assistant",
+                        "content": "已完成检查，无需更多请求。\n```json\n{\"requests\":[],\"observations\":[]}\n```"
+                    }
+                }],
+                "usage": { "prompt_tokens": 60, "completion_tokens": 20 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+                reply_json.len()
+            );
+            stream.write_all(resp.as_bytes()).unwrap();
+        }
+    });
+
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "local-auto",
+                "endpoint": format!("http://{mock_addr}"),
+                "locality": "local",
+                "protocol": "openai",
+            })
+            .to_string(),
+        )
+        .status,
+        201
+    );
+
+    // Non-autonomous mode must reject starting a run (409)
+    let refused = web.post(
+        &format!("/api/projects/{pid}/agent/runs"),
+        &json!({
+            "service": "local-auto",
+            "model": "gpt-test",
+            "goal": "检查后台鉴权",
+        })
+        .to_string(),
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+
+    // Switch to autonomous mode with audit reason
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"autonomous","reason":"本地靶场自主测试"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Start autonomous run
+    let started = web.post(
+        &format!("/api/projects/{pid}/agent/runs"),
+        &json!({
+            "service": "local-auto",
+            "model": "gpt-test",
+            "goal": "检查后台鉴权",
+            "max_turns": 5,
+            "max_requests": 5,
+            "max_minutes": 5,
+        })
+        .to_string(),
+    );
+    assert_eq!(started.status, 201, "{}", started.body);
+    let run_id = started.json()["id"].as_str().unwrap().to_owned();
+
+    // Poll until background driver pauses due to out-of-scope proposal
+    let mut paused_run = Value::Null;
+    for _ in 0..80 {
+        let runs = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+        if let Some(found) = runs
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == run_id))
+            && found["status"] != "running"
+        {
+            paused_run = found.clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(paused_run["status"], "paused", "{paused_run}");
+    assert!(
+        paused_run["stop_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("blocked by the authorized scope"),
+        "{paused_run}"
+    );
+
+    // Resume run and wait for completion
+    let resumed = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+
+    let mut done_run = Value::Null;
+    for _ in 0..80 {
+        let runs = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+        if let Some(found) = runs
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == run_id))
+            && found["status"] != "running"
+        {
+            done_run = found.clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(done_run["status"], "succeeded", "{done_run}");
+    mock_thread.join().unwrap();
+}
+
+#[test]
+fn autonomous_run_graceful_restart_pauses_without_silent_resend() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+
+    let data = TempData::new();
+    data.ok(&["project", "new", "重启测试"]);
+    let keys = tandemsec::web::MemoryKeys::default();
+    let listener1 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let token1 = new_token();
+    let server1 = WebServer::start_with_shared_memory_keys(
+        listener1,
+        data.path().to_owned(),
+        token1.clone(),
+        None,
+        &keys,
+    )
+    .unwrap();
+    let mut web = Web {
+        data,
+        server: Some(server1),
+        token: token1,
+    };
+    let pid = web.project_id();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_thread = std::thread::spawn(move || {
+        // Call 1: hold open while the first WebServer is shut down gracefully.
+        {
+            let (mut stream, _) = mock_listener.accept().unwrap();
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let _ = entered_tx.send(());
+            let _ = release_rx.recv();
+            let reply_json = json!({
+                "id": "chatcmpl-graceful-1",
+                "choices": [{ "message": { "role": "assistant", "content": "```json\n{\"requests\":[],\"observations\":[]}\n```" } }],
+                "usage": { "prompt_tokens": 10, "completion_tokens": 10 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+                reply_json.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        // Call 2: only expected after human explicitly clicks resume on the restarted server.
+        {
+            let (mut stream, _) = mock_listener.accept().unwrap();
+            hits_srv.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 8192];
+            let _ = stream.read(&mut buf);
+            let reply_json = json!({
+                "id": "chatcmpl-graceful-2",
+                "choices": [{ "message": { "role": "assistant", "content": "恢复后完成。\n```json\n{\"requests\":[],\"observations\":[]}\n```" } }],
+                "usage": { "prompt_tokens": 15, "completion_tokens": 10 }
+            })
+            .to_string();
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+                reply_json.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "local-restart",
+                "endpoint": format!("http://{mock_addr}"),
+                "locality": "local",
+                "protocol": "openai",
+            })
+            .to_string(),
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"autonomous","reason":"验证重启生命周期"}"#,
+        )
+        .status,
+        200
+    );
+
+    let started = web.post(
+        &format!("/api/projects/{pid}/agent/runs"),
+        &json!({
+            "service": "local-restart",
+            "model": "gpt-test",
+            "goal": "正常重启测试",
+            "max_turns": 5,
+            "max_requests": 5,
+            "max_minutes": 5,
+        })
+        .to_string(),
+    );
+    assert_eq!(started.status, 201, "{}", started.body);
+    let run_id = started.json()["id"].as_str().unwrap().to_owned();
+    assert_eq!(started.json()["driver_active"], true);
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("driver did not reach mock endpoint");
+
+    // While running on server 1, API reports driver_active = true
+    let before = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+    let active_entry = before
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run_id)
+        .unwrap();
+    assert_eq!(active_entry["status"], "running");
+    assert_eq!(active_entry["driver_active"], true);
+    assert_eq!(active_entry["interrupted"], false);
+
+    // Graceful shutdown of server 1 while driver is in flight
+    web.server.take().unwrap().shutdown();
+    let _ = release_tx.send(());
+
+    // Start server 2 on the same data directory and persisted credential store
+    let listener2 = TcpListener::bind("127.0.0.1:0").unwrap();
+    let token2 = new_token();
+    let server2 = WebServer::start_with_shared_memory_keys(
+        listener2,
+        web.data.path().to_owned(),
+        token2.clone(),
+        None,
+        &keys,
+    )
+    .unwrap();
+    web.server = Some(server2);
+    web.token = token2;
+
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "restarting web server must not silently resend requests"
+    );
+
+    let after = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+    let paused_entry = after
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == run_id)
+        .unwrap();
+    assert_eq!(paused_entry["status"], "paused", "{paused_entry}");
+    assert_eq!(paused_entry["driver_active"], false, "{paused_entry}");
+    assert!(
+        paused_entry["stop_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("web server stopped"),
+        "{paused_entry}"
+    );
+
+    // Explicit human resume finishes cleanly with exactly one additional call
+    let resumed = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(resumed.status, 200, "{}", resumed.body);
+    assert_eq!(resumed.json()["driver_active"], true);
+
+    let mut done_run = Value::Null;
+    for _ in 0..80 {
+        let runs = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+        if let Some(found) = runs
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == run_id))
+            && found["status"] != "running"
+        {
+            done_run = found.clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(done_run["status"], "succeeded", "{done_run}");
+    assert_eq!(done_run["driver_active"], false, "{done_run}");
+    assert_eq!(hits.load(Ordering::SeqCst), 2);
+    mock_thread.join().unwrap();
+}
+
+#[test]
+fn autonomous_run_orphaned_after_crash_reports_interrupted_and_requires_fresh_confirmation() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
+    use tandem_project::{NewAgentRun, RunLimits, Workspace};
+
+    let data = TempData::new();
+    data.ok(&["project", "new", "崩溃恢复测试"]);
+    let web = Web::start_mem(data);
+    let pid = web.project_id();
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let mock_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let mock_addr = mock_listener.local_addr().unwrap();
+    let mock_thread = std::thread::spawn(move || {
+        let (mut stream, _) = mock_listener.accept().unwrap();
+        hits_srv.fetch_add(1, Ordering::SeqCst);
+        let mut buf = [0u8; 8192];
+        let _ = stream.read(&mut buf);
+        let _ = entered_tx.send(());
+        let _ = release_rx.recv();
+        let reply_json = json!({
+            "id": "chatcmpl-crash-1",
+            "choices": [{ "message": { "role": "assistant", "content": "恢复完成。\n```json\n{\"requests\":[],\"observations\":[]}\n```" } }],
+            "usage": { "prompt_tokens": 12, "completion_tokens": 8 }
+        })
+        .to_string();
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply_json}",
+            reply_json.len()
+        );
+        let _ = stream.write_all(resp.as_bytes());
+    });
+
+    // Register local and external services + switch to autonomous
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "local-crash",
+                "endpoint": format!("http://{mock_addr}"),
+                "locality": "local",
+                "protocol": "openai",
+            })
+            .to_string(),
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services"),
+            &json!({
+                "name": "ext-controlled",
+                "endpoint": "https://model.example.invalid/v1",
+                "locality": "external",
+                "protocol": "openai",
+            })
+            .to_string(),
+        )
+        .status,
+        201
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/outbound/services/ext-controlled/key"),
+            r#"{"api_key":"sk-test-controlled-only"}"#,
+        )
+        .status,
+        200
+    );
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"autonomous","reason":"模拟异常重启恢复"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Simulate two orphaned DB rows left as `running` after an ungraceful process crash
+    let (local_run_id, ext_run_id) = {
+        let ws = Workspace::open(web.data.path()).unwrap();
+        let mut p = ws.open_project(&pid).unwrap();
+        let r_local = p
+            .start_agent_run(NewAgentRun {
+                goal: "遗留本地任务".to_owned(),
+                service: "local-crash".to_owned(),
+                model: "gpt-test".to_owned(),
+                limits: RunLimits {
+                    max_turns: 5,
+                    max_requests: 5,
+                    max_minutes: 5,
+                },
+            })
+            .unwrap();
+        let r_ext = p
+            .start_agent_run(NewAgentRun {
+                goal: "遗留受控远端任务".to_owned(),
+                service: "ext-controlled".to_owned(),
+                model: "gpt-test".to_owned(),
+                limits: RunLimits {
+                    max_turns: 5,
+                    max_requests: 5,
+                    max_minutes: 5,
+                },
+            })
+            .unwrap();
+        (r_local.id, r_ext.id)
+    };
+
+    // Server must NOT auto-spawn drivers or send requests for orphaned runs
+    std::thread::sleep(std::time::Duration::from_millis(150));
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    let runs = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+    for id in [&local_run_id, &ext_run_id] {
+        let entry = runs
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["id"] == *id)
+            .unwrap();
+        assert_eq!(entry["status"], "running", "{entry}");
+        assert_eq!(entry["driver_active"], false, "{entry}");
+        assert_eq!(entry["interrupted"], true, "{entry}");
+    }
+
+    // Lowering autonomy must block resuming an orphaned running task (409)
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"copilot"}"#,
+        )
+        .status,
+        200
+    );
+    let refused = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{local_run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+    // Restore autonomous mode
+    assert_eq!(
+        web.post(
+            &format!("/api/projects/{pid}/autonomy"),
+            r#"{"autonomy_level":"autonomous","reason":"重新开启自主恢复"}"#,
+        )
+        .status,
+        200
+    );
+
+    // Resuming the external controlled run without a fresh approval reason must pause without sending
+    let ext_resumed = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{ext_run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(ext_resumed.status, 200, "{}", ext_resumed.body);
+    let mut ext_after = Value::Null;
+    for _ in 0..80 {
+        let list = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+        if let Some(found) = list
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == ext_run_id))
+            && found["status"] != "running"
+        {
+            ext_after = found.clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(ext_after["status"], "paused", "{ext_after}");
+    assert!(
+        ext_after["stop_reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("needs a person's approval"),
+        "{ext_after}"
+    );
+
+    // Resuming the orphaned local run starts exactly one driver; duplicate resume while active is 409
+    let local_resumed = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{local_run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(local_resumed.status, 200, "{}", local_resumed.body);
+    assert_eq!(local_resumed.json()["driver_active"], true);
+
+    entered_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("resumed driver did not reach mock endpoint");
+
+    let dup = web.post(
+        &format!("/api/projects/{pid}/agent/runs/{local_run_id}/resume"),
+        "{}",
+    );
+    assert_eq!(
+        dup.status, 409,
+        "duplicate resume while active must be rejected: {}",
+        dup.body
+    );
+
+    let _ = release_tx.send(());
+    let mut local_done = Value::Null;
+    for _ in 0..80 {
+        let list = web.get(&format!("/api/projects/{pid}/agent/runs")).json();
+        if let Some(found) = list
+            .as_array()
+            .and_then(|a| a.iter().find(|r| r["id"] == local_run_id))
+            && found["status"] != "running"
+        {
+            local_done = found.clone();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    assert_eq!(local_done["status"], "succeeded", "{local_done}");
+    assert_eq!(local_done["driver_active"], false, "{local_done}");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+    mock_thread.join().unwrap();
 }

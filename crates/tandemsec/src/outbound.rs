@@ -152,7 +152,7 @@ fn parse_budget(s: &str) -> std::result::Result<Budget, String> {
 }
 
 /// Parses a non-negative amount with at most six decimals into millionths.
-fn parse_money(s: &str) -> std::result::Result<u64, String> {
+pub(crate) fn parse_money(s: &str) -> std::result::Result<u64, String> {
     let bad = || format!("not an amount (e.g. 2.50, at most 6 decimals): {s:?}");
     let s = s.trim();
     let (whole, frac) = s.split_once('.').unwrap_or((s, ""));
@@ -805,7 +805,7 @@ pub(crate) fn write_answer_head(out: &mut dyn Write, answer: &Answer) -> Result<
 }
 
 /// External services must have a key; local ones may run without one.
-fn api_key(
+pub(crate) fn api_key(
     keys: &dyn KeyStore,
     account: &str,
     service: &OutboundService,
@@ -821,7 +821,7 @@ fn api_key(
     }
 }
 
-fn protocol(protocol: ModelProtocol) -> Protocol {
+pub(crate) fn protocol(protocol: ModelProtocol) -> Protocol {
     match protocol {
         ModelProtocol::Ollama => Protocol::Ollama,
         ModelProtocol::OpenAi => Protocol::OpenAiCompatible,

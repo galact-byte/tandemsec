@@ -420,6 +420,18 @@ impl Project {
         tx.commit()?;
         Ok(FieldWrite::Applied)
     }
+
+    /// Names of fields on `id` that a person has edited and locked.
+    pub fn finding_locked_fields(&self, id: &str) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT field FROM field_lock
+             WHERE object_type = 'finding' AND object_id = ?1
+             ORDER BY field",
+        )?;
+        let rows = stmt.query_map([id], |row| row.get::<_, String>(0))?;
+        rows.collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(Into::into)
+    }
 }
 
 struct Promotable {

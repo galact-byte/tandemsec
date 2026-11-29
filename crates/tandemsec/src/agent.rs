@@ -27,7 +27,7 @@ use crate::{
 };
 
 /// Characters of the first question kept as the session title.
-const TITLE_CHARS: usize = 80;
+pub(crate) const TITLE_CHARS: usize = 80;
 
 #[derive(Subcommand)]
 pub(crate) enum AgentCmd {
@@ -586,7 +586,7 @@ fn report(project: &Project, id: &str, out: &mut dyn Write) -> Result<()> {
 /// Decides each URL locally, as approval would for a proposal, because
 /// redaction can hide that a host belongs to a rule's domain. URLs that are
 /// not valid targets are left out.
-fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
+pub(crate) fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
     let scope = project.scope_snapshot()?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -610,7 +610,7 @@ fn check_urls(project: &Project, urls: &[String]) -> Result<Vec<UrlCheck>> {
 /// before anything is released.
 /// The model may point an observation at code the snapshot does not have;
 /// such observations are left out so the rest of the turn is still recorded.
-fn drop_missing_code(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
+pub(crate) fn drop_missing_code(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
     let mut kept = Vec::with_capacity(parsed.observations.len());
     for o in std::mem::take(&mut parsed.observations) {
         if let Some(l) = o.location.as_ref().and_then(Location::as_code) {
@@ -634,7 +634,7 @@ fn drop_missing_code(project: &Project, parsed: &mut ParsedReply) -> Result<()> 
 /// starts, so the suggested `--code` shows that function. A name that is
 /// not in the file falls back to the line given with it; without one the
 /// request is left out.
-fn locate_code_requests(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
+pub(crate) fn locate_code_requests(project: &Project, parsed: &mut ParsedReply) -> Result<()> {
     let mut kept = Vec::with_capacity(parsed.code.len());
     for mut c in std::mem::take(&mut parsed.code) {
         let Some(symbol) = c.symbol.clone() else {
@@ -679,7 +679,7 @@ fn symbol_matches(s: &CodeSymbol, wanted: &str) -> bool {
     s.name == name && owner.is_none_or(|o| s.container.as_deref() == Some(o))
 }
 
-fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>> {
+pub(crate) fn excerpts(project: &Project, selections: &[String]) -> Result<Vec<CodeExcerpt>> {
     if selections.len() > MAX_CODE_EXCERPTS {
         return Err(format!("at most {MAX_CODE_EXCERPTS} --code excerpts per turn").into());
     }
@@ -718,7 +718,7 @@ fn excerpt(project: &Project, repo: &str, file: &str, line: u32) -> Result<CodeE
 /// Observations the person named, and the source at those pointing at
 /// code. Each brings at most one excerpt, so the count is capped like
 /// `--code`.
-fn recorded_observations(
+pub(crate) fn recorded_observations(
     project: &Project,
     ids: &[String],
 ) -> Result<(Vec<RecordedObservation>, Vec<CodeExcerpt>)> {
@@ -759,7 +759,7 @@ fn recorded_observations(
 }
 
 /// Active rules, as the model is told the scope.
-fn scope(project: &Project) -> Result<Vec<ScopeRule>> {
+pub(crate) fn scope(project: &Project) -> Result<Vec<ScopeRule>> {
     Ok(project
         .rules()?
         .into_iter()
@@ -774,7 +774,7 @@ fn scope(project: &Project) -> Result<Vec<ScopeRule>> {
 }
 
 /// Exchanges the person named, then those the session's proposals produced.
-fn summaries(
+pub(crate) fn summaries(
     project: &Project,
     session: Option<&str>,
     named: &[String],
@@ -808,7 +808,7 @@ fn summaries(
     Ok(summaries)
 }
 
-fn history(project: &Project, session: &str) -> Result<Vec<PastTurn>> {
+pub(crate) fn history(project: &Project, session: &str) -> Result<Vec<PastTurn>> {
     let proposals = project.agent_proposals(session)?;
     Ok(project
         .agent_turns(session)?

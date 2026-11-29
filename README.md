@@ -11,7 +11,7 @@ AI 可以协助分析和提出请求，授权判定与外发控制始终由本�
 
 [![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/galact-byte/tandemsec?label=release)](https://github.com/galact-byte/tandemsec/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange)
 
-**[下载 v0.1.1](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.1)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
+**[下载 v0.1.2](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.2)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
 
 <p><img src="docs/images/workbench.png" alt="工作台：待处理线索、详情、风险分布与当前授权规则" width="900"></p>
 <p><sub>在同一页查看线索、流量与漏洞详情；侧栏可折叠，支持浅色和深色主题。</sub></p>
@@ -56,7 +56,7 @@ tandemsec 把整条链路放进同一个本地项目目录里：
   </tr>
 </table>
 
-终端界面（直接运行 `tandemsec`）、本地 Web 界面（`tandemsec web`）与桌面窗口（`tandemsec-desktop`）共用同一份项目数据；授权规则、外发设置和 Copilot 会话通过命令行操作。截图中的目标为本机演示靶场。
+终端界面（直接运行 `tandemsec`）、本地 Web 界面（`tandemsec web`）与桌面窗口（`tandemsec-desktop`）共用同一份项目数据；授权规则、外发设置和 Copilot 会话也可直接在 Web 或桌面工作台操作。以上工作台截图来自 v0.1.1，目标为本机演示靶场；新版增加了项目管理和更多操作入口。
 
 ## 功能概览
 
@@ -71,25 +71,25 @@ tandemsec 把整条链路放进同一个本地项目目录里：
 
 ## 下载
 
-当前版本为 [v0.1.1](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.1)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
+当前版本为 [v0.1.2](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.2)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
 
 | 平台 | 下载 | 桌面窗口运行条件 |
 |---|---|---|
-| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.1.1/tandemsec-v0.1.1-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
-| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.1/tandemsec-v0.1.1-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
-| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.1/tandemsec-v0.1.1-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
+| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
+| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
+| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
 
 命令行程序不依赖 Python、Node.js 或 Java。Windows 版经过实机验证；Linux 和 macOS 版目前只有 CI 编译与自动化测试结果，证书安装、真实抓包、终端与桌面窗口显示未实机验证。
 
 白盒扫描需另行准备 [Opengrep](https://github.com/opengrep/opengrep) 和 [Gitleaks](https://github.com/gitleaks/gitleaks)；nuclei、nmap 等外部扫描器也不随包附带，可通过命令行的 `--bin` 指定路径。
 
-**从 v0.1.0 升级**：先关闭运行中的程序，备份原有 `tandemsec-data` 目录，再用新包中的两个可执行文件替换旧文件，不要删除数据目录。若使用了 `--data` 或 `TANDEMSEC_DATA`，升级后继续指向原目录。本版不改变数据库结构、API 或命令参数。
+**从 v0.1.1 升级**：先关闭运行中的程序，备份原有 `tandemsec-data` 目录，再用新包中的两个可执行文件替换旧文件，不要删除数据目录。若使用了 `--data` 或 `TANDEMSEC_DATA`，升级后继续指向原目录。本版扩展了本地 Web API，不改变数据库结构和原有命令参数；回退时关闭程序后换回 v0.1.1 的两个可执行文件即可。
 
 ## 快速上手
 
 在解压目录打开终端运行以下命令。Windows PowerShell 下请将 `tandemsec` 写作 `./tandemsec.exe`。示例域名仅作说明，请换成已获授权的目标。
 
-先创建项目并配置授权范围：
+桌面和 Web 工作台已支持完整本地闭环：可通过顶栏项目切换器或侧栏“项目”页搜索、筛选、切换与归档历史项目，随时新建项目，并在界面内直接配置授权范围、启停本机 `127.0.0.1` 抓包代理、导入白盒源码快照与扫描、分诊编辑发现、导出 HTML/Word 报告，以及经脱敏预览确认后使用 Copilot 与外发网关设置。也可以全部使用命令行创建并配置：
 
 ```sh
 tandemsec project new demo
@@ -103,9 +103,9 @@ tandemsec rule add -p demo deny url_prefix https://example.com/admin
 tandemsec web
 ```
 
-在工作台里选择项目，可以导入工具结果、查看流量和源码位置，将观察结果转为发现。授权规则、外发设置和 AI 会话仍通过命令行操作。
+在工作台里选择项目，可以导入工具结果、查看流量和源码位置，将观察结果转为发现，也可以直接管理授权规则、外发设置和 AI 会话。
 
-需要抓包时，**另开一个终端**启动代理，再将测试浏览器的代理设为 `127.0.0.1:8899`。HTTPS 抓包需先按 `tandemsec ca` 的提示配置证书信任：
+需要抓包时，可在工作台“流量”页启动本机代理，或**另开一个终端**执行以下命令。将测试浏览器的代理设为 `127.0.0.1:8899`。HTTPS 抓包需先下载 CA 证书并手动配置证书信任，也可按 `tandemsec ca` 的提示操作：
 
 ```sh
 tandemsec proxy -p demo

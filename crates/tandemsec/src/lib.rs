@@ -1857,7 +1857,7 @@ pub(crate) fn format_ms(ms: i64, offset: time::UtcOffset) -> String {
     )
 }
 
-fn today() -> String {
+pub(crate) fn today() -> String {
     let now = time::OffsetDateTime::now_utc().to_offset(local_offset());
     format!(
         "{:04}-{:02}-{:02}",
