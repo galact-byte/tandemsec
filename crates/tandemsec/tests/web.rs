@@ -81,7 +81,7 @@ impl Web {
         data.ok(&["import", "-p", "靶场", "har", &har]);
         let nuclei = data.write("nuclei.jsonl", NUCLEI_LOG4J.as_bytes());
         data.ok(&["import", "-p", "靶场", "nuclei", &nuclei]);
-        Self::start(data)
+        Self::start_mem(data)
     }
 
     fn start(data: TempData) -> Self {
