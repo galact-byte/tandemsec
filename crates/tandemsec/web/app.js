@@ -592,8 +592,12 @@ function reselect(list, rows, id, fallbackFirst = false) {
   if (i < 0 && fallbackFirst && rows.length > 0) i = 0;
   if (i >= 0) {
     const tr = list.querySelectorAll("tbody tr")[i];
-    if (tr) tr.click();
+    if (tr) {
+      tr.click();
+      return true;
+    }
   }
+  return false;
 }
 
 function kv(pairs) {
@@ -1435,7 +1439,9 @@ async function exchangeDetail(box, id, reload, pid = state.pid) {
     paint();
   } catch (err) {
     if (box.isConnected && state.pid === pid) {
-      box.replaceChildren(el("div", { class: "detail-empty" }, el("p", { text: err.message })));
+      const msg = err && err.message ? err.message : "读取流量详情失败";
+      box.replaceChildren(el("div", { class: "detail-empty" },
+        el("div", { class: "inline-note bad", text: `无法加载流量 #${shortId(id)}：${msg}` })));
     }
   }
 }
@@ -3349,6 +3355,8 @@ const views = {
 
     const proxyBar = el("div", { class: "proxy-bar" });
     let selectedExchangeId = preset.selectId || null;
+    let pinnedExchangeId = preset.selectId || null;
+    let lastRefreshErr = null;
     const openCaDialog = async () => {
       try {
         const info = await api("/api/ca");
@@ -3418,7 +3426,26 @@ const views = {
           type: "button",
           class: "subtle sm",
           text: "刷新流量",
-          onclick: () => { load(selectedExchangeId); refreshCounts(); },
+          onclick: async () => {
+            refreshBtn.disabled = true;
+            refreshCounts();
+            try {
+              await load(selectedExchangeId);
+              if (!ctx.isStale() && lastRefreshErr !== null) {
+                const box = document.getElementById("status");
+                if (box && box.textContent === lastRefreshErr) show("");
+                lastRefreshErr = null;
+              }
+            } catch (e) {
+              if (!ctx.isStale()) {
+                const msg = e && e.message ? `刷新流量失败：${e.message}` : "刷新流量失败";
+                lastRefreshErr = msg;
+                show(msg, true);
+              }
+            } finally {
+              if (refreshBtn.isConnected) refreshBtn.disabled = false;
+            }
+          },
         });
         const labelText = st.same_project
           ? "HTTPS 抓包代理运行中："
@@ -3486,6 +3513,7 @@ const views = {
     const setFilterMode = (next) => {
       const prevScope = filterMode === "in" || filterMode === "out" ? filterMode : "";
       const nextScope = next === "in" || next === "out" ? next : "";
+      pinnedExchangeId = null;
       filterMode = next;
       if (prevScope !== nextScope) {
         load(selectedExchangeId).catch((e) => { if (!ctx.isStale()) show(e.message, true); });
@@ -3525,7 +3553,7 @@ const views = {
               count: n,
               tone,
               active: originFilter === o,
-              onclick: () => { originFilter = originFilter === o ? "" : o; applyFilter(selectedExchangeId); },
+              onclick: () => { pinnedExchangeId = null; originFilter = originFilter === o ? "" : o; applyFilter(selectedExchangeId); },
             });
           }))));
 
@@ -3537,10 +3565,15 @@ const views = {
         { label: "ORIGIN", cls: "tight hide-sm", cell: (r) => compactOrigin(r.origin, r.origin_detail) },
       ], visible, (r) => {
         selectedExchangeId = r.id;
+        pinnedExchangeId = null;
         exchangeDetail(detailBox(detail, "detail raw-shell"), r.id, load, pid);
       }, "pane list", "当前筛选条件下没有流量记录。"));
       detail.reset();
-      reselect(list, visible, keep);
+      const matched = reselect(list, visible, keep);
+      if (!matched && keep && keep === pinnedExchangeId) {
+        selectedExchangeId = keep;
+        exchangeDetail(detailBox(detail, "detail raw-shell"), keep, load, pid);
+      }
     };
 
     let loadSeq = 0;
@@ -3557,9 +3590,19 @@ const views = {
     };
 
     let timer = null;
+    if (typeof ctx.onCleanup === "function") {
+      ctx.onCleanup(() => {
+        clearTimeout(timer);
+        timer = null;
+      });
+    }
     search.addEventListener("input", () => {
+      pinnedExchangeId = null;
       clearTimeout(timer);
-      timer = setTimeout(() => load(selectedExchangeId).catch((e) => { if (!ctx.isStale()) show(e.message, true); }), 220);
+      timer = setTimeout(() => {
+        timer = null;
+        if (!ctx.isStale()) load(selectedExchangeId).catch((e) => { if (!ctx.isStale()) show(e.message, true); });
+      }, 220);
     });
     await load(selectedExchangeId);
   },
@@ -4582,7 +4625,7 @@ const views = {
       schedulePoll(lastRuns, seq, delay);
     };
 
-    const fetchPollListsSettled = async (controller) => {
+    const fetchSettledAll = async (factories, controller) => {
       const signal = controller ? controller.signal : undefined;
       let firstError = null;
       const track = (promise) => promise.catch((err) => {
@@ -4592,16 +4635,18 @@ const views = {
         }
         throw err;
       });
-      const results = await Promise.allSettled([
-        track(api(projectPath("agent/sessions", pid), undefined, { signal })),
-        track(api(projectPath("agent/runs", pid), undefined, { signal })),
-      ]);
-      if (results[0].status === "fulfilled" && results[1].status === "fulfilled") {
-        return [results[0].value, results[1].value];
+      const results = await Promise.allSettled(factories.map((fn) => track(fn(signal))));
+      if (results.every((r) => r.status === "fulfilled")) {
+        return results.map((r) => r.value);
       }
-      throw firstError
-        || (results[0].status === "rejected" ? results[0].reason : results[1].reason);
+      const fallback = results.find((r) => r.status === "rejected");
+      throw firstError || (fallback ? fallback.reason : new Error("请求失败"));
     };
+
+    const fetchPollListsSettled = (controller) => fetchSettledAll([
+      (signal) => api(projectPath("agent/sessions", pid), undefined, { signal }),
+      (signal) => api(projectPath("agent/runs", pid), undefined, { signal }),
+    ], controller);
 
     const pollChat = async (seq) => {
       clearPoll();
@@ -4705,16 +4750,19 @@ const views = {
         await drawBody();
         return;
       }
-      const isCurrent = () => !ctx.isStale() && bodySeq === seq && activeTab === "chat" && Boolean(chatCtrl && chatCtrl.isConnected());
-      pollSeq += 1;
+      const myRefreshSeq = ++pollSeq;
+      const isCurrent = () => !ctx.isStale() && bodySeq === seq && pollSeq === myRefreshSeq
+        && activeTab === "chat" && Boolean(chatCtrl && chatCtrl.isConnected());
       clearPoll();
       abortActivePoll();
+      const controller = typeof AbortController === "function" ? new AbortController() : null;
+      activePollController = controller;
       try {
-        const [outbound, sessions, runs] = await Promise.all([
-          refreshOutbound ? api(projectPath("outbound", pid)) : Promise.resolve(undefined),
-          api(projectPath("agent/sessions", pid)),
-          api(projectPath("agent/runs", pid)),
-        ]);
+        const [outbound, sessions, runs] = await fetchSettledAll([
+          (signal) => (refreshOutbound ? api(projectPath("outbound", pid), undefined, { signal }) : Promise.resolve(undefined)),
+          (signal) => api(projectPath("agent/sessions", pid), undefined, { signal }),
+          (signal) => api(projectPath("agent/runs", pid), undefined, { signal }),
+        ], controller);
         if (!isCurrent()) return;
         const prevRuns = lastRuns;
         lastRuns = runs;
@@ -4736,7 +4784,9 @@ const views = {
           showFeedLoading,
           forceFeed,
           sessionChanged,
+          signal: controller ? controller.signal : undefined,
         });
+        if (activePollController === controller) activePollController = null;
         if (!isCurrent()) return;
         if (shouldRefreshFeed && syncRes && !syncRes.ok && !syncRes.stale) {
           pendingFeedSession = selectedSession;
@@ -4749,6 +4799,7 @@ const views = {
         chatCtrl.setPollError(null);
         schedulePoll(runs, seq, POLL_BASE_MS);
       } catch (e) {
+        if (activePollController === controller) activePollController = null;
         if (!isCurrent()) return;
         show(e && e.message ? e.message : "刷新失败", true);
         if (needsPollTracking(lastRuns)) {

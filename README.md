@@ -11,7 +11,7 @@ AI 可以协助分析和提出请求，授权判定与外发控制始终由本�
 
 [![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/galact-byte/tandemsec?label=release)](https://github.com/galact-byte/tandemsec/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange)
 
-**[下载 v0.1.2](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.2)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
+**[下载 v0.1.3](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.3)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
 
 <p><img src="docs/images/workbench.png" alt="工作台：待处理线索、详情、风险分布与当前授权规则" width="900"></p>
 <p><sub>在同一页查看线索、流量与漏洞详情；侧栏可折叠，支持浅色和深色主题。</sub></p>
@@ -71,13 +71,13 @@ tandemsec 把整条链路放进同一个本地项目目录里：
 
 ## 下载
 
-当前版本为 [v0.1.2](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.2)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
+当前版本为 [v0.1.3](https://github.com/galact-byte/tandemsec/releases/tag/v0.1.3)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
 
 | 平台 | 下载 | 桌面窗口运行条件 |
 |---|---|---|
-| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
-| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
-| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.2/tandemsec-v0.1.2-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
+| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.1.3/tandemsec-v0.1.3-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
+| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.3/tandemsec-v0.1.3-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
+| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.1.3/tandemsec-v0.1.3-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
 
 命令行程序不依赖 Python、Node.js 或 Java。Windows 版经过实机验证；Linux 和 macOS 版目前只有 CI 编译与自动化测试结果，证书安装、真实抓包、终端与桌面窗口显示未实机验证。
 

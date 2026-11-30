@@ -3048,6 +3048,265 @@ test("RC2-02 (E2 + E3): terminal run transition with unchanged session updated_a
   await runScenario(true);
 });
 
+// =========================================================================
+// Recheck-3 regressions: traffic debounce cleanup & refreshChat concurrency/abort
+// =========================================================================
 
+test("RC3-01: leaving traffic view cancels pending search debounce timer and prevents post-leave fetch", async () => {
+  const searchFetches = [];
+  const h = createHarness(async (url) => {
+    if (url === "/api/projects") {
+      return okJson([{ id: "p1", name: "Demo", status: "active", scenario: "pentest", autonomy_level: "copilot", outbound_level: "controlled" }]);
+    }
+    if (url.includes("/exchanges")) {
+      if (url.includes("url=admin")) searchFetches.push(url);
+      return okJson([]);
+    }
+    if (url.endsWith("/proxy/status")) return okJson({ running: false });
+    return okJson(url.endsWith("/audit") ? { status: "intact", entries: 1 } : []);
+  }, {}, { fakeTimers: true });
 
+  await h.run("start()");
+  h.run('state.view = "traffic";');
+  await h.run("render()");
+  await flushMicrotasks(15);
 
+  const search = h.viewEl.querySelector('input[type="search"]');
+  assert.ok(search, "expected traffic search input");
+  search.value = "admin";
+  search.dispatchEvent("input");
+  assert.equal(h.timers.size, 1, "debounce timer should be scheduled after typing");
+
+  // Leave traffic view before 220ms debounce fires
+  h.run('state.view = "overview";');
+  await h.run("render()");
+  await flushMicrotasks(15);
+
+  assert.equal(h.timers.size, 0, "leaving traffic view must cancel pending search debounce timer");
+  await h.flushTimers();
+  assert.equal(searchFetches.length, 0, "cancelled debounce must not fetch filtered exchanges after leaving");
+});
+
+test("RC3-02: overlapping refreshChat aborts superseded requests and ignores out-of-order stale results", async () => {
+  let runsCalls = 0;
+  const firstRefreshRuns = deferred();
+  const runsSignals = [];
+
+  const h = createHarness(async (url, init) => {
+    if (url === "/api/projects") {
+      return okJson([{ id: "p1", name: "Demo", status: "active", scenario: "research", autonomy_level: "autonomous", outbound_level: "open" }]);
+    }
+    if (url.endsWith("/outbound")) return okJson(makeOutbound({ autonomy_level: "autonomous" }));
+    if (url.endsWith("/agent/sessions")) return okJson([{ id: "s1", title: "S1", updated_at: 100 }]);
+    if (url.endsWith("/agent/sessions/s1")) return okJson({ id: "s1", title: "S1", turns: [] });
+    if (url.endsWith("/agent/runs")) {
+      runsCalls += 1;
+      if (runsCalls === 1) {
+        return okJson([{ id: "r1", session_id: "s1", goal: "Task", status: "running", driver_active: true, turns: 1, max_turns: 10, requests: 1, max_requests: 20 }]);
+      }
+      runsSignals.push(init?.signal || null);
+      if (runsCalls === 2) {
+        // First manual refresh (from takeover) hangs
+        return firstRefreshRuns.promise;
+      }
+      // Second manual refresh (from stop) finishes first with newer state
+      return okJson([{ id: "r1", session_id: "s1", goal: "Task", status: "cancelled", driver_active: false, turns: 2, max_turns: 10, requests: 2, max_requests: 20 }]);
+    }
+    if (url.endsWith("/takeover") || url.endsWith("/stop")) {
+      return okJson({ ok: true });
+    }
+    return okJson(url.endsWith("/audit") ? { status: "intact", entries: 1 } : []);
+  }, {}, { fakeTimers: true });
+
+  await h.run("start()");
+  h.run('state.view = "copilot";');
+  await h.run("render()");
+  await flushMicrotasks(15);
+
+  // Trigger first refreshChat via takeover
+  findBtn(h.viewEl, "接管暂停").click();
+  await flushMicrotasks(5);
+  h.document.getElementById("ask-reason").value = "pause first";
+  h.document.getElementById("ask-form").dispatchEvent("submit");
+  await flushMicrotasks(10);
+  assert.equal(runsCalls, 2, "first refreshChat should be in flight");
+
+  // Trigger second refreshChat via stop while first refreshChat is still pending
+  findBtn(h.viewEl, "紧急停止").click();
+  await flushMicrotasks(5);
+  h.document.getElementById("ask-reason").value = "stop now";
+  h.document.getElementById("ask-form").dispatchEvent("submit");
+  await flushMicrotasks(15);
+
+  assert.equal(runsCalls, 3, "second refreshChat should have completed");
+  assert.ok(runsSignals[0], "refreshChat must pass AbortSignal");
+  assert.equal(runsSignals[0].aborted, true, "superseded refreshChat request must be aborted");
+  assert.match(h.viewEl.textContent, /已取消/, "newer cancelled status must be displayed");
+
+  // Even if first refreshChat's promise resolves late with stale "paused" state, it must not overwrite "cancelled"
+  firstRefreshRuns.resolve(okJson([{ id: "r1", session_id: "s1", goal: "Task", status: "paused", driver_active: false, turns: 1, max_turns: 10, requests: 1, max_requests: 20 }]));
+  await flushMicrotasks(15);
+  assert.match(h.viewEl.textContent, /已取消/, "stale refreshChat result must not overwrite newer state");
+  assert.doesNotMatch(h.viewEl.textContent, /已暂停 · 1\/10 轮/);
+});
+
+// =========================================================================
+// Recheck-4 regressions: P2-01 (out-of-list exchange evidence jump),
+// P2-02 (traffic refresh button error handling & visible notice)
+// =========================================================================
+
+test("RC4-01 (P2-01): viewing historical exchange evidence outside the 500-row list fetches its detail and surfaces errors", async () => {
+  const detailCalls = [];
+  const h = createHarness(async (url) => {
+    if (url === "/api/projects") {
+      return okJson([{ id: "p1", name: "Demo", status: "active", scenario: "pentest", autonomy_level: "copilot", outbound_level: "controlled" }]);
+    }
+    if (url.endsWith("/findings")) {
+      return okJson([{
+        id: "f1", title: "Legacy SQLi", severity: "high", status: "confirmed",
+        vuln_class: "sqli", origin: "human", updated_at: 100,
+      }]);
+    }
+    if (url.endsWith("/findings/f1")) {
+      return okJson({
+        id: "f1", title: "Legacy SQLi", severity: "high", status: "confirmed",
+        vuln_class: "sqli", origin: "human", updated_at: 100,
+        evidence: [
+          { id: "ev-1", kind: "http_exchange", caption: "Old request", http_exchange_id: "old-evidence" },
+          { id: "ev-2", kind: "http_exchange", caption: "Deleted request", http_exchange_id: "old-missing" },
+        ],
+      });
+    }
+    if (url.includes("/exchanges?")) {
+      // List only returns recent rows, not old-evidence
+      return okJson([{
+        id: "recent-1", method: "GET", url: "http://target/recent", status: 200,
+        in_scope: true, origin: "human", started_at: 500, duration_ms: 12,
+      }]);
+    }
+    if (url.endsWith("/exchanges")) return okJson([]);
+    if (url.endsWith("/exchanges/old-evidence")) {
+      detailCalls.push("old-evidence");
+      return okJson({
+        id: "old-evidence",
+        method: "POST",
+        url: "http://target/legacy-login?id=1",
+        http_version: "HTTP/1.1",
+        status: 500,
+        duration_ms: 42,
+        in_scope: true,
+        origin: "human",
+        source: "proxy",
+        started_at: 10,
+        request_headers: [["Host", "target"]],
+        request_body: { text: "user=admin'", size: 11, truncated: false },
+        response_headers: [["Content-Type", "text/plain"]],
+        response_body: { text: "SQL syntax error near admin", size: 27, truncated: false },
+      });
+    }
+    if (url.endsWith("/exchanges/old-missing")) {
+      detailCalls.push("old-missing");
+      return errJson(404, "exchange not found");
+    }
+    if (url.endsWith("/proxy/status")) return okJson({ running: false });
+    return okJson(url.endsWith("/audit") ? { status: "intact", entries: 1 } : []);
+  });
+
+  await h.run("start()");
+  h.run('state.view = "findings";');
+  await h.run("render()");
+  await flushMicrotasks(15);
+
+  // Open finding detail and click "查看流量" for old-evidence
+  h.viewEl.querySelector("tbody tr").click();
+  await flushMicrotasks(15);
+  const viewTrafficBtns = h.viewEl.querySelectorAll("button").filter((b) => b.textContent.trim() === "查看流量");
+  assert.equal(viewTrafficBtns.length, 2, "expected two evidence traffic buttons");
+  viewTrafficBtns[0].click();
+  assert.equal(h.run("location.hash"), "#traffic", "clicking 查看流量 must navigate to #traffic");
+  // Fake harness location.hash does not auto-fire hashchange; mirror browser hashchange -> render()
+  h.run('state.view = "traffic";');
+  await h.run("render()");
+  await flushMicrotasks(20);
+
+  assert.deepEqual(detailCalls, ["old-evidence"], "must fetch detail directly when selectId is outside the recent list");
+  assert.match(h.viewEl.textContent, /legacy-login/, "historical exchange URL must render in detail pane");
+  assert.match(h.viewEl.textContent, /user=admin'/, "historical exchange request body must render");
+
+  // Changing filter/search must clear pinned out-of-list id instead of refetching it
+  const search = h.viewEl.querySelector('input[type="search"]');
+  search.value = "recent";
+  search.dispatchEvent("input");
+  await flushMicrotasks(15);
+  assert.deepEqual(detailCalls, ["old-evidence"]);
+
+  // Now test error path when historical exchange detail returns 404
+  h.run('go("traffic", { selectId: "old-missing" });');
+  await flushMicrotasks(20);
+  assert.deepEqual(detailCalls, ["old-evidence", "old-missing"]);
+  assert.match(h.viewEl.textContent, /无法加载流量.*exchange not found/, "failed historical detail must display clear error in detail pane");
+});
+
+test("RC4-02 (P2-02): traffic refresh failure keeps existing rows, surfaces visible error without unhandled rejection, and clears on recovery", async () => {
+  let listCalls = 0;
+  const unhandled = [];
+  const onUnhandled = (reason) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    const h = createHarness(async (url) => {
+      if (url === "/api/projects") {
+        return okJson([{ id: "p1", name: "Demo", status: "active", scenario: "pentest", autonomy_level: "copilot", outbound_level: "controlled" }]);
+      }
+      if (url.endsWith("/proxy/status")) {
+        return okJson({ running: true, same_project: true, project_id: "p1", addr: "127.0.0.1:8080", block: false });
+      }
+      if (url.includes("/exchanges?")) {
+        listCalls += 1;
+        if (listCalls === 2) return errJson(503, "injected refresh 503");
+        return okJson([{
+          id: `ex-${listCalls}`,
+          method: "GET",
+          url: `http://target/step-${listCalls}`,
+          status: 200,
+          in_scope: true,
+          origin: "human",
+          started_at: 100 + listCalls,
+          duration_ms: 5,
+        }]);
+      }
+      // Count endpoint succeeds even while list refresh fails
+      if (url.endsWith("/exchanges")) {
+        return okJson([{ id: "ex-1", origin: "human" }]);
+      }
+      return okJson(url.endsWith("/audit") ? { status: "intact", entries: 1 } : []);
+    });
+
+    await h.run("start()");
+    h.run('state.view = "traffic";');
+    await h.run("render()");
+    await flushMicrotasks(15);
+
+    assert.match(h.viewEl.textContent, /step-1/);
+    const refreshBtn = findBtn(h.viewEl, "刷新流量");
+    assert.ok(refreshBtn, "expected 刷新流量 button when proxy is running");
+
+    // Trigger refresh -> list fails 503 while counts succeed
+    refreshBtn.click();
+    await flushMicrotasks(20);
+    await new Promise((r) => setTimeout(r, 10));
+
+    assert.equal(unhandled.length, 0, "refresh failure must not leak unhandled promise rejection");
+    assert.match(h.viewEl.textContent, /step-1/, "existing traffic rows must stay visible on refresh failure");
+    assert.equal(h.statusEl.classList.contains("error"), true, "refresh failure must show visible error status");
+    assert.match(h.statusEl.textContent, /injected refresh 503/);
+    assert.equal(refreshBtn.disabled, false, "refresh button must re-enable after failure");
+
+    // Next refresh succeeds -> updates list and clears previous refresh error notice
+    refreshBtn.click();
+    await flushMicrotasks(20);
+    assert.match(h.viewEl.textContent, /step-3/, "subsequent refresh must update rows");
+    assert.equal(h.statusEl.classList.contains("error"), false, "successful refresh must clear prior refresh error");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
+});
