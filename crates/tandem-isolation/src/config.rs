@@ -41,6 +41,8 @@ impl<'a> Configuration<'a> {
         &self.original
     }
     /// Preserve deny rules if descendants could not be conclusively stopped.
+    // Only the Windows session uses this; non-Windows builds compile the module for tests alone.
+    #[cfg(windows)]
     pub fn retain_applied(&mut self) {
         self.changed = false;
     }

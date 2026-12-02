@@ -62,8 +62,10 @@ pub fn policy(
         }
         String::from_utf16(
             &original[2..]
-                .chunks_exact(2)
-                .map(|v| u16::from_le_bytes([v[0], v[1]]))
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .map(|&v| u16::from_le_bytes(v))
                 .collect::<Vec<_>>(),
         )
         .map_err(|_| invalid("invalid UTF-16 configuration"))?

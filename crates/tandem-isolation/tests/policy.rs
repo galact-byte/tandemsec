@@ -69,8 +69,10 @@ fn utf16_configuration_keeps_encoding_and_existing_non_ascii_content() {
     assert_eq!(&result[..2], &[255, 254]);
     let decoded = String::from_utf16(
         &result
-            .chunks_exact(2)
-            .map(|v| u16::from_le_bytes([v[0], v[1]]))
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&v| u16::from_le_bytes(v))
             .collect::<Vec<_>>(),
     )
     .unwrap();
