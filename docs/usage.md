@@ -85,7 +85,7 @@ tandemsec scan -p demo nmap 192.0.2.10 --ports 80,443,8000-8100
 
 dddd-next 默认仍使用受限模式：仅接受 HTTP / HTTPS URL，运行指纹识别与路径探测，不开放 POC、弱口令、子域扩展、端口或模板覆盖。需要支持 `-no-fallback-scheme` 的构建；原 0.1.53 成品不能直接用于此入口。默认查找 PATH 上的 `dddd` 或 `dddd-next`，也可用 `--bin` 指定；Web 后端从 `--scanner-dir` 或 PATH 查找。结果从独立临时目录读取并自动导入，结束后清理目录；已有完整报告也可由 `import … dddd-next` 导入。
 
-开发构建可显式启用受控原生模式，需要配套的 dddd-next 受控拨号补丁，不能使用普通旧成品替代：
+试验功能：可显式启用受控原生模式，需要配套的 dddd-next 受控拨号补丁，不能使用普通旧成品替代：
 
 ```sh
 # 保留 POC，关闭弱口令；目标必须另有 exploit 授权
@@ -98,9 +98,9 @@ tandemsec scan -p demo dddd-next 192.0.2.10 --bin D:/tools/dddd.exe --dddd-nativ
 
 Web 后端接受 `dddd` 结构化选项；异步启动、查状态和停止分别使用 `POST …/scans`、`GET …/scans/{id}`、`POST …/scans/{id}/stop`。当前页面尚未提供这些完整控件，由前端单独接入。第三方检索已有逐页审批与扫描任务接线；配套补丁的 Nuclei 已接入 Interactsh 运行期逐请求审批，须显式选择 OOB 服务，省略时仍关闭 OOB。headless 和 code 的隔离执行仍处于开发验收，不能将原生模式称为全功能扫描。
 
-开发构建新增默认关闭的 `--dddd-headless`、`--dddd-code`（Web 的 `dddd.headless`、`dddd.code`），必须同时启用原生模式、保留 POC 并取得目标的 `exploit` 授权。当前适配器仅面向 Windows amd64，要求已安装的 Sandboxie-Plus、headless 所需的本地浏览器及配套扫描器；code 模板仍服从 Nuclei 的签名校验。启动会请求 UAC，由独立监督进程临时配置任务沙箱及全局 WFP，可能影响其他正在运行的沙箱；请勿在不能接受该影响时启动。扫描器不以管理员权限运行，DevTools 使用继承管道，不额外开放调试端口。UAC 取消、隔离不可用或清理失败会报错，不回退非隔离运行。最终开发构建已在本地通过真实 headless/签名 code 模板命中与导入、越界接收端检查，以及 Web 停止扫描、正常关闭和强制结束宿主三条清理与配置恢复验收。验证范围仅为 Windows 本地环境，不等于跨平台支持或正式发布；该模式仍默认关闭，不建议作为日常使用入口。架构与故障恢复边界见 [ADR 0020](adr/0020-windows-template-isolation.md)。
+试验功能另有默认关闭的 `--dddd-headless`、`--dddd-code`（Web 的 `dddd.headless`、`dddd.code`），必须同时启用原生模式、保留 POC 并取得目标的 `exploit` 授权。当前适配器仅面向 Windows amd64，要求已安装的 Sandboxie-Plus、headless 所需的本地浏览器及配套扫描器；code 模板仍服从 Nuclei 的签名校验。启动会请求 UAC，由独立监督进程临时配置任务沙箱及全局 WFP，可能影响其他正在运行的沙箱；请勿在不能接受该影响时启动。扫描器不以管理员权限运行，DevTools 使用继承管道，不额外开放调试端口。UAC 取消、隔离不可用或清理失败会报错，不回退非隔离运行。最终开发构建已在本地通过真实 headless/签名 code 模板命中与导入、越界接收端检查，以及 Web 停止扫描、正常关闭和强制结束宿主三条清理与配置恢复验收。验证范围仅为 Windows 本地环境，不等于跨平台支持或正式发布；该模式仍默认关闭，不建议作为日常使用入口。架构与故障恢复边界见 [ADR 0020](adr/0020-windows-template-isolation.md)。
 
-### 开发构建：第三方检索与 OOB
+### 试验功能：第三方检索与 OOB
 
 以下是 CLI/API 接口，不代表当前页面已提供对应操作。配套扫描器在受控模式下不自动检查版本或更新模板，模板需由维护者事先准备。第三方服务须自行配置和授权；远端端点要求 HTTPS。本地端点只能使用回环地址，不能把远端服务声明为本地以绕过保护。
 

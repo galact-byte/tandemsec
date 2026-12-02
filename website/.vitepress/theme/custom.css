@@ -1,0 +1,205 @@
+:root {
+  --vp-font-family-base: "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans SC", ui-sans-serif, system-ui, sans-serif;
+  --vp-font-family-mono: "Cascadia Code", "JetBrains Mono", Consolas, ui-monospace, monospace;
+
+  /* 沿用 tandemsec 工作台青绿品牌色，浅色下加深至 WCAG AA 达标对比度 */
+  --vp-c-brand-1: #0f766e;
+  --vp-c-brand-2: #0d9488;
+  --vp-c-brand-3: #115e59;
+  --vp-c-brand-soft: rgba(13, 148, 136, 0.12);
+
+  --vp-button-brand-border: transparent;
+  --vp-button-brand-text: #ffffff;
+  --vp-button-brand-bg: #0f766e;
+  --vp-button-brand-hover-border: transparent;
+  --vp-button-brand-hover-text: #ffffff;
+  --vp-button-brand-hover-bg: #115e59;
+  --vp-button-brand-active-border: transparent;
+  --vp-button-brand-active-text: #ffffff;
+  --vp-button-brand-active-bg: #134e4a;
+
+  --vp-home-hero-name-color: #0f766e;
+}
+
+.dark {
+  --vp-c-brand-1: #2dd4bf;
+  --vp-c-brand-2: #5eead4;
+  --vp-c-brand-3: #14b8a6;
+  --vp-c-brand-soft: rgba(45, 212, 191, 0.14);
+
+  --vp-button-brand-text: #06211e;
+  --vp-button-brand-bg: #2dd4bf;
+  --vp-button-brand-hover-text: #06211e;
+  --vp-button-brand-hover-bg: #5eead4;
+  --vp-button-brand-active-text: #06211e;
+  --vp-button-brand-active-bg: #99f6e4;
+
+  --vp-home-hero-name-color: #2dd4bf;
+}
+
+/* 首页主标题与中文行高：不挤字距，保持清晰呼吸感 */
+.VPHero .name,
+.VPHero .text {
+  letter-spacing: -0.015em;
+  line-height: 1.24;
+}
+
+@media (min-width: 960px) {
+  .VPHero .text {
+    max-width: 520px;
+  }
+}
+
+.VPHero .tagline {
+  line-height: 1.65;
+  max-width: 540px;
+}
+
+.VPHero .image-src {
+  max-width: 210px;
+  max-height: 210px;
+  border-radius: 0;
+  filter: drop-shadow(0 16px 32px rgba(15, 23, 42, 0.16));
+}
+
+.dark .VPHero .image-src {
+  filter: drop-shadow(0 18px 36px rgba(0, 0, 0, 0.55));
+}
+
+/* 首页按钮遵循克制圆角而非全站胶囊 */
+.VPHero .VPButton.medium {
+  border-radius: 8px;
+  padding: 0 18px;
+  line-height: 40px;
+}
+
+.VPFeature {
+  border-radius: 10px;
+}
+
+.VPFeature .title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.VPFeature .details {
+  font-size: 14px;
+  line-height: 1.68;
+}
+
+/* 首页截图展示区（参考 ModAVD 的简洁图文结构） */
+.ts-home-section {
+  margin-top: 48px;
+  padding-top: 32px;
+  border-top: 1px solid var(--vp-c-divider);
+}
+
+.ts-home-section h2 {
+  margin: 0 0 8px;
+  border-top: none;
+  padding-top: 0;
+  font-size: 24px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.ts-home-lead {
+  margin: 0 0 24px;
+  color: var(--vp-c-text-2);
+  font-size: 15px;
+  line-height: 1.65;
+}
+
+.ts-shots {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px;
+}
+
+.ts-shot {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.ts-shot a {
+  display: block;
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--vp-c-bg-soft);
+  transition: border-color 180ms ease;
+}
+
+.ts-shot a:hover {
+  border-color: var(--vp-c-brand-1);
+}
+
+.ts-shot img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 1360 / 840;
+  object-fit: cover;
+  object-position: top left;
+}
+
+.ts-shot.report-shot img {
+  object-fit: contain;
+  background: #ffffff;
+}
+
+.ts-shot figcaption {
+  color: var(--vp-c-text-2);
+  font-size: 14px;
+  line-height: 1.55;
+}
+
+.ts-shot strong {
+  color: var(--vp-c-text-1);
+  font-weight: 600;
+}
+
+.ts-shot-note {
+  margin: 20px 0 0;
+  color: var(--vp-c-text-3);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+/* 文档内页截图统一样式 */
+.vp-doc figure.ts-doc-shot {
+  margin: 20px 0 24px;
+}
+
+.vp-doc figure.ts-doc-shot img {
+  border: 1px solid var(--vp-c-divider);
+  border-radius: 8px;
+  width: 100%;
+}
+
+.vp-doc figure.ts-doc-shot figcaption {
+  margin-top: 8px;
+  color: var(--vp-c-text-2);
+  font-size: 13.5px;
+}
+
+@media (max-width: 767px) {
+  .VPHero .image-src {
+    max-width: 144px;
+    max-height: 144px;
+    border-radius: 26px;
+  }
+
+  .ts-shots {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    transition: none !important;
+    animation: none !important;
+  }
+}
