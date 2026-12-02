@@ -63,11 +63,13 @@ tandemsec 把整条链路放进同一个本地项目目录里：
 | 方向 | 已实现能力 |
 |---|---|
 | 黑盒代理 | HTTPS 拦截代理（本地根证书）、URL 与范围筛选、Raw HTTP 报文查看、一键复制与重放、HAR 导入 |
-| 扫描器集成 | 直接启动 nuclei、httpx、afrog、nmap、naabu、masscan、subfinder、kscan、fscan（启动前过授权判定，HTTP 工具经代理拦截范围外请求），支持导入以上工具与 dddd-next 的输出，并按资产与漏洞类别自动归并 |
+| 扫描器集成 | 直接启动 nuclei、httpx、afrog、nmap、naabu、masscan、subfinder、kscan、fscan、dddd-next，启动前校验授权范围；自动导入扫描结果，也可导入已有结果，按资产与漏洞类别归并 |
 | 白盒审计 | 代码只读快照、Opengrep 扫描与 SARIF 导入、Gitleaks 密钥识别、Java / Python / JavaScript 结构提取，结果关联到文件与行号 |
 | 漏洞与报告 | 观察结果 → 发现流转、证据关联（流量、截图、代码片段）、人工锁定字段、DOCX 模板渲染与旧报告模板学习 |
 | AI 与外发控制 | 支持 Ollama、OpenAI 兼容、Anthropic 三种协议；可逆脱敏、预览审批、字节与预算上限、API Key 存系统凭据存储 |
 | 项目治理 | 哈希链审计日志校验、存储占用提醒、项目归档与一键清除流量正文 |
+
+dddd-next 的直接启动需使用源码构建版本；v0.1.3 下载包支持导入其扫描结果。运行条件和扫描选项见 [使用说明](docs/usage.md)。
 
 ## 下载
 

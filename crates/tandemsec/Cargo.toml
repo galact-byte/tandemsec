@@ -18,6 +18,8 @@ keyring.workspace = true
 ratatui.workspace = true
 ring.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+base64.workspace = true
 tokio = { workspace = true, features = ["signal"] }
 tandem-agent = { path = "../tandem-agent" }
 tandem-model = { path = "../tandem-model" }
@@ -26,6 +28,9 @@ tandem-proxy = { path = "../tandem-proxy" }
 tandem-report = { path = "../tandem-report" }
 time = { workspace = true, features = ["local-offset"] }
 url.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tandem-isolation = { path = "../tandem-isolation" }
 
 [dev-dependencies]
 zip.workspace = true

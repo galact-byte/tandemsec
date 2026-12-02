@@ -87,6 +87,9 @@ pub(crate) enum OutboundCmd {
         /// File with the user message
         user: PathBuf,
     },
+    /// Third-party HTTP services, exact previews and one-time human approval
+    #[command(subcommand)]
+    Http(crate::outbound_http::HttpCmd),
     /// Decisions on outbound requests, without their content
     Log {
         #[command(flatten)]
@@ -316,6 +319,7 @@ pub(crate) fn outbound_cmd(
             let messages = read_messages(system.as_deref(), &user)?;
             send(data, &sel, service, model, messages, approve, env.keys, out)?;
         }
+        OutboundCmd::Http(cmd) => crate::outbound_http::command(data, cmd, env, out)?,
         OutboundCmd::Log { sel } => {
             let offset = local_offset();
             for r in open(data, &sel.project)?.outbound_records()? {
@@ -594,12 +598,18 @@ fn service_cmd(data: &Path, cmd: ServiceCmd, env: Env<'_>, out: &mut dyn Write) 
 
 fn key_account(data: &Path, sel: &Sel, name: &str) -> Result<String> {
     let project = open(data, &sel.project)?;
-    let service = project
+    let service_id = project
         .outbound_services()?
         .into_iter()
         .find(|s| s.name == name)
+        .map(|s| s.id)
+        .or(project
+            .http_services()?
+            .into_iter()
+            .find(|s| s.name == name)
+            .map(|s| s.id))
         .ok_or_else(|| format!("outbound service not found: {}", clean(name)))?;
-    Ok(account(&project.info()?.id, &service.id))
+    Ok(account(project.id(), &service_id))
 }
 
 /// One line from `input`; from a terminal, read without echo.

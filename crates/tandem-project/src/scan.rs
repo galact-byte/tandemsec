@@ -1,4 +1,4 @@
-//! Runs nuclei, httpx or nmap against authorised targets and imports the
+//! Runs external scanners against authorised targets and imports the
 //! results like [`Project::import_tool_output`] (design §8.2).
 //!
 //! Scanning sends traffic to targets, so every target is checked as an
@@ -17,6 +17,10 @@
 //! read back and removed; it also reaches out on its own for update checks and
 //! out-of-band callbacks, so `-disable-update-check` is passed and `-oob` never
 //! is, and the empty `-config` keeps a user file from re-enabling either.
+//! dddd-next is restricted to HTTP URL fingerprinting/path probes: POCs,
+//! brute force and host expansion are disabled because its non-HTTP stages
+//! cannot be confined by an HTTP proxy. Its timestamped output is collected
+//! from a private working directory rather than its human-readable stdout.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -43,7 +47,14 @@ const PROXY_VARIABLES: [&str; 5] = [
     "NO_PROXY",
     "ENABLE_CLOUD_UPLOAD",
 ];
-const TOOL_PREFIXES: [&str; 5] = ["PDCP_", "NUCLEI_", "HTTPX_", "AFROG_", "NAABU_"];
+const TOOL_PREFIXES: [&str; 6] = [
+    "PDCP_",
+    "NUCLEI_",
+    "HTTPX_",
+    "AFROG_",
+    "NAABU_",
+    "TANDEMSEC_",
+];
 
 /// A scanner [`Project::scan_tool`] can run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +68,7 @@ pub enum ScanTool {
     Subfinder,
     Kscan,
     Fscan,
+    DdddNext,
 }
 
 impl ScanTool {
@@ -75,6 +87,7 @@ impl ScanTool {
             Self::Subfinder => ToolFormat::Subfinder,
             Self::Kscan => ToolFormat::Kscan,
             Self::Fscan => ToolFormat::Fscan,
+            Self::DdddNext => ToolFormat::DdddNext,
         }
     }
 
@@ -141,6 +154,55 @@ impl Project {
     /// exit stores nothing and returns [`Error::ToolFailed`]. Every run is
     /// audited as `tool.ran`.
     pub fn scan_tool(&mut self, scan: &ToolScan) -> Result<ToolImport> {
+        self.scan_tool_impl(scan, None)
+    }
+
+    /// Executes the patched dddd-next with per-run native networking and cancellation.
+    /// POC/brute runs additionally require exploit authorization before launch.
+    pub fn scan_tool_controlled(
+        &mut self,
+        scan: &ToolScan,
+        control: &crate::ControlledScan,
+    ) -> Result<ToolImport> {
+        if scan.tool != ScanTool::DdddNext
+            || !control.gate.ip().is_loopback()
+            || control.gate.port() == 0
+        {
+            return Err(invalid(
+                "controlled scanner",
+                "",
+                "requires dddd-next and a loopback scan gate",
+            ));
+        }
+        control.options.validate()?;
+        if control.options.requires_isolation() && control.isolation.is_none() {
+            return Err(invalid(
+                "dddd isolation",
+                "",
+                "headless/code require a verified isolation executor",
+            ));
+        }
+        if control.options.oob_service.is_some() != control.oob.is_some() {
+            return Err(invalid(
+                "controlled OOB",
+                "",
+                "an OOB service requires a running approval gate",
+            ));
+        }
+        if control.cancellation.is_cancelled() {
+            return Err(Error::ToolFailed {
+                tool: scan.tool.name(),
+                reason: "scan cancelled before launch".into(),
+            });
+        }
+        self.scan_tool_impl(scan, Some(control))
+    }
+
+    fn scan_tool_impl(
+        &mut self,
+        scan: &ToolScan,
+        control: Option<&crate::ControlledScan>,
+    ) -> Result<ToolImport> {
         self.ensure_active()?;
         let tool = scan.tool;
         if !scan.binary.is_file() {
@@ -150,36 +212,96 @@ impl Project {
                 "not an existing file",
             ));
         }
-        let targets = checked_targets(tool, &scan.targets)?;
+        let targets = checked_targets(
+            if control.is_some() {
+                ScanTool::Kscan
+            } else {
+                tool
+            },
+            &scan.targets,
+        )?;
         let proxy = checked_proxy(tool, scan.proxy.as_deref())?;
-        let templates = checked_templates(tool, &scan.templates)?;
-        let ports = checked_ports(tool, scan.ports.as_deref())?;
-
-        let now = now_ms();
-        for (raw, target, _) in &targets {
-            if let Decision::Deny(reason) = self.check_scope(target, tool.scope_operation(), now)? {
-                let reason = format!("{reason:?}");
-                audit::append(
-                    &self.conn,
-                    AuditEvent {
-                        name: "tool.denied",
-                        actor: None,
-                        data: json!({ "tool": tool.name(), "target": raw, "reason": reason }),
-                    },
-                    now,
-                )?;
-                return Err(Error::OutOfScope {
-                    target: raw.clone(),
-                    reason,
-                });
-            }
+        let templates = checked_templates(
+            if control.is_some() {
+                ScanTool::Nuclei
+            } else {
+                tool
+            },
+            &scan.templates,
+        )?;
+        if control.is_some() && templates.len() > 1 {
+            return Err(invalid(
+                "dddd templates",
+                "",
+                "dddd-next accepts one template directory",
+            ));
+        }
+        let ports = checked_ports(
+            if control.is_some() {
+                ScanTool::Nmap
+            } else {
+                tool
+            },
+            scan.ports.as_deref(),
+        )?;
+        if control.is_some()
+            && ports.as_deref().is_some_and(|s| {
+                s.split(',').any(|part| {
+                    let mut bounds = part.split('-').map(|s| s.parse::<u16>().unwrap_or(0));
+                    let first = bounds.next().unwrap_or(0);
+                    let last = bounds.next().unwrap_or(first);
+                    first == 0 || last < first
+                })
+            })
+        {
+            return Err(invalid(
+                "scan ports",
+                "",
+                "ports must be nonzero and ranges ascending",
+            ));
         }
 
+        let now = now_ms();
+        let mut operations = vec![tool.scope_operation()];
+        if control.is_some_and(|c| c.options.operation() == Operation::Exploit) {
+            operations.push(Operation::Exploit);
+        }
+        for (raw, target, _) in &targets {
+            for operation in &operations {
+                if let Decision::Deny(reason) = self.check_scope(target, *operation, now)? {
+                    let reason = format!("{reason:?}");
+                    audit::append(
+                        &self.conn,
+                        AuditEvent {
+                            name: "tool.denied",
+                            actor: None,
+                            data: json!({ "tool": tool.name(), "target": raw, "reason": reason, "operation": operation.to_string() }),
+                        },
+                        now,
+                    )?;
+                    return Err(Error::OutOfScope {
+                        target: raw.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
         let args: Vec<String> = targets.into_iter().map(|(_, _, arg)| arg).collect();
         let config = EmptyConfig::create(tool)?;
         // afrog reports to a file, not stdout; everything else uses stdout.
         let output = ResultFile::create(tool)?;
-        let mut command = Command::new(&scan.binary);
+        let dddd_output = DdddOutput::create(tool)?;
+        // dddd-next changes cwd to isolate its output, so a relative binary
+        // must be resolved before spawning (Windows CreateProcess semantics).
+        let binary = if dddd_output.is_some() {
+            std::path::absolute(&scan.binary).map_err(|source| Error::Io {
+                path: scan.binary.clone(),
+                source,
+            })?
+        } else {
+            scan.binary.clone()
+        };
+        let mut command = Command::new(binary);
         match tool {
             ScanTool::Nuclei => {
                 // HTTP templates only: DNS, network or headless templates
@@ -240,6 +362,38 @@ impl Project {
                 // goes in with -t (below).
                 command.arg("-oJ").arg(output.as_ref().unwrap().path());
             }
+            ScanTool::DdddNext => {
+                command.args([
+                    "-ot",
+                    "json",
+                    "-o",
+                    "result.jsonl",
+                    "-ho",
+                    "",
+                    "-no-subfinder",
+                    "-no-fallback-scheme",
+                ]);
+                if control.is_none_or(|c| c.oob.is_none()) {
+                    command.arg("-no-interactsh");
+                }
+                if let Some(control) = control {
+                    control.options.arguments(&mut command);
+                    if let Some(ports) = &ports {
+                        command.args(["-p", ports]);
+                    }
+                    if let Some(template) = templates.first() {
+                        command.args(["-full", "-nuclei-template"]).arg(template);
+                    }
+                } else {
+                    command.args([
+                        "-no-poc",
+                        "-no-brute",
+                        "-no-host-bind",
+                        "-no-subdomain-brute",
+                    ]);
+                }
+                command.current_dir(&dddd_output.as_ref().unwrap().0);
+            }
             ScanTool::Fscan => {
                 // JSON to the file after -o. Brute force (-nobr) and POC
                 // (-nopoc) are off: those HTTP probes would bypass the proxy.
@@ -255,7 +409,7 @@ impl Project {
             command.args(["-proxy", proxy]);
         }
         let target_flag = match tool {
-            ScanTool::Afrog | ScanTool::Kscan => "-t",
+            ScanTool::Afrog | ScanTool::Kscan | ScanTool::DdddNext => "-t",
             ScanTool::Naabu => "-host",
             ScanTool::Subfinder => "-d",
             ScanTool::Fscan => "-h",
@@ -272,18 +426,41 @@ impl Project {
         for key in leaky_variables() {
             command.env_remove(key);
         }
-        let stdout = command.output().map_err(|source| Error::Io {
+        for key in [
+            "TANDEMSEC_OOB_GATE",
+            "TANDEMSEC_OOB_TOKEN",
+            "TANDEMSEC_OOB_SERVER",
+        ] {
+            command.env_remove(key);
+        }
+        let stdout = if let Some(control) = control {
+            command.env("TANDEMSEC_SCAN_GATE", control.gate.to_string());
+            command.env("TANDEMSEC_SCAN_TOKEN", &control.token);
+            if let Some((gate, token, endpoint)) = &control.oob {
+                command.env("TANDEMSEC_OOB_GATE", gate.to_string());
+                command.env("TANDEMSEC_OOB_TOKEN", token);
+                command.env("TANDEMSEC_OOB_SERVER", endpoint);
+            }
+            if let Some(executor) = &control.isolation {
+                executor.output(&mut command, &control.cancellation)
+            } else {
+                crate::scan_control::output(&mut command, &control.cancellation)
+            }
+        } else {
+            command.output()
+        }
+        .map_err(|source| Error::Io {
             path: scan.binary.clone(),
             source,
         });
         drop(config);
         let stdout = stdout?;
-
         let exit_code = stdout.status.code();
+        let stopped = control.is_some_and(|c| c.cancellation.is_cancelled());
         audit::append(
             &self.conn,
             AuditEvent {
-                name: "tool.ran",
+                name: if stopped { "tool.stopped" } else { "tool.ran" },
                 actor: None,
                 data: json!({
                     "tool": tool.name(),
@@ -294,16 +471,27 @@ impl Project {
                     "ports": ports,
                     "exit_code": exit_code,
                     "stdout_bytes": stdout.stdout.len(),
+                    "controlled": control.is_some(),
+                    "options": control.map(|c| c.options.json()),
                 }),
             },
             now_ms(),
         )?;
+        if stopped {
+            return Err(Error::ToolFailed {
+                tool: tool.name(),
+                reason: "scan cancelled; output not imported".into(),
+            });
+        }
         if exit_code != Some(0) {
             return Err(failure(tool.name(), &stdout));
         }
-        let results = match &output {
-            Some(file) => file.read()?,
-            None => stdout.stdout,
+        let results = if let Some(dir) = &dddd_output {
+            dir.read()?
+        } else if let Some(file) = &output {
+            file.read()?
+        } else {
+            stdout.stdout
         };
         self.import_tool_output(tool.format(), &results)
     }
@@ -515,7 +703,7 @@ struct EmptyConfig(PathBuf);
 
 impl EmptyConfig {
     fn create(tool: ScanTool) -> Result<Option<Self>> {
-        if !tool.uses_proxy() {
+        if !tool.uses_proxy() || tool == ScanTool::DdddNext {
             return Ok(None);
         }
         let path = std::env::temp_dir().join(format!(
@@ -537,8 +725,8 @@ impl Drop for EmptyConfig {
     }
 }
 
-/// A file afrog writes its JSON results to, read back after the run and
-/// removed on drop. Only tools that report to a file (afrog) get one.
+/// A JSON result file for afrog, kscan or fscan, read back after the run
+/// and removed on drop.
 struct ResultFile(PathBuf);
 
 impl ResultFile {
@@ -574,6 +762,57 @@ impl ResultFile {
 impl Drop for ResultFile {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
+    }
+}
+
+/// dddd-next always prefixes -o with output/<timestamp> and prints a banner
+/// to stdout. A unique cwd keeps runs separate and avoids touching the user's
+/// output files. Missing output is an error, not a successful empty scan.
+struct DdddOutput(PathBuf);
+
+impl DdddOutput {
+    fn create(tool: ScanTool) -> Result<Option<Self>> {
+        if tool != ScanTool::DdddNext {
+            return Ok(None);
+        }
+        let path =
+            std::env::temp_dir().join(format!("tandemsec-dddd-next-{}", uuid::Uuid::now_v7()));
+        std::fs::create_dir(&path).map_err(|source| Error::Io {
+            path: path.clone(),
+            source,
+        })?;
+        Ok(Some(Self(path)))
+    }
+
+    fn read(&self) -> Result<Vec<u8>> {
+        let output = self.0.join("output");
+        let io_error = |source| Error::Io {
+            path: output.clone(),
+            source,
+        };
+        let mut runs = std::fs::read_dir(&output).map_err(io_error)?;
+        let run = runs.next().transpose().map_err(io_error)?.ok_or_else(|| {
+            invalid(
+                "dddd-next output",
+                "",
+                "missing timestamped result directory",
+            )
+        })?;
+        if runs.next().is_some() {
+            return Err(invalid(
+                "dddd-next output",
+                "",
+                "expected one result directory",
+            ));
+        }
+        let path = run.path().join("result.jsonl");
+        std::fs::read(&path).map_err(|source| Error::Io { path, source })
+    }
+}
+
+impl Drop for DdddOutput {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
     }
 }
 

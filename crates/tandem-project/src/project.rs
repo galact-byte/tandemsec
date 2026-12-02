@@ -30,8 +30,10 @@ pub(crate) const MIGRATIONS: &[&str] = &[
     include_str!("../schema/project-v4.sql"),
     include_str!("../schema/project-v5.sql"),
     include_str!("../schema/project-v6.sql"),
+    include_str!("../schema/project-v7.sql"),
+    include_str!("../schema/project-v8.sql"),
 ];
-const SCHEMA_VERSION: &str = "6";
+const SCHEMA_VERSION: &str = "8";
 
 pub(crate) fn now_ms() -> i64 {
     let elapsed = std::time::SystemTime::now()

@@ -9,7 +9,7 @@
 | quick-xml | 0.42.0 | MIT | tandem-docx、tandem-project | 解析与写出 DOCX 中的 XML 部件；解析 nmap XML 结果 |
 | zip | 9.8.2 | MIT | tandem-docx | 读写 DOCX（zip 容器） |
 | thiserror | 2.0.21 | MIT OR Apache-2.0 | 全部 | 错误类型 |
-| serde_json（间接引入 serde） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project、tandem-report、tandem-model | 渲染数据、报告数据、流量头部与审计日志记录的 JSON 序列化；模型请求与响应 |
+| serde_json / serde（tandemsec 使用 derive） | 1.0.154 / 1.0.229 | MIT OR Apache-2.0 | tandem-docx、tandem-project、tandem-report、tandem-model、tandem-proxy、tandemsec、tandem-isolation | 渲染数据、报告数据、流量头部与审计日志记录的 JSON 序列化；模型与第三方 HTTP 协议请求及响应；隔离监督请求与状态 |
 | hudsucker | 0.25.0 | MIT OR Apache-2.0 | tandem-proxy | 拦截代理（CONNECT、TLS 终止、HTTP/1.1 与 HTTP/2） |
 | hyper-rustls | 0.27.10 | Apache-2.0 OR ISC OR MIT | tandem-proxy、tandem-model | 代理到上游服务器、模型客户端到模型服务的 TLS 连接 |
 | hyper / hyper-util（`client-legacy` 特性） | 1.13.0 / 0.1.21 | MIT | tandem-model | 模型客户端的 HTTP/1.1 与 HTTP/2 请求（tandem-proxy 经 hudsucker 已引入同版本） |
@@ -18,12 +18,13 @@
 | tokio | 1.54.1 | MIT | tandem-proxy、tandem-model、tandemsec | 异步运行时；tandemsec 用 `signal` 特性在 Ctrl+C 时停止代理 |
 | http-body / http-body-util / bytes | 1.1.0 / 0.1.5 / 1.12.2 | MIT | tandem-proxy、tandem-model | 在转发时复制请求/响应体；读取模型响应 |
 | rusqlite（`bundled` 特性）/ libsqlite3-sys | 0.43.0 / 0.40.0 | MIT | tandem-project | 项目数据库；SQLite 源码随 libsqlite3-sys 编译进程序 |
-| uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project | 项目、规则、资产等对象的主键 |
-| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project、tandem-model | 授权判定前解析并规范化目标 URL 与主机；校验外发服务端点；拼接模型接口地址 |
+| uuid（`v7` 特性） | 1.26.1 | Apache-2.0 OR MIT | tandem-project、tandem-isolation | 项目、规则、资产等对象的主键；任务专用沙箱身份 |
+| windows-sys | 0.61.2 | MIT OR Apache-2.0 | tandem-isolation（仅 Windows） | Windows 驱动 ABI、注册表、进程句柄和提权接口；链接 Windows 系统库，不加载 Sandboxie DLL |
+| url | 2.5.9 | MIT OR Apache-2.0 | tandem-project、tandem-model、tandem-proxy、tandemsec | 授权判定前解析并规范化目标 URL 与主机；校验外发服务端点；拼接模型接口地址与批准后的第三方查询凭据 |
 | regex（启用默认特性） | 1.13.2 | MIT OR Apache-2.0 | tandem-project | 外发网关脱敏：识别密钥、邮箱、IP 与主机名 |
 | sha2（关闭默认特性） | 0.11.2 | MIT OR Apache-2.0 | tandem-project | 流量正文、证据按 SHA-256 内容寻址存储；审计日志哈希链 |
 | time（仅 std、parsing；tandemsec 另开 local-offset） | 0.3.45 | MIT OR Apache-2.0 | tandem-project、tandemsec | 解析 HAR 中的 RFC 3339 时间戳；按本地时区显示流量时间 |
-| base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project, tandem-report | 解码 HAR 中 base64 编码的响应正文；HTML 报告内嵌截图 |
+| base64 | 0.22.1 | MIT OR Apache-2.0 | tandem-project、tandem-report、tandemsec | 解码 HAR 响应正文；HTML 报告内嵌截图；第三方查询编码、Interactsh 公钥及有界响应传输 |
 | ring（默认特性） | 0.17.14 | Apache-2.0 AND ISC | tandem-project | 脱敏映射原值加密（ChaCha20-Poly1305）、查找键与密钥校验值（HMAC-SHA256）、生成项目数据密钥（系统随机数）；本来就经 rcgen 编译进程序，不新增加密后端，见 ADR 0009 |
 | clap（`derive` 特性） | 4.6.10 | MIT OR Apache-2.0 | tandemsec | 命令行子命令与参数解析 |
 | ratatui（经默认特性引入 crossterm 0.29.0） | 0.30.2 | MIT | tandemsec | 终端界面（TUI）绘制与键盘事件 |
@@ -83,9 +84,13 @@
 | subfinder（ProjectDiscovery） | 2.17.0 | MIT | `scan … subfinder` | 被动子域收集，输出 JSONL |
 | kscan | 1.85 | GPL-3.0 | `scan … kscan` | 端口扫描与服务指纹，结果写 JSON 文件后读回 |
 | fscan | 2.0.1 | MIT | `scan … fscan` | 综合端口与服务扫描，`-f json -o` 写文件后读回；默认关闭暴力破解与 POC |
+| dddd-next | 源码构建，受限模式需支持 `-no-fallback-scheme`，原生模式另需受控拨号补丁 | LicenseRef-Galact-Internal-Use-1.0（自定义源码可用许可；第三方内容另见其 NOTICE） | `scan … dddd-next` | 独立进程调用；默认 HTTP 指纹与路径探测，显式原生模式增加受控服务、POC 与弱口令；JSON 结果读回，不随 tandemsec 分发 |
 | adb（Android SDK Platform-Tools） | 模拟器自带 | Apache-2.0（AOSP 源码） | `android` | 向模拟器推送 CA、设置代理 |
+| Sandboxie-Plus | 外部安装 1.19.1 / 驱动 5.74.1（只读查询） | GPL-3.0-or-later，第三方内容另见上游声明 | Windows headless/code 开发适配器 | 经外部 Start.exe 与驱动 ABI 互操作；不复制、链接、加载或打包其实现；成品模板验收未完成 |
 
 > masscan（AGPL-3.0）、kscan（GPL-3.0）、Nmap（Nmap Public Source License）为用户自行安装、由本程序以独立进程调用的外部工具，不链接进 tandemsec，其 copyleft 条款不传染到本程序源码。
+
+dddd-next 的配套源码补丁由该工具仓库维护，不链接进 tandemsec，也不改变其上游依赖许可证：fingerprintx 1.1.15（Apache-2.0）、Nuclei 3.11.1（MIT）、gokrb5/v8 8.4.4（Apache-2.0）、retryabledns 1.0.117（MIT）。各固定副本保留上游许可文件，来源版本、模块校验和与可审查补丁见该仓库的 `third_party/README.md`。不能将独立工具整体视为 Apache-2.0，也不能将本工具未验证的协议当作已支持。
 
 ## 待办
 

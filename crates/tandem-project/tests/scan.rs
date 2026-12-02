@@ -12,11 +12,11 @@ use std::path::{Path, PathBuf};
 use common::{TempRoot, new_project};
 use serde_json::{Value, json};
 use tandem_project::{
-    Actor, Error, NewRule, Operation, Operations, Project, RuleEffect, ScanTool, Scenario,
-    TargetKind, ToolScan,
+    Actor, ControlledScan, DdddScanOptions, Error, NewRule, Operation, Operations, Project,
+    RuleEffect, ScanCancellation, ScanIsolation, ScanTool, Scenario, TargetKind, ToolScan,
 };
 
-const TOOLS: [&str; 9] = [
+const TOOLS: [&str; 10] = [
     "nuclei",
     "httpx",
     "nmap",
@@ -26,6 +26,7 @@ const TOOLS: [&str; 9] = [
     "subfinder",
     "kscan",
     "fscan",
+    "dddd",
 ];
 /// Variables that could route scanner traffic around the proxy or send
 /// results elsewhere; the parent sets them so the test sees they are dropped.
@@ -70,7 +71,59 @@ fn main() {
         let status = child.status().unwrap();
         std::process::exit(status.code().unwrap_or(1));
     }
-    let tests: [(&str, fn()); 13] = [
+    let tests: [(&str, fn()); 26] = [
+        (
+            "controlled_dddd_uses_isolation_executor",
+            controlled_dddd_uses_isolation_executor,
+        ),
+        (
+            "controlled_dddd_never_falls_back_after_isolation_failure",
+            controlled_dddd_never_falls_back_after_isolation_failure,
+        ),
+        (
+            "controlled_dddd_isolated_options_require_poc",
+            controlled_dddd_isolated_options_require_poc,
+        ),
+        (
+            "controlled_dddd_requires_isolation_before_launch",
+            controlled_dddd_requires_isolation_before_launch,
+        ),
+        (
+            "controlled_dddd_enables_native_modules",
+            controlled_dddd_enables_native_modules,
+        ),
+        (
+            "controlled_dddd_requires_exploit_permission",
+            controlled_dddd_requires_exploit_permission,
+        ),
+        (
+            "controlled_dddd_cancels_and_cleans",
+            controlled_dddd_cancels_and_cleans,
+        ),
+        (
+            "controlled_dddd_refuses_invalid_configuration",
+            controlled_dddd_refuses_invalid_configuration,
+        ),
+        (
+            "controlled_dddd_precancel_never_launches",
+            controlled_dddd_precancel_never_launches,
+        ),
+        (
+            "dddd_next_reads_isolated_jsonl_and_cleans_workdir",
+            dddd_next_reads_isolated_jsonl_and_cleans_workdir,
+        ),
+        (
+            "dddd_next_refuses_unsafe_inputs_before_launch",
+            dddd_next_refuses_unsafe_inputs_before_launch,
+        ),
+        (
+            "dddd_next_failure_or_corrupt_output_never_partially_imports",
+            dddd_next_failure_or_corrupt_output_never_partially_imports,
+        ),
+        (
+            "dddd_next_scope_refusals_are_audited_without_launch",
+            dddd_next_scope_refusals_are_audited_without_launch,
+        ),
         (
             "nuclei_runs_through_the_proxy_and_imports_results",
             nuclei_runs_through_the_proxy_and_imports_results,
@@ -133,12 +186,33 @@ fn fake_tool(exe: &Path, stem: &str) -> ! {
     let log = json!({
         "args": std::env::args().skip(1).collect::<Vec<_>>(),
         "env": env,
+        "cwd": std::env::current_dir().unwrap(),
+        "gate": std::env::var("TANDEMSEC_SCAN_GATE").ok(),
+        "has_gate_token": std::env::var("TANDEMSEC_SCAN_TOKEN").is_ok(),
     });
     std::fs::write(dir.join("args.log"), log.to_string()).unwrap();
+    if let Some(ms) = control["sleep_ms"].as_u64() {
+        std::thread::sleep(std::time::Duration::from_millis(ms));
+    }
     // afrog writes results to the file after its -json flag, not to stdout, so
     // its output goes only there and tests see the file is what is read back.
     // (httpx also has a -json flag, but it is a boolean with no path.)
-    if stem == "afrog" || stem == "kscan" || stem == "fscan" {
+    if stem == "dddd" {
+        let args: Vec<String> = std::env::args().skip(1).collect();
+        let dir = std::env::current_dir()
+            .unwrap()
+            .join("output")
+            .join("2026-12-01_120000");
+        std::fs::create_dir_all(&dir).unwrap();
+        if !control["missing"].as_bool().unwrap_or(false) {
+            std::fs::write(
+                dir.join(flag(&args, "-o")),
+                control["stdout"].as_str().unwrap_or(""),
+            )
+            .unwrap();
+        }
+        print!("dddd-next banner, not JSON");
+    } else if stem == "afrog" || stem == "kscan" || stem == "fscan" {
         // These write JSON to the file after their output flag.
         let args: Vec<String> = std::env::args().collect();
         let flag = match stem {
@@ -223,6 +297,477 @@ fn scan(tool: ScanTool, binary: PathBuf, targets: &[&str]) -> ToolScan {
         proxy: Some(PROXY.to_owned()),
         templates: Vec::new(),
         ports: None,
+    }
+}
+
+const GATE_TOKEN: &str = "0123456789abcdef0123456789abcdef";
+
+fn controlled(options: DdddScanOptions, cancel: ScanCancellation) -> ControlledScan {
+    ControlledScan::new(
+        "127.0.0.1:18897".parse().unwrap(),
+        GATE_TOKEN.into(),
+        options,
+        cancel,
+    )
+    .unwrap()
+}
+
+fn controlled_dddd_enables_native_modules() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "controlled dddd", "dddd", DDDD_FP, 0);
+    let mut job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    job.ports = Some("8080,8443-8444".into());
+    job.templates = vec![binary.parent().unwrap().to_owned()];
+    let control = controlled(DdddScanOptions::default(), ScanCancellation::default());
+    assert_eq!(
+        p.scan_tool_controlled(&job, &control)
+            .unwrap()
+            .observations
+            .len(),
+        1
+    );
+    let log = ran(&binary).unwrap();
+    let args = args(&log);
+    for forbidden in ["-no-poc", "-no-brute", "-no-host-bind"] {
+        assert!(!args.iter().any(|a| a == forbidden), "{args:?}");
+    }
+    assert_eq!(flag(&args, "-st"), "tcp");
+    assert_eq!(flag(&args, "-p"), "8080,8443-8444");
+    assert!(args.contains(&"-nuclei-template".into()));
+    assert!(
+        args.contains(&"-full".into()),
+        "explicit template selection must not be silently filtered by fingerprint mappings"
+    );
+    assert_eq!(log["gate"], "127.0.0.1:18897");
+    assert_eq!(log["has_gate_token"], true);
+    assert_eq!(log["env"], json!([]));
+    assert!(!Path::new(log["cwd"].as_str().unwrap()).exists());
+    assert!(
+        !std::fs::read_to_string(p.path().parent().unwrap().join("audit.jsonl"))
+            .unwrap()
+            .contains(GATE_TOKEN)
+    );
+}
+
+fn controlled_dddd_requires_exploit_permission() {
+    // Turning off web POCs must leave weak credential checks available.
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "brute without web pocs", "dddd", DDDD_FP, 0);
+    let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    let control = controlled(
+        DdddScanOptions {
+            poc: false,
+            ..DdddScanOptions::default()
+        },
+        ScanCancellation::default(),
+    );
+    p.scan_tool_controlled(&job, &control).unwrap();
+    let arguments = args(&ran(&binary).unwrap());
+    assert!(arguments.contains(&"-no-web-poc".into()), "{arguments:?}");
+    assert!(!arguments.contains(&"-no-poc".into()), "{arguments:?}");
+    assert!(!arguments.contains(&"-no-brute".into()), "{arguments:?}");
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::Only(vec![Operation::ActiveScan]));
+    let binary = install(&root, "requires exploit", "dddd", DDDD_FP, 0);
+    let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    let control = controlled(DdddScanOptions::default(), ScanCancellation::default());
+    assert!(matches!(
+        p.scan_tool_controlled(&job, &control),
+        Err(Error::OutOfScope { .. })
+    ));
+    assert!(ran(&binary).is_none());
+    assert!(
+        events(&p)
+            .iter()
+            .any(|e| e["event"] == "tool.denied" && e["data"]["operation"] == "exploit")
+    );
+}
+
+fn controlled_dddd_cancels_and_cleans() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "cancel controlled", "dddd", DDDD_FP, 0);
+    let mut value: Value =
+        serde_json::from_slice(&std::fs::read(binary.with_file_name("control.json")).unwrap())
+            .unwrap();
+    value["sleep_ms"] = json!(30000);
+    std::fs::write(binary.with_file_name("control.json"), value.to_string()).unwrap();
+    let cancel = ScanCancellation::default();
+    let signal = cancel.clone();
+    let log = binary.with_file_name("args.log");
+    let stopper = std::thread::spawn(move || {
+        let start = std::time::Instant::now();
+        while !log.exists() && start.elapsed() < std::time::Duration::from_secs(3) {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(log.exists(), "scanner did not start");
+        signal.cancel();
+    });
+    let start = std::time::Instant::now();
+    let control = controlled(DdddScanOptions::default(), cancel);
+    let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    assert!(p.scan_tool_controlled(&job, &control).is_err());
+    stopper.join().unwrap();
+    assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    assert!(p.observations().unwrap().is_empty());
+    assert!(!Path::new(ran(&binary).unwrap()["cwd"].as_str().unwrap()).exists());
+    assert!(events(&p).iter().any(|e| e["event"] == "tool.stopped"));
+}
+
+fn controlled_dddd_refuses_invalid_configuration() {
+    for value in [
+        json!({"args":["-proxy", "outside"]}),
+        json!({"scan_type":"connect;bad"}),
+        json!({"poc":"true"}),
+        json!({"concurrency":0}),
+        json!({"oob_service":""}),
+        json!({"oob_service":"fixture", "poc":false}),
+        json!({"oob_service":true}),
+    ] {
+        assert!(DdddScanOptions::from_json(&value).is_err(), "{value}");
+    }
+    assert!(
+        ControlledScan::new(
+            "192.0.2.1:18897".parse().unwrap(),
+            GATE_TOKEN.into(),
+            DdddScanOptions::default(),
+            ScanCancellation::default()
+        )
+        .is_err()
+    );
+    assert!(
+        ControlledScan::new(
+            "127.0.0.1:18897".parse().unwrap(),
+            "short".into(),
+            DdddScanOptions::default(),
+            ScanCancellation::default()
+        )
+        .is_err()
+    );
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "invalid controlled", "dddd", "", 0);
+    let oob = controlled(
+        DdddScanOptions::from_json(&json!({"oob_service":"fixture"})).unwrap(),
+        ScanCancellation::default(),
+    );
+    assert!(
+        p.scan_tool_controlled(
+            &scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]),
+            &oob
+        )
+        .is_err(),
+        "OOB configuration without a runtime approval gate must not launch"
+    );
+    for ports in ["0", "8443-80", "80;bad"] {
+        let mut job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+        job.ports = Some(ports.into());
+        assert!(
+            p.scan_tool_controlled(
+                &job,
+                &controlled(DdddScanOptions::default(), ScanCancellation::default())
+            )
+            .is_err()
+        );
+    }
+    assert!(ran(&binary).is_none());
+}
+
+struct TestIsolation {
+    calls: std::sync::atomic::AtomicUsize,
+    reject: bool,
+}
+
+impl ScanIsolation for TestIsolation {
+    fn output(
+        &self,
+        command: &mut std::process::Command,
+        _: &ScanCancellation,
+    ) -> std::io::Result<std::process::Output> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.reject {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "isolation unavailable",
+            ));
+        }
+        command.output()
+    }
+}
+
+fn controlled_dddd_uses_isolation_executor() {
+    for key in ["headless", "code"] {
+        let root = TempRoot::new();
+        let mut p = project(&root, Operations::All);
+        let binary = install(&root, "isolated dddd", "dddd", DDDD_FP, 0);
+        let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+        let executor = std::sync::Arc::new(TestIsolation {
+            calls: 0.into(),
+            reject: false,
+        });
+        let options = DdddScanOptions::from_json(&json!({key:true})).unwrap();
+        let control =
+            controlled(options, ScanCancellation::default()).with_isolation(executor.clone());
+        assert_eq!(
+            p.scan_tool_controlled(&job, &control)
+                .unwrap()
+                .observations
+                .len(),
+            1
+        );
+        assert_eq!(executor.calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let arguments = args(&ran(&binary).unwrap());
+        assert!(arguments.contains(&format!("-{key}")), "{arguments:?}");
+        assert!(
+            events(&p)
+                .iter()
+                .any(|e| e["event"] == "tool.ran" && e["data"]["options"][key] == true)
+        );
+        assert!(!Path::new(ran(&binary).unwrap()["cwd"].as_str().unwrap()).exists());
+    }
+}
+
+fn controlled_dddd_never_falls_back_after_isolation_failure() {
+    for (permission, precancel, expected_calls) in [
+        (Operations::All, false, 1),
+        (Operations::Only(vec![Operation::ActiveScan]), false, 0),
+        (Operations::All, true, 0),
+    ] {
+        let root = TempRoot::new();
+        let mut p = project(&root, permission);
+        let binary = install(&root, "denied isolated dddd", "dddd", DDDD_FP, 0);
+        let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+        let executor = std::sync::Arc::new(TestIsolation {
+            calls: 0.into(),
+            reject: true,
+        });
+        let cancel = ScanCancellation::default();
+        if precancel {
+            cancel.cancel();
+        }
+        let options = DdddScanOptions::from_json(&json!({"code":true})).unwrap();
+        let control = controlled(options, cancel).with_isolation(executor.clone());
+        assert!(p.scan_tool_controlled(&job, &control).is_err());
+        assert_eq!(
+            executor.calls.load(std::sync::atomic::Ordering::SeqCst),
+            expected_calls
+        );
+        assert!(ran(&binary).is_none());
+        assert!(p.observations().unwrap().is_empty());
+    }
+}
+
+fn controlled_dddd_isolated_options_require_poc() {
+    for key in ["headless", "code"] {
+        let options = DdddScanOptions::from_json(&json!({key:true, "brute":false})).unwrap();
+        assert_eq!(options.operation(), Operation::Exploit);
+        for value in [json!({key:true, "poc":false}), json!({key:"true"})] {
+            assert!(DdddScanOptions::from_json(&value).is_err(), "{value}");
+        }
+    }
+    DdddScanOptions::from_json(&json!({"headless":false,"code":false,"poc":false})).unwrap();
+}
+
+fn controlled_dddd_requires_isolation_before_launch() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "requires isolation", "dddd", DDDD_FP, 0);
+    let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    for key in ["headless", "code"] {
+        let options = DdddScanOptions::from_json(&json!({key:true})).unwrap();
+        let err = p
+            .scan_tool_controlled(&job, &controlled(options, ScanCancellation::default()))
+            .unwrap_err();
+        assert!(err.to_string().contains("isolation"), "{err}");
+        assert!(
+            ran(&binary).is_none(),
+            "uncontained scanner must never launch"
+        );
+        assert!(p.observations().unwrap().is_empty());
+    }
+}
+
+fn controlled_dddd_precancel_never_launches() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "precancel controlled", "dddd", DDDD_FP, 0);
+    let cancel = ScanCancellation::default();
+    cancel.cancel();
+    let job = scan(ScanTool::DdddNext, binary.clone(), &["127.0.0.1"]);
+    assert!(
+        p.scan_tool_controlled(&job, &controlled(DdddScanOptions::default(), cancel))
+            .is_err()
+    );
+    assert!(ran(&binary).is_none());
+}
+
+const DDDD_FP: &str = r#"{"kind":"fingerprint","timestamp":"2026-11-30T12:00:00Z","target":"http://127.0.0.1:8080/","fingerprint":{"Name":"nginx","Target":"http://127.0.0.1:8080/","Source":"finger","Confidence":90,"Evidence":"Server: nginx"}}"#;
+
+fn dddd_next_reads_isolated_jsonl_and_cleans_workdir() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "dddd with spaces", "dddd", DDDD_FP, 0);
+    let job = scan(
+        ScanTool::DdddNext,
+        binary.clone(),
+        &["http://127.0.0.1:8080/", "https://127.0.0.1:8443/app"],
+    );
+    let imported = p.scan_tool(&job).unwrap();
+    assert_eq!(imported.observations.len(), 1);
+    let observations = p.observations().unwrap();
+    assert_eq!(observations[0].origin, Actor::Tool);
+    assert_eq!(observations[0].origin_detail.as_deref(), Some("dddd-next"));
+    assert!(!observations[0].trusted);
+    let log = ran(&binary).unwrap();
+    let args = args(&log);
+    for required in [
+        "-no-poc",
+        "-no-brute",
+        "-no-interactsh",
+        "-no-host-bind",
+        "-no-subfinder",
+        "-no-subdomain-brute",
+        "-no-fallback-scheme",
+    ] {
+        assert!(args.iter().any(|a| a == required), "{required}: {args:?}");
+    }
+    assert_eq!(flag(&args, "-ot"), "json");
+    assert_eq!(flag(&args, "-o"), "result.jsonl");
+    assert_eq!(flag(&args, "-ho"), "");
+    assert_eq!(flag(&args, "-proxy"), PROXY);
+    assert_eq!(args.iter().filter(|a| a.as_str() == "-t").count(), 2);
+    assert!(args.contains(&"https://127.0.0.1:8443/app".to_owned()));
+    assert!(
+        !args
+            .iter()
+            .any(|a| matches!(a.as_str(), "-config" | "-full" | "-sd" | "-a" | "-pt")),
+        "{args:?}"
+    );
+    assert_eq!(log["env"], json!([]));
+    assert!(!Path::new(log["cwd"].as_str().unwrap()).exists());
+    assert!(!binary.parent().unwrap().join("output").exists());
+    let event = events(&p)
+        .into_iter()
+        .find(|e| e["event"] == "tool.ran")
+        .unwrap();
+    assert_eq!(event["data"]["tool"], "dddd-next");
+    assert_eq!(event["data"]["proxy"], PROXY);
+}
+
+fn dddd_next_refuses_unsafe_inputs_before_launch() {
+    let root = TempRoot::new();
+    let mut p = project(&root, Operations::All);
+    let binary = install(&root, "dddd", "dddd", "", 0);
+    for target in [
+        "127.0.0.1",
+        "127.0.0.1:8080",
+        "192.0.2.0/24",
+        "example.com",
+        "fofa:title=lab",
+        "targets.txt",
+        "-full",
+        "file:///etc/passwd",
+        "http://127.0.0.1/,http://outside.test/",
+        "http://127.0.0.1/ -full",
+    ] {
+        let err = p
+            .scan_tool(&scan(ScanTool::DdddNext, binary.clone(), &[target]))
+            .unwrap_err();
+        assert!(
+            matches!(err, Error::InvalidValue { .. }),
+            "{target}: {err:?}"
+        );
+    }
+    let base = scan(ScanTool::DdddNext, binary.clone(), &["http://127.0.0.1/"]);
+    for proxy in [
+        None,
+        Some("http://outside.test:8080"),
+        Some("socks5://127.0.0.1:8080"),
+    ] {
+        let mut job = base.clone();
+        job.proxy = proxy.map(str::to_owned);
+        assert!(matches!(p.scan_tool(&job), Err(Error::InvalidValue { .. })));
+    }
+    let mut templates = base.clone();
+    templates.templates = vec![binary.clone()];
+    assert!(matches!(
+        p.scan_tool(&templates),
+        Err(Error::InvalidValue { .. })
+    ));
+    let mut ports = base;
+    ports.ports = Some("80".to_owned());
+    assert!(matches!(
+        p.scan_tool(&ports),
+        Err(Error::InvalidValue { .. })
+    ));
+    assert!(ran(&binary).is_none());
+}
+
+fn dddd_next_failure_or_corrupt_output_never_partially_imports() {
+    for (case, output, exit) in [
+        ("failed", DDDD_FP.to_owned(), 2),
+        ("corrupt", format!("{DDDD_FP}\nnot json"), 0),
+        ("missing", String::new(), 0),
+        ("empty", String::new(), 0),
+    ] {
+        let root = TempRoot::new();
+        let mut p = project(&root, Operations::All);
+        let binary = install(&root, case, "dddd", &output, exit);
+        if case == "missing" {
+            let control = binary.with_file_name("control.json");
+            let mut value: Value =
+                serde_json::from_slice(&std::fs::read(&control).unwrap()).unwrap();
+            value["missing"] = json!(true);
+            std::fs::write(control, value.to_string()).unwrap();
+        }
+        let result = p.scan_tool(&scan(
+            ScanTool::DdddNext,
+            binary.clone(),
+            &["http://127.0.0.1:8080/"],
+        ));
+        if case == "empty" {
+            assert!(result.unwrap().observations.is_empty());
+        } else {
+            let err = result.unwrap_err();
+            if exit != 0 {
+                assert!(
+                    matches!(
+                        err,
+                        Error::ToolFailed {
+                            tool: "dddd-next",
+                            ..
+                        }
+                    ),
+                    "{err:?}"
+                );
+            }
+        }
+        assert!(p.observations().unwrap().is_empty());
+        let log = ran(&binary).unwrap();
+        assert!(!Path::new(log["cwd"].as_str().unwrap()).exists(), "{case}");
+        assert!(events(&p).iter().any(|e| e["event"] == "tool.ran"));
+    }
+}
+
+fn dddd_next_scope_refusals_are_audited_without_launch() {
+    for operations in [Operations::All, Operations::Only(vec![Operation::Passive])] {
+        let root = TempRoot::new();
+        let mut p = project(&root, operations.clone());
+        let binary = install(&root, "dddd", "dddd", "", 0);
+        let targets = if operations == Operations::All {
+            vec!["http://127.0.0.1/", "http://127.0.0.2/"]
+        } else {
+            vec!["http://127.0.0.1/"]
+        };
+        assert!(matches!(
+            p.scan_tool(&scan(ScanTool::DdddNext, binary.clone(), &targets)),
+            Err(Error::OutOfScope { .. })
+        ));
+        assert!(ran(&binary).is_none());
+        assert!(events(&p).iter().any(|e| e["event"] == "tool.denied"));
+        assert!(events(&p).iter().all(|e| e["event"] != "tool.ran"));
     }
 }
 

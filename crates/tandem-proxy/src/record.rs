@@ -70,12 +70,15 @@ pub(crate) fn write_loop(
     mut project: Project,
     source: ExchangeSource,
     origin_detail: String,
+    operation: tandem_project::Operation,
 ) {
     while let Some(finished) = rx.blocking_recv() {
         // A failed write must not take the proxy down; the traffic itself is
         // unaffected. The audit log (M1) will surface this instead of stderr.
-        if let Err(e) = project.record_exchange(finished.into_new_exchange(source, &origin_detail))
-        {
+        if let Err(e) = project.record_exchange_for_operation(
+            finished.into_new_exchange(source, &origin_detail),
+            operation,
+        ) {
             eprintln!("tandem-proxy: failed to store exchange: {e}");
         }
     }

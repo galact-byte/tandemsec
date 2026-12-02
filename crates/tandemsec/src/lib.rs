@@ -8,7 +8,9 @@ mod agent;
 mod android;
 mod keys;
 mod outbound;
+mod outbound_http;
 mod report;
+mod scan_runner;
 pub mod tui;
 pub mod web;
 
@@ -26,11 +28,12 @@ pub use keys::{KeyStore, SystemKeyStore};
 use outbound::{OutboundCmd, outbound_cmd, unlock};
 use report::{ReportCmd, report_cmd};
 use tandem_project::{
-    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSnippet, CodeSymbol, Exchange,
-    ExchangeFilter, FieldWrite, FindingField, FindingStatus, GitleaksScan, HttpLocation, Location,
-    NewAsset, NewEvidence, NewObservation, NewProject, NewRepository, NewRule, ObservationStatus,
-    OpengrepScan, Operation, Operations, Project, RuleEffect, SarifImport, ScanTool, Scenario,
-    Severity, TargetKind, ToolFormat, ToolImport, ToolScan, Workspace,
+    Actor, AssetKind, AuditStatus, AutonomyLevel, BodyRef, CodeSnippet, CodeSymbol,
+    DdddScanOptions, Exchange, ExchangeFilter, FieldWrite, FindingField, FindingStatus,
+    GitleaksScan, HttpLocation, Location, NewAsset, NewEvidence, NewObservation, NewProject,
+    NewRepository, NewRule, ObservationStatus, OpengrepScan, Operation, Operations, Project,
+    RuleEffect, SarifImport, ScanCancellation, ScanTool, Scenario, Severity, TargetKind,
+    ToolFormat, ToolImport, ToolScan, Workspace,
 };
 use tandem_proxy::{
     Client, LocalCa, OutOfScope, ProxyConfig, ReplayOptions, ReplayRequest, UpstreamTls,
@@ -58,6 +61,56 @@ struct Cli {
     data: Option<PathBuf>,
     #[command(subcommand)]
     command: Option<Command>,
+}
+
+#[derive(Args)]
+struct DdddArgs {
+    /// Use the patched dddd-next native transport; POC/brute require exploit scope
+    #[arg(long)]
+    dddd_native: bool,
+    /// Enable browser templates inside the optional Windows Sandboxie executor
+    #[arg(long, requires = "dddd_native", conflicts_with = "no_poc")]
+    dddd_headless: bool,
+    /// Enable signed code templates inside the optional Windows Sandboxie executor
+    #[arg(long, requires = "dddd_native", conflicts_with = "no_poc")]
+    dddd_code: bool,
+    #[arg(long, requires = "dddd_native", default_value = "tcp", value_parser = ["tcp", "syn"])]
+    scan_type: String,
+    #[arg(long, requires = "dddd_native", default_value = "none", value_parser = ["none", "icmp", "tcp"])]
+    host_discovery: String,
+    #[arg(long, requires = "dddd_native")]
+    no_poc: bool,
+    #[arg(long, requires = "dddd_native")]
+    no_brute: bool,
+    #[arg(long, requires = "dddd_native")]
+    no_host_bind: bool,
+    #[arg(long, requires = "dddd_native")]
+    subdomains: bool,
+    #[arg(long, requires = "dddd_native")]
+    no_paths: bool,
+    #[arg(long, requires = "dddd_native", default_value_t = 32)]
+    concurrency: u32,
+    /// JSON array of individually reviewed provider-page previews; no automatic pagination
+    #[arg(long, requires = "dddd_native")]
+    asset_search_plan: Option<PathBuf>,
+    /// Registered OOB service; every registration, poll and deregistration waits for review
+    #[arg(long, requires = "dddd_native")]
+    oob_service: Option<String>,
+}
+
+impl DdddArgs {
+    fn options(&self) -> Result<Option<DdddScanOptions>> {
+        if !self.dddd_native {
+            return Ok(None);
+        }
+        Ok(Some(DdddScanOptions::from_json(&serde_json::json!({
+            "scan_type":self.scan_type, "host_discovery":self.host_discovery,
+            "poc":!self.no_poc, "brute":!self.no_brute, "host_bind":!self.no_host_bind,
+            "subdomains":self.subdomains, "paths":!self.no_paths, "concurrency":self.concurrency,
+            "oob_service":self.oob_service,
+            "headless":self.dddd_headless, "code":self.dddd_code,
+        }))?))
+    }
 }
 
 #[derive(Args)]
@@ -177,6 +230,8 @@ enum Command {
         /// Accept invalid upstream certificates, as the scanners do by default
         #[arg(long)]
         insecure: bool,
+        #[command(flatten)]
+        dddd: DdddArgs,
     },
     /// Run the recording HTTPS proxy on 127.0.0.1
     Proxy {
@@ -500,6 +555,7 @@ enum ScanArg {
     Subfinder,
     Kscan,
     Fscan,
+    DdddNext,
 }
 
 impl From<ScanArg> for ScanTool {
@@ -514,6 +570,7 @@ impl From<ScanArg> for ScanTool {
             ScanArg::Subfinder => Self::Subfinder,
             ScanArg::Kscan => Self::Kscan,
             ScanArg::Fscan => Self::Fscan,
+            ScanArg::DdddNext => Self::DdddNext,
         }
     }
 }
@@ -580,6 +637,18 @@ where
     I: IntoIterator<Item = T>,
     T: Into<OsString> + Clone,
 {
+    let args = args.into_iter().map(Into::into).collect::<Vec<OsString>>();
+    #[cfg(windows)]
+    if args
+        .get(1)
+        .is_some_and(|value| value == "__isolation-supervisor")
+    {
+        if args.len() != 3 {
+            return Err("isolation supervisor requires exactly one ticket path".into());
+        }
+        tandem_isolation::supervise(std::path::Path::new(&args[2]))?;
+        return Ok(());
+    }
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(e) if !e.use_stderr() => {
@@ -649,11 +718,12 @@ where
             templates,
             ports,
             insecure,
+            dddd,
         } => {
             let tool = ScanTool::from(tool);
             let binary = match bin {
                 Some(path) => path,
-                None => find_on_path(tool.name()).ok_or_else(|| {
+                None => find_scanner(tool.name(), None).ok_or_else(|| {
                     format!("{} not found on PATH; pass --bin <path>", tool.name())
                 })?,
             };
@@ -665,7 +735,7 @@ where
                 templates,
                 ports,
             };
-            run_scan(&data, &sel, scan, insecure, out)
+            run_scan(&data, &sel, scan, insecure, &dddd, env.keys, out)
         }
         Command::Proxy {
             sel,
@@ -1225,6 +1295,23 @@ pub(crate) fn find_on_path(name: &str) -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// Prefer the configured scanner directory over PATH, including aliases.
+/// dddd-next ships as `dddd` in some distributions and `dddd-next` in others.
+pub(crate) fn find_scanner(name: &str, dir: Option<&Path>) -> Option<PathBuf> {
+    let names = if name == "dddd-next" {
+        &["dddd", "dddd-next"][..]
+    } else {
+        std::slice::from_ref(&name)
+    };
+    dir.and_then(|dir| {
+        names
+            .iter()
+            .map(|name| dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX)))
+            .find(|path| path.is_file())
+    })
+    .or_else(|| names.iter().find_map(|name| find_on_path(name)))
+}
+
 fn history(project: &Project, filter: &ExchangeFilter, out: &mut dyn Write) -> Result<()> {
     let offset = local_offset();
     for e in project.exchanges(filter)? {
@@ -1782,12 +1869,56 @@ fn run_scan(
     sel: &Sel,
     scan: ToolScan,
     insecure: bool,
+    dddd: &DdddArgs,
+    keys: &dyn KeyStore,
     out: &mut dyn Write,
 ) -> Result<()> {
-    let project = open(data, &sel.project)?;
+    let mut project = open(data, &sel.project)?;
     let recorder = open(data, &sel.project)?;
-    let imported =
-        runtime()?.block_on(scan_through_proxy(data, project, recorder, scan, insecure))?;
+    let options = dddd.options()?;
+    let plans = dddd
+        .asset_search_plan
+        .as_deref()
+        .map(outbound_http::read_search_plan)
+        .transpose()?
+        .unwrap_or_default();
+    let imported = runtime()?.block_on(async {
+        if let Some(options) = options {
+            let mut scan = scan;
+            let cancel = ScanCancellation::default();
+            let running = async {
+                outbound_http::run_search_plan(
+                    &mut project,
+                    &mut scan,
+                    plans,
+                    keys,
+                    options.operation(),
+                    &cancel,
+                )
+                .await?;
+                scan_runner::run(
+                    data,
+                    project,
+                    recorder,
+                    scan,
+                    scan_runner::RunOptions {
+                        insecure,
+                        native: options,
+                        cancellation: cancel.clone(),
+                        keys,
+                    },
+                )
+                .await
+            };
+            tokio::pin!(running);
+            tokio::select! {
+                result = &mut running => result,
+                _ = tokio::signal::ctrl_c() => { cancel.cancel(); running.await },
+            }
+        } else {
+            scan_through_proxy(data, project, recorder, scan, insecure).await
+        }
+    })?;
     report_tool_import(&imported, out)
 }
 

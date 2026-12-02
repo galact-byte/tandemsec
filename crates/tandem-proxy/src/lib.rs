@@ -3,9 +3,13 @@
 //! replay of recorded requests.
 
 mod ca;
+mod oob_gate;
+mod outbound_http;
+mod raw_probe;
 mod record;
 mod recorder;
 mod replay;
+mod scan_gate;
 mod upstream;
 
 use std::{
@@ -20,7 +24,12 @@ use tandem_project::{ExchangeSource, Operation, Project, ScopeSnapshot};
 use tokio::{net::TcpListener, sync::oneshot, task::JoinHandle};
 
 pub use ca::{LocalCa, android_cert_name};
+pub use oob_gate::{OobGateConfig, OobGateHandle, start_oob_gate};
+pub use outbound_http::{
+    HttpResponse, HttpSendOptions, send_http_outbound, send_http_outbound_with_credential,
+};
 pub use replay::{ReplayOptions, ReplayRequest, Replayed, replay};
+pub use scan_gate::{ScanGateConfig, ScanGateHandle, start_scan_gate};
 pub use upstream::UpstreamTls;
 
 /// Prefix of the error stored for (and the body returned to) blocked requests.
@@ -60,24 +69,30 @@ pub enum Client {
     /// A scanner started by tandemsec, named here: active-scan scope,
     /// recorded as tool traffic.
     Tool(String),
+    /// A POC/brute profile: require exploit scope for every proxied request.
+    ToolExploit(String),
 }
 
 impl Client {
     fn source(&self) -> ExchangeSource {
         match self {
             Self::Browser => ExchangeSource::Proxy,
-            Self::Tool(_) => ExchangeSource::Tool,
+            Self::Tool(_) | Self::ToolExploit(_) => ExchangeSource::Tool,
         }
     }
 
     fn operation(&self) -> Operation {
-        self.source().scope_operation()
+        if matches!(self, Self::ToolExploit(_)) {
+            Operation::Exploit
+        } else {
+            self.source().scope_operation()
+        }
     }
 
     fn origin_detail(&self) -> String {
         match self {
             Self::Browser => record::ORIGIN_DETAIL.to_owned(),
-            Self::Tool(name) => name.clone(),
+            Self::Tool(name) | Self::ToolExploit(name) => name.clone(),
         }
     }
 }
@@ -128,8 +143,10 @@ pub async fn start(config: ProxyConfig) -> Result<ProxyHandle, ProxyError> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     let project = config.project;
     let (source, origin_detail) = (config.client.source(), config.client.origin_detail());
-    let writer =
-        tokio::task::spawn_blocking(move || record::write_loop(rx, project, source, origin_detail));
+    let operation = config.client.operation();
+    let writer = tokio::task::spawn_blocking(move || {
+        record::write_loop(rx, project, source, origin_detail, operation)
+    });
 
     let (stop_tx, stop_rx) = oneshot::channel::<()>();
     let proxy = Proxy::builder()

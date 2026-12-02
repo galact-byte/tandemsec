@@ -65,6 +65,9 @@ impl Kind {
 pub(crate) struct ProjectHosts {
     pub names: HashSet<String>,
     pub domains: Vec<String>,
+    /// Exact IP/host literals requested for one human-approved HTTP operation.
+    /// This never exempts secret or personal-data spans.
+    pub unredacted_targets: HashSet<String>,
 }
 
 impl ProjectHosts {
@@ -225,6 +228,12 @@ fn find_spans(text: &str, mode: Mode, hosts: &ProjectHosts, secrets: &[String]) 
             kept.push(span);
         }
     }
+    kept.retain(|span| {
+        !matches!(span.kind, Kind::Ip | Kind::Host)
+            || !hosts
+                .unredacted_targets
+                .contains(&text[span.start..span.end].to_ascii_lowercase())
+    });
     kept
 }
 

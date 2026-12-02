@@ -723,6 +723,14 @@ str_enum! {
 }
 
 str_enum! {
+    OutboundPurpose: "outbound purpose" {
+        Model => "model",
+        AssetSearch => "asset_search",
+        Oob => "oob",
+    }
+}
+
+str_enum! {
     ServiceStatus: "service status" {
         Active => "active",
         Disabled => "disabled",

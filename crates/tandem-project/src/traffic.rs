@@ -11,7 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::model::{
-    BodyRef, Exchange, ExchangeFilter, ExchangeSource, NewBody, NewExchange, Recorded,
+    BodyRef, Exchange, ExchangeFilter, ExchangeSource, NewBody, NewExchange, Operation, Recorded,
 };
 use crate::project::{Project, new_id, now_ms};
 use crate::rules::ScopeSnapshot;
@@ -45,6 +45,21 @@ impl Project {
         Ok(recorded.remove(0))
     }
 
+    /// Records traffic under the operation selected by the trusted caller, rather
+    /// than inferring it from the source (a native scanner may require exploit).
+    pub fn record_exchange_for_operation(
+        &mut self,
+        new: NewExchange,
+        operation: Operation,
+    ) -> Result<Recorded> {
+        let mut recorded = self.record_exchanges_with_operation(
+            std::slice::from_ref(&new),
+            None,
+            Some(operation),
+        )?;
+        Ok(recorded.remove(0))
+    }
+
     /// [`Project::record_exchange`] for a batch in one transaction: either
     /// every row lands or none does. Blob files may outlive a failed batch;
     /// they are content-addressed and unreferenced, so they are harmless.
@@ -57,12 +72,27 @@ impl Project {
         list: &[NewExchange],
         batch: Option<Event>,
     ) -> Result<Vec<Recorded>> {
+        self.record_exchanges_with_operation(list, batch, None)
+    }
+
+    fn record_exchanges_with_operation(
+        &mut self,
+        list: &[NewExchange],
+        batch: Option<Event>,
+        operation: Option<Operation>,
+    ) -> Result<Vec<Recorded>> {
         self.ensure_active()?;
         // One rule snapshot for the batch: a large HAR should not reread the rules per entry.
         let scope = self.scope_snapshot()?;
         let staged = list
             .iter()
-            .map(|new| stage_exchange(&scope, new))
+            .map(|new| {
+                stage_exchange(
+                    &scope,
+                    new,
+                    operation.unwrap_or(new.source.scope_operation()),
+                )
+            })
             .collect::<Result<Vec<_>>>()?;
 
         let dir = self.blobs_dir();
@@ -211,14 +241,18 @@ fn replay_event(item: &Staged<'_>) -> Event {
     }
 }
 
-fn stage_exchange<'a>(scope: &ScopeSnapshot, new: &'a NewExchange) -> Result<Staged<'a>> {
+fn stage_exchange<'a>(
+    scope: &ScopeSnapshot,
+    new: &'a NewExchange,
+    operation: Operation,
+) -> Result<Staged<'a>> {
     if new.method.trim().is_empty() {
         return Err(invalid("method", &new.method, "empty"));
     }
     let in_scope = match Target::url(&new.url) {
         Ok(target) => Some(
             scope
-                .check(&target, new.source.scope_operation(), new.started_at)?
+                .check(&target, operation, new.started_at)?
                 .is_allowed(),
         ),
         Err(_) => None,

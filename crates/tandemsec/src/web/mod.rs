@@ -9,8 +9,10 @@
 
 mod copilot_ops;
 mod core_ops;
+mod outbound_http;
 mod proxy_repo;
 mod report_ops;
+mod scan_jobs;
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -42,7 +44,7 @@ use tandem_proxy::{ProxyError, ProxyHandle, ReplayOptions, ReplayRequest};
 use tokio::sync::oneshot;
 
 use crate::keys::{KeyStore, SystemKeyStore};
-use crate::{MAX_BODY_BYTES, find_on_path, operations, scan_through_proxy, upstream};
+use crate::{MAX_BODY_BYTES, find_scanner, operations, scan_through_proxy, upstream};
 
 const COOKIE: &str = "tandemsec";
 /// Request bodies are small JSON commands; nothing legitimate comes close.
@@ -165,6 +167,8 @@ impl WebServer {
             proxy: RefCell::new(None),
             active_runs: RefCell::new(HashMap::new()),
             next_run_gen: Cell::new(0),
+            scan_jobs: RefCell::new(HashMap::new()),
+            http_sends: RefCell::new(HashMap::new()),
         };
         let thread = std::thread::Builder::new()
             .name("tandemsec-web".to_owned())
@@ -274,9 +278,12 @@ struct Ctx {
     proxy: RefCell<Option<RunningProxy>>,
     active_runs: RefCell<HashMap<String, ActiveRun>>,
     next_run_gen: Cell<u64>,
+    scan_jobs: RefCell<HashMap<String, scan_jobs::ScanJob>>,
+    http_sends: RefCell<HashMap<(String, String), tandem_project::ScanCancellation>>,
 }
 
 fn sync_proxy_scope(ctx: &Ctx, pid: &str, project: &Project) {
+    scan_jobs::cancel_project(ctx, pid);
     let guard = ctx.proxy.borrow();
     if let Some(running) = guard.as_ref()
         && running.project_id == pid
@@ -303,6 +310,10 @@ fn serve(
         loop {
             let stream = tokio::select! {
                 _ = &mut stopped => {
+                    for cancellation in ctx.http_sends.borrow().values() {
+                        cancellation.cancel();
+                    }
+                    scan_jobs::shutdown(&ctx).await;
                     let running = ctx.proxy.borrow_mut().take();
                     if let Some(r) = running {
                         r.handle.shutdown().await;
@@ -528,6 +539,15 @@ async fn project_route(
             let body = read_json(req).await?;
             scan(ctx, pid, &body).await
         }
+        ["scans"] => {
+            let body = read_json(req).await?;
+            scan_jobs::start(ctx, pid, &body)
+        }
+        ["scans", id] => get_only(&method, || scan_jobs::status(ctx, pid, id)),
+        ["scans", id, "stop"] => {
+            read_json(req).await?;
+            scan_jobs::stop(ctx, pid, id)
+        }
         ["rules"] => {
             if method == Method::GET {
                 rules(&open()?)
@@ -601,6 +621,35 @@ async fn project_route(
         ["repos", rid, "outline"] => {
             let rid = (*rid).to_owned();
             get_only(&method, || proxy_repo::repo_outline(&open()?, &rid, query))
+        }
+        ["outbound", "http", "services"] => {
+            if method == Method::GET {
+                outbound_http::services(ctx, pid)
+            } else {
+                let body = read_json(req).await?;
+                outbound_http::add_service(ctx, pid, &body)
+            }
+        }
+        ["outbound", "http", "services", name, "key"] => {
+            let body = read_json(req).await?;
+            outbound_http::set_key(ctx, pid, name, &body)
+        }
+        ["outbound", "http", "pending"] => get_only(&method, || outbound_http::pending(ctx, pid)),
+        ["outbound", "http", "pending", id, "decide"] => {
+            let body = read_json(req).await?;
+            outbound_http::decide(ctx, pid, id, &body)
+        }
+        ["outbound", "http", "preview"] => {
+            let body = read_json(req).await?;
+            outbound_http::preview(ctx, pid, &body)
+        }
+        ["outbound", "http", "send"] => {
+            let body = read_json(req).await?;
+            outbound_http::send(ctx, pid, &body).await
+        }
+        ["outbound", "http", id, "stop"] => {
+            let _ = read_json(req).await?;
+            outbound_http::stop(ctx, pid, id)
         }
         ["outbound"] => get_only(&method, || copilot_ops::outbound_overview(ctx, pid)),
         ["outbound", "level"] => {
@@ -1171,24 +1220,81 @@ fn import(project: &mut Project, body: &Value) -> Reply {
 }
 
 fn tool_import_reply(imported: &ToolImport) -> Response<Full<Bytes>> {
+    json_response(&tool_import_summary(imported))
+}
+
+fn tool_import_summary(imported: &ToolImport) -> Value {
     let attached = imported
         .observations
         .iter()
         .filter(|o| o.finding_id.is_some())
         .count();
-    json_response(&json!({
+    json!({
         "observations": imported.observations.len(),
         "attached": attached,
         "assets_created": imported.assets_created,
         "skipped": imported.skipped,
-    }))
+    })
 }
 
-/// `{"tool": "nuclei" | "httpx" | "nmap" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan" | "fscan", "targets": [...], "templates"?:
+/// `{"tool": "nuclei" | "httpx" | "nmap" | "afrog" | "naabu" | "masscan" | "subfinder" | "kscan" | "fscan" | "dddd-next", "targets": [...], "templates"?:
 /// [...], "ports"?: "...", "insecure"?: bool}`, run as `tandemsec scan` does:
 /// the scope is checked before the tool starts and HTTP scanners go through a
 /// proxy that blocks anything else.
 async fn scan(ctx: &Ctx, pid: &str, body: &Value) -> Reply {
+    let request = prepare_scan(ctx, pid, body)?;
+    let imported = request
+        .run(&ctx.data, tandem_project::ScanCancellation::default())
+        .await
+        .map_err(scan_fail)?;
+    Ok(tool_import_reply(&imported))
+}
+
+struct PreparedScan {
+    project: Project,
+    recorder: Project,
+    scan: ToolScan,
+    insecure: bool,
+    options: Option<tandem_project::DdddScanOptions>,
+    searches: Vec<crate::outbound_http::SearchApproval>,
+    keys: Arc<dyn KeyStore + Send + Sync>,
+}
+impl PreparedScan {
+    async fn run(
+        mut self,
+        data: &std::path::Path,
+        cancellation: tandem_project::ScanCancellation,
+    ) -> crate::Result<ToolImport> {
+        if let Some(options) = self.options {
+            crate::outbound_http::run_search_plan(
+                &mut self.project,
+                &mut self.scan,
+                self.searches,
+                self.keys.as_ref(),
+                options.operation(),
+                &cancellation,
+            )
+            .await?;
+            crate::scan_runner::run(
+                data,
+                self.project,
+                self.recorder,
+                self.scan,
+                crate::scan_runner::RunOptions {
+                    insecure: self.insecure,
+                    native: options,
+                    cancellation,
+                    keys: self.keys.as_ref(),
+                },
+            )
+            .await
+        } else {
+            scan_through_proxy(data, self.project, self.recorder, self.scan, self.insecure).await
+        }
+    }
+}
+
+fn prepare_scan(ctx: &Ctx, pid: &str, body: &Value) -> Result<PreparedScan, Fail> {
     let tool = match text(body, "tool")? {
         "nuclei" => ScanTool::Nuclei,
         "httpx" => ScanTool::Httpx,
@@ -1199,6 +1305,7 @@ async fn scan(ctx: &Ctx, pid: &str, body: &Value) -> Reply {
         "subfinder" => ScanTool::Subfinder,
         "kscan" => ScanTool::Kscan,
         "fscan" => ScanTool::Fscan,
+        "dddd-next" => ScanTool::DdddNext,
         other => {
             return Err(Fail::new(
                 StatusCode::BAD_REQUEST,
@@ -1231,12 +1338,37 @@ async fn scan(ctx: &Ctx, pid: &str, body: &Value) -> Reply {
         templates,
         ports,
     };
-    let project = open_project(ctx, pid)?;
-    let recorder = open_project(ctx, pid)?;
-    let imported = scan_through_proxy(&ctx.data, project, recorder, scan, insecure)
-        .await
-        .map_err(scan_fail)?;
-    Ok(tool_import_reply(&imported))
+    let options = body
+        .get("dddd")
+        .map(tandem_project::DdddScanOptions::from_json)
+        .transpose()?;
+    if options.is_some() && tool != ScanTool::DdddNext {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "native options require dddd-next",
+        ));
+    }
+    let searches = body
+        .get("asset_search")
+        .map(crate::outbound_http::search_plan)
+        .transpose()
+        .map_err(|e| Fail::new(StatusCode::BAD_REQUEST, e.to_string()))?
+        .unwrap_or_default();
+    if body.get("asset_search").is_some() && options.is_none() {
+        return Err(Fail::new(
+            StatusCode::BAD_REQUEST,
+            "asset_search requires native dddd-next",
+        ));
+    }
+    Ok(PreparedScan {
+        project: open_project(ctx, pid)?,
+        recorder: open_project(ctx, pid)?,
+        scan,
+        insecure,
+        options,
+        searches,
+        keys: Arc::clone(&ctx.keys),
+    })
 }
 
 fn scan_fail(e: crate::Error) -> Fail {
@@ -1251,20 +1383,14 @@ fn scan_fail(e: crate::Error) -> Fail {
 
 /// The page never names an executable: `--scanner-dir` first, then `PATH`.
 fn scanner(ctx: &Ctx, name: &str) -> std::result::Result<PathBuf, Fail> {
-    let file = format!("{name}{}", std::env::consts::EXE_SUFFIX);
-    ctx.scanner_dir
-        .as_deref()
-        .map(|dir| dir.join(&file))
-        .filter(|path| path.is_file())
-        .or_else(|| find_on_path(name))
-        .ok_or_else(|| {
-            Fail::new(
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "{name} not found; put it on PATH or start `tandemsec web --scanner-dir <dir>`"
-                ),
-            )
-        })
+    find_scanner(name, ctx.scanner_dir.as_deref()).ok_or_else(|| {
+        Fail::new(
+            StatusCode::BAD_REQUEST,
+            format!(
+                "{name} not found; put it on PATH or start `tandemsec web --scanner-dir <dir>`"
+            ),
+        )
+    })
 }
 
 fn proxy_fail(e: ProxyError) -> Fail {

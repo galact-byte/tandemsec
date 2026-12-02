@@ -17,7 +17,7 @@ use crate::audit::{self, Event};
 use crate::error::{Error, Result, invalid};
 use crate::model::{
     Actor, AssetKind, AutonomyLevel, DecidedBy, MessageRole, ModelProtocol, OutboundDecision,
-    OutboundLevel, ServiceLocality, ServiceStatus, TargetKind,
+    OutboundLevel, OutboundPurpose, ServiceLocality, ServiceStatus, TargetKind,
 };
 use crate::project::{Project, new_id, now_ms, record_change};
 use crate::redact::{self, Mode, ProjectHosts};
@@ -167,6 +167,7 @@ pub struct OutboundRecord {
     pub id: String,
     pub service: String,
     pub model: String,
+    pub purpose: OutboundPurpose,
     pub locality: ServiceLocality,
     /// Blob holding the redacted request as JSON.
     pub content_sha256: String,
@@ -176,6 +177,24 @@ pub struct OutboundRecord {
     pub bytes_sent: u64,
     pub reason: Option<String>,
     pub created_at: i64,
+}
+
+pub(crate) struct DecisionRecord<'a> {
+    pub service: &'a str,
+    pub locality: ServiceLocality,
+    pub model: &'a str,
+    pub purpose: OutboundPurpose,
+    pub verdict: &'a Verdict,
+    pub content: &'a str,
+    pub bytes: u64,
+    pub redactions: u64,
+    pub redaction_version: Option<i64>,
+}
+
+pub(crate) struct DecisionOutcome {
+    pub record_id: String,
+    pub sent: bool,
+    pub reason: Option<String>,
 }
 
 const SERVICE_COLUMNS: &str =
@@ -237,7 +256,7 @@ impl Project {
 
     pub fn outbound_services(&self) -> Result<Vec<OutboundService>> {
         let mut stmt = self.conn.prepare(&format!(
-            "SELECT {SERVICE_COLUMNS} FROM outbound_service ORDER BY rowid"
+            "SELECT {SERVICE_COLUMNS} FROM outbound_service WHERE transport = 'model' ORDER BY rowid"
         ))?;
         let rows = stmt.query_map([], service_row)?;
         rows.map(|raw| raw?.into_service()).collect()
@@ -425,8 +444,42 @@ impl Project {
         {
             return Err(Error::PreviewStale);
         }
+        let content = record_content(&preview.model, &preview.messages);
+        let outcome = self.record_outbound_decision(
+            DecisionRecord {
+                service: &preview.service,
+                locality: preview.locality,
+                model: &preview.model,
+                purpose: OutboundPurpose::Model,
+                verdict: &preview.verdict,
+                content: &content,
+                bytes: preview.bytes,
+                redactions: preview.redactions,
+                redaction_version: preview.redaction_version,
+            },
+            approval,
+        )?;
+        match (outcome.sent, preview.endpoint) {
+            (true, Some(endpoint)) => Ok(Release::Sent(Sendable {
+                record_id: outcome.record_id,
+                endpoint,
+                model: preview.model,
+                messages: preview.messages,
+            })),
+            _ => Ok(Release::Denied {
+                record_id: outcome.record_id,
+                reason: outcome.reason.unwrap_or_default(),
+            }),
+        }
+    }
+
+    pub(crate) fn record_outbound_decision(
+        &mut self,
+        record: DecisionRecord<'_>,
+        approval: Approval,
+    ) -> Result<DecisionOutcome> {
         let human = |r: &str| Some(r.trim()).filter(|r| !r.is_empty()).map(str::to_owned);
-        let (decision, decided_by, reason) = match (&preview.verdict, approval) {
+        let (decision, decided_by, reason) = match (record.verdict, approval) {
             (Verdict::Deny(r), _) => (OutboundDecision::Denied, DecidedBy::Policy, Some(r.clone())),
             (Verdict::NeedsApproval, Approval::Policy) => return Err(Error::ApprovalRequired),
             (_, Approval::Approve(r)) => {
@@ -442,9 +495,8 @@ impl Project {
             decision,
             OutboundDecision::Allowed | OutboundDecision::Approved
         );
-        let bytes_sent = if sent { preview.bytes } else { 0 };
-
-        let content = record_content(&preview.model, &preview.messages);
+        let bytes_sent = if sent { record.bytes } else { 0 };
+        let content = record.content;
         let sha = sha256_hex(content.as_bytes());
         write_blob(&self.blobs_dir(), &sha, content.as_bytes())?;
 
@@ -459,20 +511,21 @@ impl Project {
         tx.execute(
             "INSERT INTO outbound_record
                (id, provider, model, content_sha256, redaction_version, decision, decided_by,
-                bytes_sent, locality, reason, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                bytes_sent, locality, reason, created_at, purpose)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             rusqlite::params![
                 &record_id,
-                &preview.service,
-                &preview.model,
+                record.service,
+                record.model,
                 &sha,
-                preview.redaction_version,
+                record.redaction_version,
                 decision.as_str(),
                 decided_by.as_str(),
                 i64::try_from(bytes_sent).unwrap_or(i64::MAX),
-                preview.locality.as_str(),
+                record.locality.as_str(),
                 &reason,
                 now,
+                record.purpose.as_str(),
             ],
         )?;
         // Metadata only: the content lives in the blob, the mapping in the database.
@@ -483,13 +536,14 @@ impl Project {
                 actor: (decided_by == DecidedBy::Human).then_some(Actor::Human),
                 data: json!({
                     "record": record_id,
-                    "service": preview.service,
-                    "locality": preview.locality.as_str(),
-                    "model": preview.model,
+                    "service": record.service,
+                    "locality": record.locality.as_str(),
+                    "model": record.model,
+                    "purpose": record.purpose.as_str(),
                     "decision": decision.as_str(),
                     "decided_by": decided_by.as_str(),
                     "bytes_sent": bytes_sent,
-                    "redactions": preview.redactions,
+                    "redactions": record.redactions,
                     "content_sha256": sha,
                 }),
             },
@@ -497,24 +551,17 @@ impl Project {
         )?;
         tx.commit()?;
 
-        match (sent, preview.endpoint) {
-            (true, Some(endpoint)) => Ok(Release::Sent(Sendable {
-                record_id,
-                endpoint,
-                model: preview.model,
-                messages: preview.messages,
-            })),
-            _ => Ok(Release::Denied {
-                record_id,
-                reason: reason.unwrap_or_default(),
-            }),
-        }
+        Ok(DecisionOutcome {
+            record_id,
+            sent,
+            reason,
+        })
     }
 
     pub fn outbound_records(&self) -> Result<Vec<OutboundRecord>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, provider, model, locality, content_sha256, redaction_version, decision,
-                    decided_by, bytes_sent, reason, created_at
+                    decided_by, bytes_sent, reason, created_at, purpose
              FROM outbound_record ORDER BY rowid",
         )?;
         let rows = stmt.query_map([], |row| {
@@ -530,6 +577,7 @@ impl Project {
                 row.get::<_, i64>(8)?,
                 row.get::<_, Option<String>>(9)?,
                 row.get::<_, i64>(10)?,
+                row.get::<_, String>(11)?,
             ))
         })?;
         let mut records = Vec::new();
@@ -539,6 +587,7 @@ impl Project {
                 id: raw.0,
                 service: raw.1,
                 model: raw.2,
+                purpose: raw.11.parse()?,
                 locality: raw.3.parse()?,
                 content_sha256: raw.4,
                 redaction_version: raw.5,
@@ -584,6 +633,14 @@ impl Project {
         let Some(service) = service.filter(|s| s.status == ServiceStatus::Active) else {
             return deny("service is not allowed in this project");
         };
+        let transport: String = self.conn.query_row(
+            "SELECT transport FROM outbound_service WHERE id = ?1",
+            [&service.id],
+            |row| row.get(0),
+        )?;
+        if transport != "model" {
+            return deny("HTTP services cannot be used for model requests");
+        }
         let external = service.locality == ServiceLocality::External;
         if external && level == OutboundLevel::Strict {
             return deny("outbound level is strict; only local services may be used");
@@ -682,7 +739,7 @@ impl Project {
 /// Local services must be loopback, so their content stays on the machine;
 /// external ones must use TLS. Credentials in the URL are refused because the
 /// endpoint is shown and audited.
-fn parse_endpoint(input: &str, locality: ServiceLocality) -> Result<String> {
+pub(crate) fn parse_endpoint(input: &str, locality: ServiceLocality) -> Result<String> {
     const FIELD: &str = "endpoint";
     let url = Url::parse(input.trim()).map_err(|_| invalid(FIELD, input, "not a URL"))?;
     if !url.username().is_empty() || url.password().is_some() {

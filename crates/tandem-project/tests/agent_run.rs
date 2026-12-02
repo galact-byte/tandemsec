@@ -357,7 +357,7 @@ fn an_older_project_gains_run_columns_on_open() {
             |r| r.get(0),
         )
         .unwrap();
-    assert_eq!(version, "6");
+    assert_eq!(version, "8");
     conn.execute("INSERT INTO task (id, title, kind, status, origin, created_at, updated_at, stop_reason, deadline_at) VALUES ('x', 't', 'agent', 'paused', 'ai', 1, 1, 'why', 2)", [])
         .unwrap();
 }

@@ -77,10 +77,71 @@ tandemsec scan -p demo masscan 192.0.2.10 --ports 80,443 --bin D:/CTF/masscan.ex
 tandemsec scan -p demo subfinder example.com --bin D:/CTF/subfinder.exe
 tandemsec scan -p demo kscan 192.0.2.10 --bin D:/CTF/kscan.exe
 tandemsec scan -p demo fscan 192.0.2.10 --bin D:/CTF/fscan.exe
+tandemsec scan -p demo dddd-next https://app.example.com/ --bin D:/tools/dddd.exe
 tandemsec scan -p demo nmap 192.0.2.10 --ports 80,443,8000-8100
 ```
 
 每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板；afrog、kscan 用各自已安装的能力，结果写到临时文件再读回。naabu、masscan、nmap 是端口扫描，只接受 IP、不走代理（masscan 必须填 `--ports`）；subfinder 做被动子域收集，接受域名、按 `passive` 授权、只查第三方数据源不碰目标。fscan 做综合端口与服务扫描，接受网址或 IP、不走代理，默认关闭暴力破解与 POC（这两类 HTTP 探测会绕过代理）。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
+
+dddd-next 默认仍使用受限模式：仅接受 HTTP / HTTPS URL，运行指纹识别与路径探测，不开放 POC、弱口令、子域扩展、端口或模板覆盖。需要支持 `-no-fallback-scheme` 的构建；原 0.1.53 成品不能直接用于此入口。默认查找 PATH 上的 `dddd` 或 `dddd-next`，也可用 `--bin` 指定；Web 后端从 `--scanner-dir` 或 PATH 查找。结果从独立临时目录读取并自动导入，结束后清理目录；已有完整报告也可由 `import … dddd-next` 导入。
+
+开发构建可显式启用受控原生模式，需要配套的 dddd-next 受控拨号补丁，不能使用普通旧成品替代：
+
+```sh
+# 保留 POC，关闭弱口令；目标必须另有 exploit 授权
+tandemsec scan -p demo dddd-next https://app.example.com/ --bin D:/tools/dddd.exe --dddd-native --no-brute --template ./my-templates
+# 仅端口与服务识别，按 active_scan 授权
+tandemsec scan -p demo dddd-next 192.0.2.10 --bin D:/tools/dddd.exe --dddd-native --ports 21,80,443 --no-poc --no-brute
+```
+
+原生模式的 `--no-poc` 与 `--no-brute` 是独立开关；不关闭时默认启用 POC 与弱口令，启动前要求 `exploit` 授权。支持 `--scan-type tcp|syn`、`--host-discovery none|icmp|tcp`、`--concurrency 1..64`、`--no-host-bind`、`--subdomains`、`--no-paths`。HTTP 请求按 URL 校验，原始连接逐个按主机/IP 校验；URL 路径授权不等于整主机授权。派生主机仍须在授权范围内，扫描器结果不会自动扩大允许规则。SYN 的原始发包不可用时明确失败，不降级为 TCP connect，也不会显示为“扫描成功、零结果”：CLI 以非零状态退出，同步 Web 扫描返回 502，后台任务状态为 `failed`。本机 Windows 尚未验证真实 SYN 成功发包。
+
+Web 后端接受 `dddd` 结构化选项；异步启动、查状态和停止分别使用 `POST …/scans`、`GET …/scans/{id}`、`POST …/scans/{id}/stop`。当前页面尚未提供这些完整控件，由前端单独接入。第三方检索已有逐页审批与扫描任务接线；配套补丁的 Nuclei 已接入 Interactsh 运行期逐请求审批，须显式选择 OOB 服务，省略时仍关闭 OOB。headless 和 code 的隔离执行仍处于开发验收，不能将原生模式称为全功能扫描。
+
+开发构建新增默认关闭的 `--dddd-headless`、`--dddd-code`（Web 的 `dddd.headless`、`dddd.code`），必须同时启用原生模式、保留 POC 并取得目标的 `exploit` 授权。当前适配器仅面向 Windows amd64，要求已安装的 Sandboxie-Plus、headless 所需的本地浏览器及配套扫描器；code 模板仍服从 Nuclei 的签名校验。启动会请求 UAC，由独立监督进程临时配置任务沙箱及全局 WFP，可能影响其他正在运行的沙箱；请勿在不能接受该影响时启动。扫描器不以管理员权限运行，DevTools 使用继承管道，不额外开放调试端口。UAC 取消、隔离不可用或清理失败会报错，不回退非隔离运行。最终开发构建已在本地通过真实 headless/签名 code 模板命中与导入、越界接收端检查，以及 Web 停止扫描、正常关闭和强制结束宿主三条清理与配置恢复验收。验证范围仅为 Windows 本地环境，不等于跨平台支持或正式发布；该模式仍默认关闭，不建议作为日常使用入口。架构与故障恢复边界见 [ADR 0020](adr/0020-windows-template-isolation.md)。
+
+### 开发构建：第三方检索与 OOB
+
+以下是 CLI/API 接口，不代表当前页面已提供对应操作。配套扫描器在受控模式下不自动检查版本或更新模板，模板需由维护者事先准备。第三方服务须自行配置和授权；远端端点要求 HTTPS。本地端点只能使用回环地址，不能把远端服务声明为本地以绕过保护。
+
+```sh
+tandemsec outbound http service add -p demo fofa https://fofa.info/ --locality external --purpose asset_search
+tandemsec outbound service set-key -p demo fofa
+```
+
+`set-key` 从标准输入读取密钥并保存到系统凭据存储，不要把密钥写进查询或命令行参数。检索支持 `hunter`、`fofa`、`quake`；服务端点填写 API 的根目录 URL（适配器自行拼接接口路径，FOFA 示例不要再加 `/api/v1/`）。先预览一页，检查真实查询、端点、脱敏结果与单次原文放行，再使用返回的 `id` 批准同一页：
+
+```sh
+tandemsec outbound http search -p demo --service fofa --provider fofa --query 'domain="example.com"' --raw-target example.com --page 1 --page-size 10
+tandemsec outbound http search -p demo --service fofa --provider fofa --query 'domain="example.com"' --raw-target example.com --page 1 --page-size 10 --preview <id> --approve "已核对本页查询"
+```
+
+预览五分钟内有效且只能使用一次；每页需独立预览和批准，不跟随重定向、不自动重试或翻页。严格级别仍禁止远端外发，单次原文放行不覆盖秘密或邮箱保护。人工查询不要求开启 AI。
+
+需要先检索再扫描时，CLI 用 `--asset-search-plan <文件>`，Web 扫描请求用 `asset_search` 数组，每项为 `{"preview":"…","approve":"…","request":{"service":"fofa","provider":"fofa","query":"…","page":1,"page_size":10,"raw_targets":["example.com"]}}`，最多十页。不要先用 `http search --preview` 消费同一个编号；扫描任务会消费审批、导入检索资产并重新检查目标授权，不能因为搜到了就自动扫描范围外主机。
+
+通用结构化请求可用 `outbound http preview -p demo request.json` 预览，再用 `outbound http send -p demo --preview <id> --approve "审批理由" request.json` 发送，或用 `reject --preview <id> --reason "拒绝理由" request.json` 留下拒绝记录而不发送。Interactsh 请求文件使用 `protocol: "interactsh"`，并提供服务名、`operation`（register/poll/deregister）、`correlation_id`、SDK 生成的 `secret`；注册另需 SDK 编码的 `public_key`。会话密钥只在批准发送时注入，不出现在预览和审计正文中；需要服务认证时设置 `authenticated: true`，服务 API Key 仍由系统凭据存储提供。不要提交含会话密钥的请求文件，用完自行安全清理。
+
+Web 端点位于 `/api/projects/{id}/outbound/http`：`GET/POST /services`、`POST /services/{name}/key`、`POST /preview`、`POST /send`、`POST /{preview}/stop`。预览正文为 `{"request":{…}}`，发送正文另含 `id` 与 `approve` 或 `reject`。注册、轮询、注销各自批准；停止不代表可以复用已经消费的编号。
+
+扫描器 OOB 使用同一网关，不需要手工导出 SDK 密钥。先登记 `purpose: oob` 的 Interactsh 服务，再在原生扫描中选择它；服务需要认证时，按上文保存 API Key。示例保持 POC 开启、关闭弱口令，因此仍需 `exploit` 授权：
+
+```sh
+tandemsec outbound http service add -p demo oob https://oob.example.com/ --locality external --purpose oob
+tandemsec scan -p demo dddd-next https://app.example.com/ --bin D:/tools/dddd.exe --dddd-native --no-brute --oob-service oob
+```
+
+扫描等待期间，在另一个终端查看脱敏预览，并对每个新编号独立决定；以下两条 `decide` 是二选一，不要对同一编号重复执行：
+
+```sh
+tandemsec outbound http pending -p demo
+tandemsec outbound http decide -p demo <id> --approve "已核对本次注册或轮询"
+tandemsec outbound http decide -p demo <id> --reject "不允许本次请求"
+```
+
+Web 扫描请求在 `dddd` 对象中传入 `"oob_service":"oob"`；用 `GET /api/projects/{id}/outbound/http/pending` 获取待决定列表，向 `POST …/outbound/http/pending/{id}/decide` 提交 `{"approve":"理由"}` 或 `{"reject":"理由"}`。列表含 `id`、`run`、`expires_at`、`content_sha256`、`request`、`raw_targets`、`query` 与 `decision`；`request` 是脱敏后实际预览，凭据只显示类型说明。决定成功只表示已记录，等待中的工作进程仍会重新校验策略、限额和有效期后发送，不代表服务已收到请求。
+
+注册、每次轮询和注销均生成新编号，不能沿用上次批准。过期、已决定或停止后失效的编号不能批准；停止扫描使用扫描任务的 `/stop`，通用 HTTP 的 `/{preview}/stop` 仅用于中止对应正在发送的请求。已发出的请求无法撤回；拒绝注销时不会再联系服务端注销，远端会话可能保留至服务自身过期。当前仅以本地替身服务和真实配套二进制验证，未对公网 Interactsh 或商业检索 API 联测。协议与边界见 [ADR 0019](adr/0019-third-party-outbound.md)。
 
 **4. 白盒：导入代码并扫描**
 
