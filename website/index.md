@@ -11,7 +11,7 @@ hero:
   actions:
     - theme: brand
       text: 下载 Windows 版
-      link: https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-windows-x64.zip
+      link: https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-windows-x64.zip
     - theme: alt
       text: 10 分钟上手
       link: /guide/first-report
@@ -70,6 +70,6 @@ features:
   </figure>
 </div>
 
-<p class="ts-shot-note">说明：以上工作台截图采自 v0.1.1 本机演示靶场，当前正式版为 v0.2.0，界面已补充项目管理、代理启停与白盒操作入口。Windows 版已经过实机验证；macOS 与 Linux 版目前仅有 CI 构建与自动化测试结果。</p>
+<p class="ts-shot-note">说明：以上工作台截图采自 v0.1.1 本机演示靶场，当前正式版为 v0.2.1，界面已补充项目管理、代理启停与白盒操作入口。Windows 版已经过实机验证；macOS 与 Linux 版目前仅有 CI 构建与自动化测试结果。</p>
 
 </div>

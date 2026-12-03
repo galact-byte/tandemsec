@@ -18,12 +18,12 @@ export default defineConfig({
       { text: '10 分钟上手', link: '/guide/first-report' },
       { text: '命令行速查', link: '/reference/cli', activeMatch: '/reference/' },
       {
-        text: '下载 v0.2.0',
+        text: '下载 v0.2.1',
         items: [
           { text: '安装说明与运行条件', link: '/guide/install' },
-          { text: 'Windows x86-64 (ZIP)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-windows-x64.zip' },
-          { text: 'macOS Apple Silicon (tar.gz)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-macos-arm64.tar.gz' },
-          { text: 'Linux x86-64 (tar.gz)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-linux-x64.tar.gz' },
+          { text: 'Windows x86-64 (ZIP)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-windows-x64.zip' },
+          { text: 'macOS Apple Silicon (tar.gz)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-macos-arm64.tar.gz' },
+          { text: 'Linux x86-64 (tar.gz)', link: 'https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-linux-x64.tar.gz' },
           { text: 'GitHub 所有发布版本', link: 'https://github.com/galact-byte/tandemsec/releases' },
         ],
       },

@@ -1,16 +1,16 @@
 # 下载与启动
 
-当前正式版本为 **v0.2.0**。命令行程序不依赖 Python、Node.js 或 Java，解压即可运行。
+当前正式版本为 **v0.2.1**。命令行程序不依赖 Python、Node.js 或 Java，解压即可运行。
 
 ## 1. 选择并下载压缩包
 
 | 平台 | 下载链接 | 实机验证状态 | 桌面窗口运行条件 |
 |---|---|---|---|
-| Windows x86-64 | [tandemsec-v0.2.0-windows-x64.zip](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-windows-x64.zip) | 已实机验证 | 需要 Microsoft Edge WebView2 Runtime（Windows 11 及新版 Windows 10 通常已自带） |
-| macOS Apple Silicon | [tandemsec-v0.2.0-macos-arm64.tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-macos-arm64.tar.gz) | 仅 CI 构建与自动测试，未实机验证 | 程序未签名，首次打开可能需要在系统设置中手动放行 |
-| Linux x86-64 | [tandemsec-v0.2.0-linux-x64.tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-linux-x64.tar.gz) | 仅 CI 构建与自动测试，未实机验证 | 需要系统已安装 WebKitGTK 4.1（`libwebkit2gtk-4.1`） |
+| Windows x86-64 | [tandemsec-v0.2.1-windows-x64.zip](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-windows-x64.zip) | 已实机验证 | 需要 Microsoft Edge WebView2 Runtime（Windows 11 及新版 Windows 10 通常已自带） |
+| macOS Apple Silicon | [tandemsec-v0.2.1-macos-arm64.tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-macos-arm64.tar.gz) | 仅 CI 构建与自动测试，未实机验证 | 程序未签名，首次打开可能需要在系统设置中手动放行 |
+| Linux x86-64 | [tandemsec-v0.2.1-linux-x64.tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-linux-x64.tar.gz) | 仅 CI 构建与自动测试，未实机验证 | 需要系统已安装 WebKitGTK 4.1（`libwebkit2gtk-4.1`） |
 
-也可以在 [GitHub Releases](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.0) 查看版本更新说明与全部发布包。
+也可以在 [GitHub Releases](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.1) 查看版本更新说明与全部发布包。
 
 ## 2. 完整解压
 

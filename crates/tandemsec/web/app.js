@@ -1306,8 +1306,11 @@ async function scanDialog(pid = state.pid) {
     el("option", { value: "masscan", text: "masscan（端口扫描）" }),
     el("option", { value: "subfinder", text: "subfinder（子域收集）" }),
     el("option", { value: "kscan", text: "kscan（端口指纹）" }),
-    el("option", { value: "fscan", text: "fscan（综合扫描）" }));
-  const targets = el("textarea", { rows: 4, placeholder: "每行一个；nuclei、httpx、afrog 填 http(s) 网址，nmap、naabu、masscan 填 IP，subfinder 填域名，kscan、fscan 填网址或 IP", spellcheck: "false" });
+    el("option", { value: "fscan", text: "fscan（综合扫描）" }),
+    el("option", { value: "dddd-next", text: "dddd-next（HTTP 指纹与路径探测）" }));
+  const targetHint = "每行一个；nuclei、httpx、afrog 填 http(s) 网址，nmap、naabu、masscan 填 IP，subfinder 填域名，kscan、fscan 填网址或 IP";
+  const targets = el("textarea", { rows: 4, placeholder: targetHint, spellcheck: "false", "aria-describedby": "scan-mode-help" });
+  const modeHelp = el("p", { id: "scan-mode-help", class: "muted", role: "status", hidden: true });
   const templates = el("textarea", { rows: 2, placeholder: "本机模板文件或目录，每行一个；留空用 nuclei 默认模板", spellcheck: "false" });
   const ports = el("input", { type: "text", placeholder: "例如 80,443,8000-8100；nmap、naabu 留空用默认端口，masscan 必填" });
   const insecure = el("input", { type: "checkbox" });
@@ -1316,19 +1319,34 @@ async function scanDialog(pid = state.pid) {
   const sync = () => {
     templatesField.hidden = tool.value !== "nuclei";
     portsField.hidden = !PORT_TOOLS.has(tool.value);
+    const dddd = tool.value === "dddd-next";
+    targets.setAttribute("placeholder", dddd ? "每行一个完整 HTTP / HTTPS 网址，例如 https://app.example.com/" : targetHint);
+    modeHelp.hidden = !dddd;
+    modeHelp.textContent = dddd
+      ? "仅 HTTP 指纹与路径探测；不运行 POC、爆破或子域扩展。需预先配置支持 -no-fallback-scheme 的 dddd-next 构建；不会自动下载。"
+      : "";
   };
   tool.addEventListener("change", sync);
   sync();
   const result = await formDialog({
     title: "运行扫描",
-    text: "开始前逐个检查目标是否在授权范围内；nuclei 与 httpx 的请求经拦截代理发出，范围外的请求会被拦下。",
-    fields: [field("工具", tool), field("目标", targets), templatesField, portsField,
+    text: "开始前逐个检查目标是否在授权范围内；nuclei、httpx、afrog 与 dddd-next 的 HTTP 请求经拦截代理发出，范围外的请求会被拦下。",
+    fields: [field("工具", tool), field("目标", targets), modeHelp, templatesField, portsField,
       el("label", { class: "field check" }, insecure, el("span", { text: "接受无效的上游证书" }))],
     okText: "开始扫描",
     wide: true,
     onSubmit: async () => {
       const list = lines(targets.value);
       if (!list.length) throw new Error("请至少填写一个目标。");
+      if (tool.value === "dddd-next") {
+        for (const target of list) {
+          let url;
+          try { url = new URL(target); } catch (_) { /* reported below */ }
+          if (!/^https?:\/\//i.test(target) || !url || !url.hostname || !["http:", "https:"].includes(url.protocol)) {
+            throw new Error(`dddd-next 目标必须是完整的 HTTP / HTTPS 网址（例如 https://app.example.com/）：${target}`);
+          }
+        }
+      }
       if (tool.value === "masscan" && !ports.value.trim()) {
         throw new Error("masscan 扫描必须填写端口范围（例如 80,443 或 1-65535）。");
       }
@@ -1336,9 +1354,14 @@ async function scanDialog(pid = state.pid) {
       if (tool.value === "nuclei" && lines(templates.value).length) body.templates = lines(templates.value);
       if (PORT_TOOLS.has(tool.value) && ports.value.trim()) body.ports = ports.value.trim();
       show(`正在用 ${tool.value} 扫描 ${list.length} 个目标，完成前请不要关闭页面…`);
-      const r = await api(projectPath("scan", pid), body);
-      if (state.pid === pid) show(`扫描完成：${toolImportText(r)}`);
-      return true;
+      try {
+        const r = await api(projectPath("scan", pid), body);
+        if (state.pid === pid) show(`扫描完成：${toolImportText(r)}`);
+        return true;
+      } catch (e) {
+        if (state.pid === pid) show(`扫描失败：${e.message}`, true);
+        throw e;
+      }
     },
   });
   return Boolean(result);

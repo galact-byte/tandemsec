@@ -11,7 +11,7 @@ AI 可以协助分析和提出请求，授权判定与外发控制始终由本�
 
 [![CI](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml/badge.svg)](https://github.com/galact-byte/tandemsec/actions/workflows/ci.yml) [![Release](https://img.shields.io/github/v/release/galact-byte/tandemsec?label=release)](https://github.com/galact-byte/tandemsec/releases) [![License](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE) ![平台](https://img.shields.io/badge/platform-Windows%20%7C%20macOS%20%7C%20Linux-informational) ![Rust](https://img.shields.io/badge/rust-1.89%2B-orange)
 
-**[下载 v0.2.0](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.0)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
+**[下载 v0.2.1](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.1)** · [快速上手](#快速上手) · [使用说明](docs/usage.md) · [报告模板写法](docs/report-template.md)
 
 <p><img src="docs/images/workbench.png" alt="工作台：待处理线索、详情、风险分布与当前授权规则" width="900"></p>
 <p><sub>在同一页查看线索、流量与漏洞详情；侧栏可折叠，支持浅色和深色主题。</sub></p>
@@ -69,21 +69,23 @@ tandemsec 把整条链路放进同一个本地项目目录里：
 | AI 与外发控制 | 支持 Ollama、OpenAI 兼容、Anthropic 三种协议；可逆脱敏、预览审批、字节与预算上限、API Key 存系统凭据存储 |
 | 项目治理 | 哈希链审计日志校验、存储占用提醒、项目归档与一键清除流量正文 |
 
-dddd-next 不随包附带，需自行从源码构建支持 `-no-fallback-scheme` 的版本；直接启动目前只能通过命令行，工作台页面仍只提供导入。受控原生模式、第三方资产检索与 OOB 回连属于试验功能，只有命令行与本地 Web API 入口，运行条件和扫描选项见 [使用说明](docs/usage.md)。
+dddd-next 不随包附带，需自行从源码构建支持 `-no-fallback-scheme` 的版本；工作台「观察结果 → 运行扫描」和命令行均可启动默认的 HTTP 指纹与路径探测。受控原生模式、第三方资产检索与 OOB 回连属于试验功能，只有命令行与本地 Web API 入口，运行条件和扫描选项见 [使用说明](docs/usage.md)。
 
 ## 下载
 
-当前版本为 [v0.2.0](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.0)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
+当前版本为 [v0.2.1](https://github.com/galact-byte/tandemsec/releases/tag/v0.2.1)。下载后解压即可使用，每个包都包含命令行程序 `tandemsec`、桌面窗口 `tandemsec-desktop`、LICENSE 和 README。
 
 | 平台 | 下载 | 桌面窗口运行条件 |
 |---|---|---|
-| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
-| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
-| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.0/tandemsec-v0.2.0-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
+| Windows x86-64 | [ZIP](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-windows-x64.zip) | 需要 Microsoft Edge WebView2 Runtime，若系统未自带请先安装；也可改用本地 Web 界面 |
+| Linux x86-64 | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-linux-x64.tar.gz) | 需要 WebKitGTK（`libwebkit2gtk-4.1`） |
+| macOS Apple Silicon | [tar.gz](https://github.com/galact-byte/tandemsec/releases/download/v0.2.1/tandemsec-v0.2.1-macos-arm64.tar.gz) | 首次运行可能需在系统设置中放行未签名程序 |
 
 命令行程序不依赖 Python、Node.js 或 Java。Windows 版经过实机验证；Linux 和 macOS 版目前只有 CI 编译与自动化测试结果，证书安装、真实抓包、终端与桌面窗口显示未实机验证。
 
 白盒扫描需另行准备 [Opengrep](https://github.com/opengrep/opengrep) 和 [Gitleaks](https://github.com/gitleaks/gitleaks)；nuclei、nmap 等外部扫描器也不随包附带，可通过命令行的 `--bin` 指定路径。
+
+**从 v0.2.0 升级**：关闭程序并备份数据目录，用新包中的两个可执行文件替换旧文件即可，保留原有数据目录。本次没有新增数据库迁移。
 
 **从 v0.1.3 升级**：先关闭运行中的程序，备份原有 `tandemsec-data` 目录，再用新包中的两个可执行文件替换旧文件，不要删除数据目录。若使用了 `--data` 或 `TANDEMSEC_DATA`，升级后继续指向原目录。新版首次打开项目时会自动把数据库结构升级到第 8 版，升级后的项目无法再用 v0.1.3 打开；需要回退时，关闭程序，换回 v0.1.3 的两个可执行文件，并用升级前备份的数据目录替换当前目录。
 

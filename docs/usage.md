@@ -83,7 +83,7 @@ tandemsec scan -p demo nmap 192.0.2.10 --ports 80,443,8000-8100
 
 每个目标先按 `active_scan` 授权判定，有一个不在范围内就整次不运行。nuclei 和 httpx 的请求经过 tandemsec 临时启动的本地代理，扫描途中跳到范围外的请求会被拦下，其余写入流量历史；nmap 只接受 IP 地址且不做域名解析。nuclei 只用 `--template` 指定的本地模板；afrog、kscan 用各自已安装的能力，结果写到临时文件再读回。naabu、masscan、nmap 是端口扫描，只接受 IP、不走代理（masscan 必须填 `--ports`）；subfinder 做被动子域收集，接受域名、按 `passive` 授权、只查第三方数据源不碰目标。fscan 做综合端口与服务扫描，接受网址或 IP、不走代理，默认关闭暴力破解与 POC（这两类 HTTP 探测会绕过代理）。扫描器需要自行安装，默认使用 PATH 上的同名程序；Windows 上 Python 的 httpx 包也会装一个同名命令，请用 `--bin` 指向 ProjectDiscovery 的 httpx。Web 界面的原始结果页有「运行扫描」和「导入结果」两个按钮。设计说明见 [ADR 0018](adr/0018-scanner-launch.md)。
 
-dddd-next 默认仍使用受限模式：仅接受 HTTP / HTTPS URL，运行指纹识别与路径探测，不开放 POC、弱口令、子域扩展、端口或模板覆盖。需要支持 `-no-fallback-scheme` 的构建；原 0.1.53 成品不能直接用于此入口。默认查找 PATH 上的 `dddd` 或 `dddd-next`，也可用 `--bin` 指定；Web 后端从 `--scanner-dir` 或 PATH 查找。结果从独立临时目录读取并自动导入，结束后清理目录；已有完整报告也可由 `import … dddd-next` 导入。
+dddd-next 默认仍使用受限模式：仅接受 HTTP / HTTPS URL，运行指纹识别与路径探测，不开放 POC、弱口令、子域扩展、端口或模板覆盖。需要支持 `-no-fallback-scheme` 的构建；原 0.1.53 成品不能直接用于此入口。默认查找 PATH 上的 `dddd` 或 `dddd-next`，也可用 `--bin` 指定；工作台「观察结果 → 运行扫描」选择 `dddd-next` 即可启动此模式，填写每行一个完整 HTTP / HTTPS 网址；扫描器从 `web --scanner-dir` 指定的目录或 PATH 查找，不会自动下载。成功后自动刷新观察结果，失败时保留表单输入并显示错误，可修正后重试。结果从独立临时目录读取并自动导入，结束后清理目录；已有完整报告也可由 `import … dddd-next` 导入。
 
 试验功能：可显式启用受控原生模式，需要配套的 dddd-next 受控拨号补丁，不能使用普通旧成品替代：
 

@@ -1389,6 +1389,105 @@ test("F-03 + N-06: policy dialog preserves micro-dollar precision, reports parti
   assert.ok(posts.some((p) => p.url.endsWith("/outbound/budget") && p.body.budget === "0.01"), "changing 0.005 to 0.01 must submit budget update");
 });
 
+test("dddd-next scan: selectable HTTP mode hides unrelated options and submits a restricted request", async () => {
+  const requests = [];
+  const h = createHarness(async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    return okJson({ observations: 2, attached: 0, assets_created: 1, skipped: 0 });
+  });
+  h.run('state.pid = "p1"; void scanDialog();');
+  const dlg = h.document.body.querySelectorAll("dialog").at(-1);
+  const tool = dlg.querySelector("select");
+  assert.ok(tool.children.some((o) => o.value === "dddd-next"), "dddd-next must be selectable");
+  const [targets, templates] = dlg.querySelectorAll("textarea");
+  const ports = dlg.querySelector('input[type="text"]');
+  templates.value = "./local-templates";
+  ports.value = "80,443";
+  tool.value = "dddd-next";
+  tool.dispatchEvent("change");
+  assert.equal(templates.parentNode.hidden, true);
+  assert.equal(ports.parentNode.hidden, true);
+  assert.match(dlg.textContent, /仅 HTTP 指纹与路径探测/);
+  assert.match(dlg.textContent, /不运行 POC、爆破或子域扩展/);
+  assert.match(targets.getAttribute("placeholder"), /https?:\/\//);
+  targets.value = "  https://app.example.com/\n\nhttp://app.example.com:8080/path  ";
+  dlg.querySelector('input[type="checkbox"]').checked = true;
+  dlg.querySelector("form").dispatchEvent("submit");
+  await flushMicrotasks();
+  assert.deepEqual(requests, [{ url: "/api/projects/p1/scan", body: {
+    tool: "dddd-next", targets: ["https://app.example.com/", "http://app.example.com:8080/path"], insecure: true,
+  } }]);
+  assert.equal(dlg.isConnected, false);
+  assert.match(h.statusEl.textContent, /扫描完成.*新增 2 条观察结果/);
+});
+
+test("dddd-next scan: rejects non-HTTP targets before submitting and preserves input", async () => {
+  const requests = [];
+  const h = createHarness(async (url) => { requests.push(url); return okJson({}); });
+  h.run('state.pid = "p1"; void scanDialog();');
+  const dlg = h.document.body.querySelectorAll("dialog").at(-1);
+  const tool = dlg.querySelector("select");
+  tool.value = "dddd-next";
+  tool.dispatchEvent("change");
+  const targets = dlg.querySelector("textarea");
+  for (const invalid of ["", "192.0.2.10", "example.com", "ftp://example.com/", "https://", "https:example.com"]) {
+    targets.value = invalid;
+    dlg.querySelector("form").dispatchEvent("submit");
+    await flushMicrotasks();
+    assert.equal(requests.length, 0, `must reject ${JSON.stringify(invalid)} locally`);
+    assert.equal(dlg.isConnected, true);
+    assert.equal(targets.value, invalid);
+    assert.match(dlg.querySelector('[role="alert"]').textContent, /目标|HTTP|http/);
+  }
+  dlg.close();
+});
+
+for (const message of ["target denied by scope", "dddd-next not found; put it on PATH", "unknown flag: -no-fallback-scheme"]) {
+  test(`dddd-next scan: backend failure keeps retryable form (${message})`, async () => {
+    let calls = 0;
+    const h = createHarness(async () => {
+      calls++;
+      return calls === 1 ? errJson(400, message) : okJson({ observations: 1 });
+    });
+    h.run('state.pid = "p1"; void scanDialog();');
+    const dlg = h.document.body.querySelectorAll("dialog").at(-1);
+    const tool = dlg.querySelector("select");
+    tool.value = "dddd-next";
+    tool.dispatchEvent("change");
+    dlg.querySelector("textarea").value = "http://app.example.com/";
+    dlg.querySelector("form").dispatchEvent("submit");
+    await flushMicrotasks();
+    assert.equal(dlg.isConnected, true);
+    assert.equal(dlg.querySelector("textarea").value, "http://app.example.com/");
+    assert.equal(dlg.querySelector('[role="alert"]').textContent, message);
+    assert.equal(h.statusEl.textContent, `扫描失败：${message}`);
+    assert.equal(dlg.querySelector('button[type="submit"]').disabled, false);
+    dlg.querySelector("form").dispatchEvent("submit");
+    await flushMicrotasks();
+    assert.equal(calls, 2);
+    assert.equal(dlg.isConnected, false);
+  });
+}
+
+test("scan tool switching restores nuclei templates and masscan ports without leaking them to dddd-next", async () => {
+  const h = createHarness(async () => okJson({}));
+  h.run('void scanDialog("p1");');
+  const dlg = h.document.body.querySelectorAll("dialog").at(-1);
+  const tool = dlg.querySelector("select");
+  const templates = dlg.querySelectorAll("textarea")[1];
+  const ports = dlg.querySelector('input[type="text"]');
+  for (const [value, templatesHidden, portsHidden] of [
+    ["dddd-next", true, true], ["nuclei", false, true], ["masscan", true, false], ["httpx", true, true],
+  ]) {
+    tool.value = value;
+    tool.dispatchEvent("change");
+    assert.equal(templates.parentNode.hidden, templatesHidden);
+    assert.equal(ports.parentNode.hidden, portsHidden);
+    if (value !== "dddd-next") assert.doesNotMatch(dlg.textContent, /仅 HTTP 指纹与路径探测/);
+  }
+  dlg.close();
+});
+
 test("F-04 + N-10: formDialog keeps input open on failure and validates empty API key / empty services", async () => {
   let failService = true;
   const keyCalls = [];
